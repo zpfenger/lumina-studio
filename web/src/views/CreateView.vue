@@ -961,8 +961,8 @@ onUnmounted(() => {
 .ref-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
+  gap: 4px;
+  padding: 4px 10px;
   border-radius: 8px;
   border: 1px dashed var(--pc-border-strong);
   background: var(--pc-surface-2);
@@ -1022,7 +1022,7 @@ onUnmounted(() => {
   font-size: 14px;
   line-height: 1.6;
   font-family: inherit;
-  padding-right: 26px;
+  padding-right: 24px;
 }
 
 .prompt-input::placeholder {
@@ -1054,7 +1054,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 8px;
   background: var(--pc-surface-2);
   border: 1px solid var(--pc-border);
@@ -1166,7 +1166,7 @@ onUnmounted(() => {
 .gen-primary-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   height: 36px;
   padding: 0 20px;
   border: none;
@@ -1202,7 +1202,7 @@ onUnmounted(() => {
 .size-grp {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .size-grp-title {
@@ -1221,8 +1221,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  padding: 7px 6px;
+  gap: 4px;
+  padding: 8px 6px;
   border-radius: 8px;
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-2);
@@ -1303,7 +1303,7 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px;
+  padding: 12px 16px;
 }
 
 .task-feed {
@@ -1313,7 +1313,7 @@ onUnmounted(() => {
 }
 
 .feed-card {
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1341,7 +1341,7 @@ onUnmounted(() => {
 .feed-progress {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .feed-error {
@@ -1411,7 +1411,7 @@ onUnmounted(() => {
   top: 8px;
   right: 8px;
   display: flex;
-  gap: 5px;
+  gap: 4px;
   opacity: 0;
   transition: opacity 0.16s ease;
 }
@@ -1443,7 +1443,7 @@ onUnmounted(() => {
   bottom: 8px;
   left: 8px;
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.88);
   color: #fff;

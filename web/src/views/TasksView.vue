@@ -90,8 +90,15 @@
 
     <!-- 任务列表 -->
     <div class="page-scroll">
-      <div v-if="!filteredTasks.length" class="empty-box muted">
-        当前分类暂无任务记录
+      <div v-if="!filteredTasks.length" class="empty-box">
+        <EmptyState
+          :icon="ListChecks"
+          :title="emptyTitle"
+          :hint="emptyHint"
+        >
+          <n-button v-if="activeTab !== 'all'" size="small" secondary @click="activeTab = 'all'">查看全部任务</n-button>
+          <n-button v-else size="small" type="primary" @click="router.push('/create')">去创作页生成</n-button>
+        </EmptyState>
       </div>
       <div v-else class="task-list">
         <div v-for="t in filteredTasks" :key="t.id" class="task-card glass-subtle">
@@ -175,6 +182,7 @@ import { post, put, patch, del, fmtDuration, fmtTime, cleanPrompt } from '@/api'
 import { useStudioStore } from '@/stores/studio';
 import type { TaskItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import EmptyState from '@/components/EmptyState.vue';
 
 const studio = useStudioStore();
 const router = useRouter();
@@ -202,6 +210,11 @@ const statusTabs = computed(() => {
     { id: 'failed', label: '失败 / 取消', count: (c.failed || 0) + (c.canceled || 0) },
   ];
 });
+
+const emptyTitle = computed(() => (activeTab.value === 'all' ? '还没有任务记录' : '当前分类暂无任务'));
+const emptyHint = computed(() => (activeTab.value === 'all'
+  ? '在创作页提交一次生图，任务会实时出现在这里，并保留完整参数与失败原因。'
+  : '换个分类看看，或回到「全部」查看历史任务。'));
 
 const filteredTasks = computed(() => {
   if (activeTab.value === 'all') return studio.tasks;
@@ -311,7 +324,7 @@ onUnmounted(() => clearInterval(timer));
 
 <style scoped>
 .ctrl-panel {
-  padding: 12px 14px;
+  padding: 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -320,7 +333,7 @@ onUnmounted(() => clearInterval(timer));
 .ctrl-global, .ctrl-providers {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
   font-size: 13px;
 }
@@ -335,7 +348,7 @@ onUnmounted(() => clearInterval(timer));
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
+  padding: 4px 8px;
   border-radius: 8px;
   background: var(--pc-surface);
   border: 1px solid var(--pc-border);
@@ -364,7 +377,7 @@ onUnmounted(() => clearInterval(timer));
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 12px;
+  padding: 4px 12px;
   border-radius: 999px;
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-2);
@@ -392,7 +405,7 @@ onUnmounted(() => clearInterval(timer));
 }
 
 .task-card {
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -454,7 +467,7 @@ onUnmounted(() => clearInterval(timer));
 }
 
 .task-err {
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: rgba(244, 63, 94, 0.12);
   color: #fb7185;
@@ -486,7 +499,10 @@ onUnmounted(() => clearInterval(timer));
 }
 
 .empty-box {
-  padding: 60px;
-  text-align: center;
+  height: 100%;
+  min-height: 280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 </style>

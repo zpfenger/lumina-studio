@@ -156,7 +156,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 14px 10px;
+  padding: 12px 10px;
   transition: width 0.22s ease;
 }
 
@@ -168,7 +168,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px 18px;
+  padding: 6px 8px 16px;
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
@@ -248,7 +248,7 @@ onUnmounted(() => {
 .nav-badge {
   margin-left: auto;
   font-size: 11px;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
   background: rgba(var(--pc-primary-rgb), 0.15);
   color: var(--pc-primary);
@@ -286,7 +286,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 8px 12px;
   border: none;
   border-radius: calc(var(--pc-radius) - 2px);
   background: transparent;
@@ -299,7 +299,7 @@ onUnmounted(() => {
 
 .sidebar.collapsed .foot-btn {
   justify-content: center;
-  padding: 9px;
+  padding: 8px;
 }
 
 .foot-btn:hover {
@@ -323,6 +323,6 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 12px;
 }
 </style>

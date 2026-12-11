@@ -248,7 +248,7 @@
           <n-checkbox v-model:checked="mForm.hasFormat">支持输出格式 (output_format)</n-checkbox>
           <n-checkbox v-model:checked="mForm.hasBackground">支持背景设置 (background)</n-checkbox>
         </div>
-        <div style="display:flex; gap:14px; align-items:center">
+        <div style="display:flex; gap:12px; align-items:center">
           <span style="font-size: 12px">单次最大张数：</span>
           <n-input-number v-model:value="mForm.caps.maxCount" :min="1" :max="8" size="tiny" style="width:90px" />
           <span style="font-size: 12px">最多参考图：</span>
@@ -688,7 +688,7 @@ onMounted(() => {
 .pv-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .pv-card {
@@ -735,7 +735,7 @@ onMounted(() => {
 }
 
 .pv-feedback {
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 8px;
   font-size: 12px;
   display: flex;
@@ -782,11 +782,11 @@ onMounted(() => {
 }
 
 .model-row {
-  padding: 14px 16px;
+  padding: 12px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -795,7 +795,7 @@ onMounted(() => {
   min-width: 280px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .m-top, .m-caps, .m-eps, .m-ops {

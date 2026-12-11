@@ -485,7 +485,7 @@ function setAsBackground() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--pc-border);
 }
 
@@ -513,7 +513,7 @@ function setAsBackground() {
 .stage-tools {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .stage-canvas {
@@ -524,7 +524,7 @@ function setAsBackground() {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px 64px;
+  padding: 16px 64px;
 }
 
 .stage-img {
@@ -569,7 +569,7 @@ function setAsBackground() {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 8px 14px;
+  padding: 8px 12px;
   border-top: 1px solid var(--pc-border);
   overflow-x: auto;
 }
@@ -607,7 +607,7 @@ function setAsBackground() {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-top: 1px solid var(--pc-border);
 }
 
@@ -646,7 +646,7 @@ function setAsBackground() {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding-right: 4px;
 }
 

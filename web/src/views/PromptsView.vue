@@ -37,7 +37,19 @@
       </div>
 
       <div class="page-scroll">
-        <div class="tpl-grid">
+        <div v-if="!prompts.length" class="empty-wrap">
+          <EmptyState
+            :icon="BookMarked"
+            :title="search || category ? '没有匹配的模板' : '还没有提示词模板'"
+            :hint="search || category ? '换个关键词，或切回「全部」分类再看。' : '把常用的画面描述存成模板，出图时可一键套用并填充变量。'"
+          >
+            <n-button v-if="search || category" size="small" secondary @click="search = ''; category = ''; loadPrompts()">
+              清空筛选
+            </n-button>
+            <n-button v-else size="small" type="primary" @click="openEditor()">新建模板</n-button>
+          </EmptyState>
+        </div>
+        <div v-else class="tpl-grid">
           <div v-for="p in prompts" :key="p.id" class="tpl-card glass-subtle">
             <div class="tpl-top">
               <div class="tpl-title-wrap">
@@ -74,8 +86,14 @@
     <!-- Tab 2: 常用参数组合 -->
     <template v-else-if="tab === 'presets'">
       <div class="page-scroll">
-        <div v-if="!presets.length" class="empty-box muted">
-          暂无常用参数组合。你可以在「创作」页右上角「预设 → 保存当前参数为预设」快速添加。
+        <div v-if="!presets.length" class="empty-wrap">
+          <EmptyState
+            :icon="SlidersHorizontal"
+            title="还没有常用参数组合"
+            hint="在创作页右上角「预设 → 保存当前参数为预设」，下次就能一键还原尺寸、质量与张数。"
+          >
+            <n-button size="small" type="primary" @click="router.push('/create')">去创作页设置</n-button>
+          </EmptyState>
         </div>
         <div v-else class="tpl-grid">
           <div v-for="pr in presets" :key="pr.id" class="tpl-card glass-subtle">
@@ -103,7 +121,16 @@
     <!-- Tab 3: 一键复用历史任务 -->
     <template v-else>
       <div class="page-scroll">
-        <div class="history-list">
+        <div v-if="!historyItems.length" class="empty-wrap">
+          <EmptyState
+            :icon="History"
+            title="还没有可复用的历史任务"
+            hint="成功出图后，这里会按时间列出最近的任务参数，可一键带回创作页。"
+          >
+            <n-button size="small" type="primary" @click="router.push('/create')">去创作页生成</n-button>
+          </EmptyState>
+        </div>
+        <div v-else class="history-list">
           <div v-for="h in historyItems" :key="h.key" class="hist-card glass-subtle">
             <img v-if="h.thumb" :src="h.thumb" class="hist-thumb" loading="lazy" />
             <div class="hist-main">
@@ -200,8 +227,9 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
-import { BookMarked, Plus, Search, Star, Trash2 } from 'lucide-vue-next';
+import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History } from 'lucide-vue-next';
 import { get, post, patch, del, fmtTime } from '@/api';
+import EmptyState from '@/components/EmptyState.vue';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion } from '@/types';
 
@@ -453,7 +481,7 @@ onMounted(() => {
   background: var(--pc-surface-2);
   color: var(--pc-text-2);
   border-radius: 999px;
-  padding: 4px 11px;
+  padding: 4px 12px;
   font-size: 12px;
   cursor: pointer;
 }
@@ -465,6 +493,14 @@ onMounted(() => {
   font-weight: 600;
 }
 
+.empty-wrap {
+  height: 100%;
+  min-height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .tpl-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
@@ -472,7 +508,7 @@ onMounted(() => {
 }
 
 .tpl-card {
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -547,7 +583,7 @@ onMounted(() => {
 
 .kv-chip {
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 6px;
   background: rgba(var(--pc-primary-rgb), 0.12);
   color: var(--pc-text);

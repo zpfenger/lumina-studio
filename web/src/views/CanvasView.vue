@@ -1630,7 +1630,7 @@ onUnmounted(() => {
 .asset-search {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -1662,7 +1662,7 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 3px;
+  padding-right: 4px;
 }
 
 .asset-grid {
@@ -1751,7 +1751,7 @@ onUnmounted(() => {
   width: 1px;
   height: 16px;
   background: var(--pc-border-strong);
-  margin: 0 3px;
+  margin: 0 4px;
 }
 
 .save-ind {
@@ -1976,7 +1976,7 @@ onUnmounted(() => {
   position: absolute;
   top: 8px;
   left: 8px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: var(--pc-primary);
   color: #fff;
@@ -2000,7 +2000,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 10px;
+  padding: 8px 10px;
   font-size: 12px;
   font-weight: 600;
   border-bottom: 1px solid var(--pc-border);

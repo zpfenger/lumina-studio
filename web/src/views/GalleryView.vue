@@ -48,7 +48,7 @@
       <n-select v-model:value="filters.model" size="small" clearable placeholder="模型" style="width: 168px" :options="modelFilterOpts" @update:value="load" />
       <n-select v-model:value="filters.project" size="small" clearable placeholder="项目" style="width: 126px" :options="projectFilterOpts" @update:value="load" />
 
-      <n-popover v-model:show="filterPopOpen" trigger="click" placement="bottom-start" :style="{ padding: '14px 16px' }">
+      <n-popover v-model:show="filterPopOpen" trigger="click" placement="bottom-start" :style="{ padding: '12px 16px' }">
         <template #trigger>
           <n-button size="small" :type="advancedCount ? 'primary' : 'default'" secondary>
             <template #icon><SlidersHorizontal :size="14" /></template>
@@ -118,12 +118,16 @@
 
     <!-- 真正自适应错落多列瀑布流 + 懒加载 + 渐进无限滚动 -->
     <div ref="scrollRef" class="masonry-scroll">
-      <div v-if="loading && !items.length" class="center-empty">
-        <n-spin size="medium" />
+      <div v-if="loading && !items.length" class="sk-masonry">
+        <div v-for="(r, i) in skeletonTiles" :key="i" class="sk sk-tile" :style="{ aspectRatio: r }" />
       </div>
       <div v-else-if="!items.length" class="center-empty">
-        <Images :size="36" class="muted-3" />
-        <span class="muted">{{ filters.trash ? '回收站为空' : '没有符合条件的图片' }}</span>
+        <EmptyState :icon="filters.trash ? Trash2 : Images" :title="emptyTitle" :hint="emptyHint">
+          <n-button v-if="hasActiveFilter" size="small" secondary @click="resetFilters">清空筛选</n-button>
+          <n-button v-else-if="!filters.trash" size="small" type="primary" :loading="syncing" @click="syncOut">
+            扫描 out/ 目录
+          </n-button>
+        </EmptyState>
       </div>
       <template v-else>
         <div class="masonry-cols" :style="{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }">
@@ -239,6 +243,7 @@ import { get, post, patch, del, fmtBytes } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageFacets, ImageItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import EmptyState from '@/components/EmptyState.vue';
 
 const studio = useStudioStore();
 const router = useRouter();
@@ -293,6 +298,20 @@ const sortOptions = [
 const hasActiveFilter = computed(() => Boolean(
   filters.q || filters.model || filters.provider || filters.project || filters.ratio || filters.tag || filters.favorite || dateRange.value,
 ));
+
+const skeletonTiles = ['3 / 4', '1 / 1', '9 / 16', '4 / 3', '9 / 16', '2 / 3', '3 / 2', '1 / 1'];
+
+const emptyTitle = computed(() => {
+  if (filters.trash) return '回收站是空的';
+  if (hasActiveFilter.value) return '没有符合筛选条件的图片';
+  return '图库还是空的';
+});
+
+const emptyHint = computed(() => {
+  if (filters.trash) return '移入回收站的图片会先保留在这里，选中后可随时恢复。';
+  if (hasActiveFilter.value) return '试着放宽条件，或清空筛选后从头浏览。';
+  return '在创作页生成图片，或扫描本地 out/ 目录导入已有作品。';
+});
 
 const filterPopOpen = ref(false);
 const advancedCount = computed(() => [filters.provider, filters.ratio, filters.tag, filters.favorite ? 'fav' : '', dateRange.value ? 'date' : ''].filter(Boolean).length);
@@ -692,7 +711,7 @@ onUnmounted(() => {
 
 .ratio-chip {
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: rgba(10, 12, 18, 0.65);
   color: rgba(255, 255, 255, 0.92);
@@ -747,7 +766,7 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 24px 10px 9px;
+  padding: 24px 10px 8px;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.84));
   color: #fff;
   display: flex;
@@ -804,17 +823,27 @@ onUnmounted(() => {
 }
 
 .load-more-sentinel {
-  padding: 18px 0 10px;
+  padding: 16px 0 10px;
   text-align: center;
 }
 
 .center-empty {
-  height: 360px;
+  height: 100%;
+  min-height: 320px;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+}
+
+.sk-masonry {
+  columns: 4 200px;
+  column-gap: var(--sp-12);
+}
+
+.sk-tile {
+  width: 100%;
+  margin-bottom: var(--sp-12);
+  break-inside: avoid;
 }
 
 .proj-list {

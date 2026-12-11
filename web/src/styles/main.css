@@ -24,6 +24,17 @@
   --fs-md: 15px;
   --fs-lg: 16px;
   --fs-xl: 19px;
+
+  /* 间距档位：4px 主网格（2/6/10 为半步，仅用于贴边微调）；命名即像素值 */
+  --sp-2: 2px;
+  --sp-4: 4px;
+  --sp-6: 6px;
+  --sp-8: 8px;
+  --sp-10: 10px;
+  --sp-12: 12px;
+  --sp-16: 16px;
+  --sp-20: 20px;
+  --sp-24: 24px;
 }
 
 html.theme-light {
@@ -133,8 +144,8 @@ a:not([class*="n-"]):focus-visible,
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px 20px 20px;
+  gap: var(--sp-12);
+  padding: var(--sp-16) var(--sp-20) var(--sp-20);
   overflow: hidden;
 }
 
@@ -142,7 +153,31 @@ a:not([class*="n-"]):focus-visible,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 4px;
+  padding-right: var(--sp-4);
+}
+
+/* 骨架屏：加载时占位，避免空白闪跳 */
+@keyframes sk-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -20% 0; }
+}
+
+.sk {
+  border-radius: 8px;
+  background-image: linear-gradient(
+    90deg,
+    var(--pc-surface-2) 30%,
+    rgba(128, 138, 160, 0.12) 45%,
+    var(--pc-surface-2) 60%
+  );
+  background-size: 250% 100%;
+  animation: sk-shimmer 1.5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sk {
+    animation: none;
+  }
 }
 
 .page-title-row {

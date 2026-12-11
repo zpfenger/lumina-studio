@@ -351,15 +351,15 @@ onMounted(() => {
 .settings-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
-  gap: 14px;
+  gap: 12px;
   align-items: start;
 }
 
 .set-card {
-  padding: 18px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .card-head {
@@ -433,7 +433,7 @@ onMounted(() => {
 
 .swatch-row {
   display: flex;
-  gap: 9px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -461,7 +461,7 @@ onMounted(() => {
 .preset-item {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   padding: 6px;
   border-radius: 10px;
   border: 1px solid var(--pc-border);
