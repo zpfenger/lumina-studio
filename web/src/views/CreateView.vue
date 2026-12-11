@@ -229,6 +229,9 @@
           <button class="tab-chip" :class="{ active: feedTab === 'recent' }" @click="feedTab = 'recent'; loadRecent()">
             最近作品 ({{ studio.facets.total }})
           </button>
+          <router-link v-if="feedTab === 'recent'" to="/gallery" class="res-all-link" title="打开图库筛选与批量管理">
+            查看全部 →
+          </router-link>
         </div>
       </div>
 
@@ -1501,6 +1504,17 @@ onUnmounted(() => {
 .recent-masonry {
   columns: 5 210px;
   column-gap: 12px;
+}
+
+.res-all-link {
+  font-size: 12px;
+  color: var(--pc-primary);
+  text-decoration: none;
+  padding: 0 2px;
+}
+
+.res-all-link:hover {
+  text-decoration: underline;
 }
 
 .recent-more {
