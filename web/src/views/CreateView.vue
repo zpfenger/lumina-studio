@@ -457,7 +457,7 @@ const selectedEntry = ref('');
 const prompt = ref('');
 const promptEl = ref<HTMLTextAreaElement | null>(null);
 /**
- * 输入框高度自适应：内容撑开，最多长到视口 2/3，其余留给下方「创作画廊」。
+ * 输入框高度自适应：内容撑开，最多长到视口 60%（约 6/4 分），画廊保底 300px。
  * chrome（参考图条 + 工具栏 + 内边距）现场量，窄屏工具栏换行时也算得准。
  */
 function autoGrowPrompt() {
@@ -480,8 +480,8 @@ function autoGrowPrompt() {
     }
     chrome = Math.round(others + gap * Math.max(0, box.children.length - 1) + padV + borderV);
   }
-  // 输入区最多长到视口 2/3（长提示词时优先保证书写空间），剩余给下方画廊
-  const limit = Math.round(window.innerHeight * 0.66) - chrome - 12;
+  // 输入区最多长到视口 60%，同时给下方画廊留 300px 底线，避免小窗口压成半行
+  const limit = Math.min(Math.round(window.innerHeight * 0.6), window.innerHeight - 300) - chrome - 12;
   el.style.height = `${Math.min(contentH, Math.max(52, limit))}px`;
 }
 
