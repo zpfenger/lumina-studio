@@ -457,8 +457,8 @@ const selectedEntry = ref('');
 const prompt = ref('');
 const promptEl = ref<HTMLTextAreaElement | null>(null);
 /**
- * 输入框高度自适应：内容撑开，但整个输入区不超过视口 1/3，
- * 保证下方「创作画廊」至少占 2/3。chrome 高度现场量，窄屏工具栏换行也准。
+ * 输入框高度自适应：内容撑开，最多长到视口 2/3，其余留给下方「创作画廊」。
+ * chrome（参考图条 + 工具栏 + 内边距）现场量，窄屏工具栏换行时也算得准。
  */
 function autoGrowPrompt() {
   const el = promptEl.value;
@@ -466,10 +466,23 @@ function autoGrowPrompt() {
   el.style.height = 'auto';
   const contentH = el.scrollHeight;
   const box = el.closest('.composer-box') as HTMLElement | null;
-  const chrome = box ? Math.max(120, Math.round(box.getBoundingClientRect().height - el.getBoundingClientRect().height)) : 140;
-  // 预留 12px 间距，让结果区实际拿到 ≥2/3 的可见高度
-  const limit = Math.round(window.innerHeight * 0.3) - chrome - 12;
-  el.style.height = `${Math.min(contentH, Math.max(64, Math.min(176, limit)))}px`;
+  let chrome = 140;
+  if (box) {
+    // 逐个子元素求和（参考图条 + 工具栏 + 间距 + 内边距），比用总高相减更稳
+    const cs = getComputedStyle(box);
+    const gap = parseFloat(cs.rowGap) || 0;
+    const padV = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const borderV = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    let others = 0;
+    for (const child of Array.from(box.children)) {
+      if (child === el || child.contains(el)) continue;
+      others += (child as HTMLElement).getBoundingClientRect().height;
+    }
+    chrome = Math.round(others + gap * Math.max(0, box.children.length - 1) + padV + borderV);
+  }
+  // 输入区最多长到视口 2/3（长提示词时优先保证书写空间），剩余给下方画廊
+  const limit = Math.round(window.innerHeight * 0.66) - chrome - 12;
+  el.style.height = `${Math.min(contentH, Math.max(52, limit))}px`;
 }
 
 function onWinResize() {
@@ -1135,7 +1148,7 @@ onUnmounted(() => {
 .prompt-input {
   width: 100%;
   min-height: 52px;
-  max-height: 176px;
+  max-height: 62vh;
   resize: none;
   overflow-y: auto;
   border: none;
