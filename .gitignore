@@ -1,0 +1,35 @@
+# 依赖与构建产物
+node_modules/
+web/dist/
+*.tsbuildinfo
+
+# 本地数据与用户生成图片（含 SQLite 数据库、参考图、背景图）
+out/
+data/
+
+# 敏感配置、密钥与本机会话
+.env
+.env.*
+.pixelgate-session.json
+proxy.txt
+
+# 个人提示词与旧版备份/残留（旧 server.js 含明文密钥）
+提示词/
+legacy/
+/server.js
+/public/
+
+# 临时输出、日志与工具缓存
+g.out
+q.out
+r.out
+*.log
+npm-debug.log*
+.playwright-cli/
+.workbuddy/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

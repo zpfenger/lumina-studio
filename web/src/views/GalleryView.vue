@@ -1,0 +1,771 @@
+<template>
+  <div class="page-wrap glass-panel">
+    <!-- 顶栏标题与统计 -->
+    <div class="page-title-row">
+      <div class="page-title">
+        <Images :size="20" style="color:var(--pc-primary)" />
+        <span>图片库</span>
+        <span class="pill-tag">{{ items.length }} 张</span>
+        <span class="muted-3" style="font-size:12px; font-weight:400">
+          本地共 {{ facets.total }} 张 · {{ fmtBytes(facets.totalBytes) }}
+        </span>
+      </div>
+
+      <div class="top-ops">
+        <n-button size="small" :type="batchMode ? 'primary' : 'default'" secondary @click="toggleBatch">
+          <template #icon><CheckSquare :size="14" /></template>
+          {{ batchMode ? `退出批量 (${selectedIds.size})` : '批量管理' }}
+        </n-button>
+        <n-button size="small" secondary @click="showProjectModal = true">
+          <template #icon><FolderPlus :size="14" /></template>项目 ({{ studio.projects.length }})
+        </n-button>
+        <n-button size="small" :type="filters.trash ? 'error' : 'default'" secondary @click="toggleTrash">
+          <template #icon><Trash2 :size="14" /></template>回收站 ({{ facets.trash }})
+        </n-button>
+        <n-button size="small" secondary :loading="syncing" title="扫描本地 out/ 目录新图片" @click="syncOut">
+          <template #icon><RefreshCw :size="14" /></template>扫描 out/
+        </n-button>
+        <n-button size="small" secondary @click="openOut">
+          <template #icon><FolderOpen :size="14" /></template>打开目录
+        </n-button>
+      </div>
+    </div>
+
+    <!-- 筛选条 -->
+    <div class="filter-bar">
+      <n-input
+        v-model:value="filters.q"
+        size="small"
+        clearable
+        placeholder="搜索提示词、文件名、备注…"
+        style="width: 230px"
+        @update:value="debouncedLoad"
+      >
+        <template #prefix><Search :size="14" /></template>
+      </n-input>
+
+      <n-select v-model:value="filters.model" size="small" clearable placeholder="模型" style="width: 160px" :options="modelFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.provider" size="small" clearable placeholder="供应商" style="width: 128px" :options="providerFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.project" size="small" clearable placeholder="项目" style="width: 122px" :options="projectFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.ratio" size="small" clearable placeholder="比例" style="width: 100px" :options="ratioFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.tag" size="small" clearable placeholder="标签" style="width: 110px" :options="tagFilterOpts" @update:value="load" />
+      <n-date-picker v-model:value="dateRange" type="daterange" size="small" clearable style="width: 225px" @update:value="load" />
+      <n-select v-model:value="filters.sort" size="small" style="width: 110px" :options="sortOptions" @update:value="load" />
+      <n-button size="small" :type="filters.favorite ? 'warning' : 'default'" secondary @click="filters.favorite = !filters.favorite; load()">
+        <template #icon><Heart :size="13" :fill="filters.favorite ? 'currentColor' : 'none'" /></template>
+        收藏 ({{ facets.favorites }})
+      </n-button>
+      <n-button v-if="hasActiveFilter" size="small" text type="primary" @click="resetFilters">重置</n-button>
+    </div>
+
+    <!-- 批量操作栏 -->
+    <div v-if="batchMode" class="batch-bar glass-subtle">
+      <div class="batch-left">
+        <n-button size="tiny" secondary @click="selectAll">全选 ({{ items.length }})</n-button>
+        <n-button size="tiny" secondary @click="selectedIds = new Set()">取消全选</n-button>
+        <span class="muted" style="font-size:12px">已选 <b>{{ selectedIds.size }}</b> 张</span>
+      </div>
+      <div class="batch-right">
+        <template v-if="!filters.trash">
+          <n-button size="tiny" type="primary" :disabled="!selectedIds.size" :loading="downloadingZip" @click="downloadZip">
+            <template #icon><Download :size="13" /></template>打包 ZIP 下载
+          </n-button>
+          <n-button size="tiny" secondary :disabled="!selectedIds.size" @click="batchToCanvas">发送到画布</n-button>
+          <n-button size="tiny" secondary :disabled="!selectedIds.size" @click="batchAsRefs">用作参考图</n-button>
+          <n-button size="tiny" secondary :disabled="!selectedIds.size" @click="batchAction('favorite', { value: true })">收藏</n-button>
+          <n-button size="tiny" secondary :disabled="!selectedIds.size" @click="promptBatchTag">打标签</n-button>
+          <n-dropdown :options="projectMoveOpts" trigger="click" @select="(pid: string) => batchAction('project', { projectId: pid === '__none' ? null : pid })">
+            <n-button size="tiny" secondary :disabled="!selectedIds.size">移入项目</n-button>
+          </n-dropdown>
+          <n-button size="tiny" type="error" secondary :disabled="!selectedIds.size" @click="batchAction('trash')">移入回收站</n-button>
+        </template>
+        <template v-else>
+          <n-button size="tiny" type="success" secondary :disabled="!selectedIds.size" @click="batchAction('restore')">恢复所选</n-button>
+          <n-button size="tiny" type="error" :disabled="!selectedIds.size" @click="confirmPurge">彻底删除</n-button>
+        </template>
+      </div>
+    </div>
+
+    <!-- 真正自适应错落多列瀑布流 + 懒加载 + 渐进无限滚动 -->
+    <div ref="scrollRef" class="masonry-scroll">
+      <div v-if="loading && !items.length" class="center-empty">
+        <n-spin size="medium" />
+      </div>
+      <div v-else-if="!items.length" class="center-empty">
+        <Images :size="36" class="muted-3" />
+        <span class="muted">{{ filters.trash ? '回收站为空' : '没有符合条件的图片' }}</span>
+      </div>
+      <template v-else>
+        <div class="masonry-cols" :style="{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }">
+          <div v-for="(col, ci) in masonryColumns" :key="ci" class="masonry-col">
+            <article
+              v-for="item in col"
+              :key="item.id"
+              class="masonry-card"
+              :class="{ selected: selectedIds.has(item.id) }"
+              :style="{ aspectRatio: item.width && item.height ? `${item.width} / ${item.height}` : '1 / 1' }"
+              @click="onCardClick(item)"
+            >
+              <img
+                :src="`${item.thumb}?w=512`"
+                loading="lazy"
+                decoding="async"
+                :alt="item.file"
+                class="card-img"
+              />
+
+              <div class="card-top">
+                <span v-if="batchMode" class="check-dot" :class="{ on: selectedIds.has(item.id) }">
+                  {{ selectedIds.has(item.id) ? '✓' : '' }}
+                </span>
+                <span v-else-if="item.ratio" class="ratio-chip mono">{{ item.ratio }}</span>
+
+                <button
+                  class="fav-btn"
+                  :class="{ on: item.favorite }"
+                  title="收藏"
+                  @click.stop="toggleFavorite(item)"
+                >
+                  <Heart :size="14" :fill="item.favorite ? 'currentColor' : 'none'" />
+                </button>
+              </div>
+
+              <div class="card-overlay">
+                <div class="card-prompt line-clamp-2">{{ item.prompt || item.file }}</div>
+                <div class="card-foot">
+                  <span class="card-meta">{{ item.model || '本地图片' }}</span>
+                  <div class="card-actions" @click.stop>
+                    <button v-if="item.prompt" title="复制提示词" @click="copyPrompt(item.prompt)">
+                      <Copy :size="13" />
+                    </button>
+                    <button title="用作参考图继续编辑" @click="editWithImage(item)">
+                      <ImagePlus :size="13" />
+                    </button>
+                    <button title="发送到无限画布" @click="toCanvas(item)">
+                      <InfinityIcon :size="13" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- 无限滚动加载哨兵 -->
+        <div ref="sentinelRef" class="load-more-sentinel">
+          <span v-if="renderLimit < items.length" class="muted-3" style="font-size:12px">
+            正在加载更多 ({{ renderLimit }} / {{ items.length }})…
+          </span>
+          <span v-else class="muted-3" style="font-size:12px">
+            已展示全部 {{ items.length }} 张图片
+          </span>
+        </div>
+      </template>
+    </div>
+
+    <!-- 项目管理弹窗 -->
+    <n-modal v-model:show="showProjectModal" preset="card" title="项目管理" style="width: 440px">
+      <div style="display:flex; gap:8px; margin-bottom:12px">
+        <n-input v-model:value="newProjName" size="small" placeholder="新项目名称" @keydown.enter="addProject" />
+        <n-button size="small" type="primary" @click="addProject">创建</n-button>
+      </div>
+      <div class="proj-list">
+        <div v-for="p in studio.projects" :key="p.id" class="proj-row">
+          <div style="display:flex; align-items:center; gap:8px">
+            <span class="proj-dot" :style="{ background: p.color || '#6366f1' }" />
+            <span>{{ p.name }}</span>
+            <span class="muted-3" style="font-size:12px">({{ p.count || 0 }})</span>
+          </div>
+          <n-button text type="error" size="tiny" @click="removeProject(p.id)">删除</n-button>
+        </div>
+      </div>
+    </n-modal>
+
+    <!-- 详情大弹窗：传入完整 items 列表，支持左右箭头/键盘秒切下一张 & 胶片条 -->
+    <ImageDetailModal
+      v-model:show="detailVisible"
+      :image-id="detailId"
+      :items="items"
+      @update:image-id="(id) => detailId = id"
+      @updated="onDetailUpdated"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import { useDialog, useMessage } from 'naive-ui';
+import {
+  Images, CheckSquare, FolderPlus, Trash2, RefreshCw, FolderOpen, Search,
+  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon,
+} from 'lucide-vue-next';
+import { get, post, patch, del, fmtBytes } from '@/api';
+import { useStudioStore } from '@/stores/studio';
+import type { ImageFacets, ImageItem } from '@/types';
+import ImageDetailModal from '@/components/ImageDetailModal.vue';
+
+const studio = useStudioStore();
+const router = useRouter();
+const msg = useMessage();
+const dialog = useDialog();
+
+const items = ref<ImageItem[]>([]);
+const facets = ref<ImageFacets>(studio.facets);
+const loading = ref(false);
+const syncing = ref(false);
+const downloadingZip = ref(false);
+
+const filters = reactive({
+  q: '',
+  model: null as string | null,
+  provider: null as string | null,
+  project: null as string | null,
+  ratio: null as string | null,
+  tag: null as string | null,
+  favorite: false,
+  trash: false,
+  sort: 'newest',
+});
+const dateRange = ref<[number, number] | null>(null);
+
+const batchMode = ref(false);
+const selectedIds = ref<Set<number>>(new Set());
+
+const detailVisible = ref(false);
+const detailId = ref<number | null>(null);
+const showProjectModal = ref(false);
+const newProjName = ref('');
+
+const modelFilterOpts = computed(() => facets.value.models.map((f) => ({ label: `${f.v} (${f.n})`, value: f.v })));
+const providerFilterOpts = computed(() => facets.value.providers.map((f) => ({ label: `${studio.providerMap.get(f.v)?.name || f.v} (${f.n})`, value: f.v })));
+const projectFilterOpts = computed(() => [
+  { label: '未分类', value: '__none' },
+  ...studio.projects.map((p) => ({ label: p.name, value: p.id })),
+]);
+const projectMoveOpts = computed(() => [
+  { label: '移出项目（未分类）', key: '__none' },
+  ...studio.projects.map((p) => ({ label: p.name, key: p.id })),
+]);
+const ratioFilterOpts = computed(() => facets.value.ratios.map((f) => ({ label: `${f.v} (${f.n})`, value: f.v })));
+const tagFilterOpts = computed(() => facets.value.tags.map((f) => ({ label: `#${f.v} (${f.n})`, value: f.v })));
+const sortOptions = [
+  { label: '最新优先', value: 'newest' },
+  { label: '最早优先', value: 'oldest' },
+  { label: '文件最大', value: 'largest' },
+];
+
+const hasActiveFilter = computed(() => Boolean(
+  filters.q || filters.model || filters.provider || filters.project || filters.ratio || filters.tag || filters.favorite || dateRange.value,
+));
+
+/* ------------------------------------------------------------------
+ * 真正错落有致的多列瀑布流（最短列贪心算法 + 自然宽高比 + 渐进渲染）
+ * ------------------------------------------------------------------ */
+const scrollRef = ref<HTMLElement | null>(null);
+const sentinelRef = ref<HTMLElement | null>(null);
+const containerWidth = ref(1100);
+const renderLimit = ref(60);
+
+const colCount = computed(() => Math.max(2, Math.min(6, Math.floor((containerWidth.value + 12) / 235))));
+
+const masonryColumns = computed(() => {
+  const n = colCount.value;
+  const cols: ImageItem[][] = Array.from({ length: n }, () => []);
+  const heights = new Array<number>(n).fill(0);
+  const slice = items.value.slice(0, renderLimit.value);
+
+  for (const item of slice) {
+    let best = 0;
+    for (let i = 1; i < n; i += 1) {
+      if (heights[i] < heights[best]) best = i;
+    }
+    cols[best].push(item);
+    const ratio = item.width && item.height ? item.height / item.width : 1;
+    heights[best] += Math.max(0.45, Math.min(2.2, ratio)) + 0.06;
+  }
+  return cols;
+});
+
+let ro: ResizeObserver | null = null;
+let io: IntersectionObserver | null = null;
+
+function setupSentinel() {
+  io?.disconnect();
+  if (!sentinelRef.value || !scrollRef.value) return;
+  io = new IntersectionObserver((entries) => {
+    if (entries[0]?.isIntersecting && renderLimit.value < items.value.length) {
+      renderLimit.value = Math.min(items.value.length, renderLimit.value + 60);
+    }
+  }, { root: scrollRef.value, rootMargin: '400px' });
+  io.observe(sentinelRef.value);
+}
+
+watch(() => items.value.length, () => {
+  renderLimit.value = 60;
+  nextTick(setupSentinel);
+});
+
+async function load() {
+  loading.value = true;
+  try {
+    const qs = new URLSearchParams();
+    if (filters.q.trim()) qs.set('q', filters.q.trim());
+    if (filters.model) qs.set('model', filters.model);
+    if (filters.provider) qs.set('provider', filters.provider);
+    if (filters.project) qs.set('project', filters.project);
+    if (filters.ratio) qs.set('ratio', filters.ratio);
+    if (filters.tag) qs.set('tag', filters.tag);
+    if (filters.favorite) qs.set('favorite', '1');
+    if (filters.trash) qs.set('trash', '1');
+    if (filters.sort) qs.set('sort', filters.sort);
+    if (dateRange.value) {
+      qs.set('from', new Date(dateRange.value[0]).toISOString());
+      qs.set('to', new Date(dateRange.value[1] + 86400000 - 1).toISOString());
+    }
+    const r = await get(`/api/images?${qs.toString()}`);
+    items.value = r.items || [];
+    if (r.facets) {
+      facets.value = r.facets;
+      studio.facets = r.facets;
+    }
+  } catch (err: any) {
+    msg.error(err.message || '加载图片库失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+let searchTimer: any = null;
+function debouncedLoad() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(load, 220);
+}
+
+function resetFilters() {
+  filters.q = '';
+  filters.model = null;
+  filters.provider = null;
+  filters.project = null;
+  filters.ratio = null;
+  filters.tag = null;
+  filters.favorite = false;
+  dateRange.value = null;
+  load();
+}
+
+function toggleBatch() {
+  batchMode.value = !batchMode.value;
+  selectedIds.value = new Set();
+}
+
+function toggleTrash() {
+  filters.trash = !filters.trash;
+  selectedIds.value = new Set();
+  load();
+}
+
+function selectAll() {
+  selectedIds.value = new Set(items.value.map((i) => i.id));
+}
+
+function onCardClick(img: ImageItem) {
+  if (batchMode.value) {
+    const next = new Set(selectedIds.value);
+    if (next.has(img.id)) next.delete(img.id);
+    else next.add(img.id);
+    selectedIds.value = next;
+    return;
+  }
+  detailId.value = img.id;
+  detailVisible.value = true;
+}
+
+function onDetailUpdated(updated: ImageItem) {
+  const idx = items.value.findIndex((i) => i.id === updated.id);
+  if (idx >= 0) items.value[idx] = { ...items.value[idx], ...updated };
+}
+
+async function toggleFavorite(img: ImageItem) {
+  const r = await patch(`/api/images/${img.id}`, { favorite: !img.favorite });
+  onDetailUpdated(r.item);
+  facets.value.favorites += r.item.favorite ? 1 : -1;
+}
+
+function copyPrompt(text: string) {
+  navigator.clipboard.writeText(text).then(() => msg.success('提示词已复制'));
+}
+
+function editWithImage(img: ImageItem) {
+  studio.sendToCreate({
+    prompt: img.prompt || undefined,
+    refs: [{ kind: 'image', file: img.file, url: img.url, name: img.file }],
+  });
+  router.push('/create');
+  msg.success('已带入创作页作为参考图');
+}
+
+function toCanvas(img: ImageItem) {
+  studio.sendToCanvas([img]);
+  router.push('/canvas');
+}
+
+function selectedList() {
+  return items.value.filter((i) => selectedIds.value.has(i.id));
+}
+
+function batchToCanvas() {
+  studio.sendToCanvas(selectedList());
+  router.push('/canvas');
+}
+
+function batchAsRefs() {
+  const list = selectedList().slice(0, 6);
+  studio.sendToCreate({
+    refs: list.map((img) => ({ kind: 'image', file: img.file, url: img.url, name: img.file })),
+  });
+  router.push('/create');
+  msg.success(`已将 ${list.length} 张图片带入创作页作为参考素材`);
+}
+
+async function batchAction(action: string, extra: Record<string, unknown> = {}) {
+  const ids = [...selectedIds.value];
+  if (!ids.length) return;
+  const r = await post('/api/images/batch', { ids, action, ...extra });
+  msg.success(`操作成功（影响 ${r.affected} 张）`);
+  selectedIds.value = new Set();
+  await load();
+  await studio.refreshProjects();
+}
+
+function promptBatchTag() {
+  const tag = window.prompt('输入要批量添加的标签名');
+  if (tag && tag.trim()) batchAction('addTag', { tag: tag.trim() });
+}
+
+function confirmPurge() {
+  dialog.error({
+    title: '彻底删除所选图片？',
+    content: `将永久删除磁盘上的 ${selectedIds.value.size} 张文件，无法恢复。`,
+    positiveText: '彻底删除',
+    negativeText: '取消',
+    onPositiveClick: () => batchAction('purge'),
+  });
+}
+
+async function downloadZip() {
+  const ids = [...selectedIds.value];
+  if (!ids.length) return;
+  downloadingZip.value = true;
+  try {
+    const resp = await fetch('/api/images/download-zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    if (!resp.ok) throw new Error('打包失败');
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lumina-${ids.length}imgs.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    msg.success(`已打包下载 ${ids.length} 张图片`);
+  } catch (err: any) {
+    msg.error(err.message || '打包下载失败');
+  } finally {
+    downloadingZip.value = false;
+  }
+}
+
+async function syncOut() {
+  syncing.value = true;
+  try {
+    const r = await post('/api/images/sync');
+    msg.success(`扫描完成：共 ${r.scanned} 张，新收录 ${r.added} 张`);
+    await load();
+  } finally {
+    syncing.value = false;
+  }
+}
+
+async function openOut() {
+  const r = await post('/api/open-out', { target: filters.trash ? 'trash' : 'out' });
+  msg.info(`已打开：${r.dir}`);
+}
+
+async function addProject() {
+  if (!newProjName.value.trim()) return;
+  const colors = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9', '#8b5cf6'];
+  await post('/api/projects', { name: newProjName.value.trim(), color: colors[studio.projects.length % colors.length] });
+  newProjName.value = '';
+  await studio.refreshProjects();
+}
+
+async function removeProject(id: string) {
+  await del(`/api/projects/${id}`);
+  await studio.refreshProjects();
+  if (filters.project === id) { filters.project = null; load(); }
+}
+
+let offImg: (() => void) | null = null;
+
+onMounted(async () => {
+  if (scrollRef.value) {
+    containerWidth.value = scrollRef.value.clientWidth || 1100;
+    ro = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        if (e.contentRect.width > 0) containerWidth.value = e.contentRect.width;
+      }
+    });
+    ro.observe(scrollRef.value);
+  }
+  await studio.refreshProjects();
+  await load();
+  nextTick(setupSentinel);
+  offImg = studio.onImagesCreated(() => {
+    if (!filters.trash) load();
+  });
+});
+
+onUnmounted(() => {
+  ro?.disconnect();
+  io?.disconnect();
+  offImg?.();
+});
+</script>
+
+<style scoped>
+.top-ops, .filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.batch-left, .batch-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.masonry-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.masonry-cols {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+
+.masonry-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.masonry-card {
+  position: relative;
+  width: 100%;
+  border-radius: calc(var(--pc-radius) - 2px);
+  overflow: hidden;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 240px 300px;
+  transition: transform 0.18s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.masonry-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--pc-border-strong);
+  box-shadow: 0 14px 30px -12px rgba(0, 0, 0, 0.45);
+}
+
+.masonry-card.selected {
+  border: 2.5px solid var(--pc-primary);
+}
+
+.card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.card-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.ratio-chip {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.65);
+  color: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+}
+
+.check-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2px solid #fff;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.check-dot.on {
+  background: var(--pc-primary);
+  border-color: var(--pc-primary);
+}
+
+.fav-btn {
+  pointer-events: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(10, 12, 18, 0.6);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.masonry-card:hover .fav-btn, .fav-btn.on {
+  opacity: 1;
+}
+
+.fav-btn.on {
+  color: #f59e0b;
+}
+
+.card-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 24px 10px 9px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.84));
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.masonry-card:hover .card-overlay {
+  opacity: 1;
+}
+
+.card-prompt {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.card-meta {
+  font-size: 11px;
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.card-actions button {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.card-actions button:hover {
+  background: var(--pc-primary);
+}
+
+.load-more-sentinel {
+  padding: 18px 0 10px;
+  text-align: center;
+}
+
+.center-empty {
+  height: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proj-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--pc-surface-2);
+}
+
+.proj-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+</style>

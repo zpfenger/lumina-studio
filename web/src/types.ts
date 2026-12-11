@@ -1,0 +1,300 @@
+export interface ThemeConfig {
+  mode: 'light' | 'dark' | 'system';
+  primaryColor: string;
+  accentColor: string;
+  surfaceOpacity: number;
+  bgImage: string;
+  bgPreset: string;
+  bgBlur: number;
+  bgOpacity: number;
+  radius: number;
+}
+
+export interface ProxySetting {
+  url: string;
+  enabled: boolean;
+}
+
+export interface QueueSettings {
+  maxConcurrency: number;
+  paused: boolean;
+  autoRetry: number;
+}
+
+export interface ProviderOptions {
+  modelsPath?: string;
+  probePath?: string;
+  quotaPath?: string;
+  tasksPath?: string;
+  sizeStyle?: 'pixel' | 'ratio';
+  sizeWhitelist?: string[];
+  editMode?: 'multipart' | 'image-field' | 'none';
+  sendModel?: boolean;
+  sendN?: boolean;
+  maxN?: number;
+  account?: string;
+  quotaText?: string;
+  extraBody?: Record<string, unknown>;
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiPath: string;
+  keyMasked: string;
+  hasKey: boolean;
+  enabled: boolean;
+  concurrency: number;
+  useProxy: boolean;
+  options: ProviderOptions;
+  note: string;
+  sort: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SizeOption {
+  value: string;
+  label: string;
+  group?: string;
+  w?: number;
+  h?: number;
+}
+
+export interface ModelCaps {
+  sizes: SizeOption[];
+  customSize?: boolean;
+  qualities?: string[];
+  formats?: string[];
+  backgrounds?: string[];
+  maxCount?: number;
+  edit?: boolean;
+  maxRefs?: number;
+  negativePrompt?: boolean;
+}
+
+export interface ModelEndpoint {
+  id: string;
+  modelId: string;
+  providerId: string;
+  upstreamModel: string;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface Model {
+  id: string;
+  name: string;
+  description: string;
+  tag: string;
+  group: string;
+  enabled: boolean;
+  sort: number;
+  caps: ModelCaps;
+  endpoints: ModelEndpoint[];
+  createdAt: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  color: string;
+  count?: number;
+  created_at?: string;
+}
+
+export interface RefItem {
+  kind: 'image' | 'ref' | 'url';
+  file?: string;
+  url: string;
+  name?: string;
+}
+
+export interface GenParams {
+  size?: string;
+  quality?: string;
+  format?: string;
+  background?: string;
+  n?: number;
+  [k: string]: unknown;
+}
+
+export interface ImageItem {
+  id: number;
+  file: string;
+  url: string;
+  thumb: string;
+  projectId: string | null;
+  taskId: string | null;
+  prompt: string;
+  negativePrompt: string;
+  revisedPrompt: string;
+  model: string;
+  modelId: string | null;
+  provider: string;
+  mode: string;
+  size: string;
+  width: number;
+  height: number;
+  ratio: string;
+  bytes: number;
+  favorite: boolean;
+  tags: string[];
+  elapsed: number;
+  note: string;
+  createdAt: string;
+  deletedAt: string | null;
+  params?: Record<string, unknown>;
+  response?: unknown;
+  refs?: RefItem[];
+}
+
+export interface FacetItem { v: string; n: number }
+
+export interface ImageFacets {
+  models: FacetItem[];
+  providers: FacetItem[];
+  ratios: FacetItem[];
+  tags: FacetItem[];
+  total: number;
+  favorites: number;
+  trash: number;
+  totalBytes: number;
+}
+
+export type TaskStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceled';
+
+export interface TaskItem {
+  id: string;
+  status: TaskStatus;
+  modelId: string | null;
+  modelName: string;
+  providerId: string | null;
+  forcedProvider: string | null;
+  prompt: string;
+  negativePrompt: string;
+  params: GenParams;
+  refs: RefItem[];
+  projectId: string | null;
+  source: string;
+  meta: Record<string, unknown>;
+  error: string;
+  attempts: number;
+  imageIds: number[];
+  images: ImageItem[];
+  response: unknown;
+  estimateMs: number;
+  elapsed: number;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface TaskStats {
+  counts: Record<string, number>;
+  running: number;
+  perProvider: Record<string, number>;
+  settings: QueueSettings;
+}
+
+export interface PromptTemplate {
+  id: string;
+  title: string;
+  category: string;
+  content: string;
+  negative: string;
+  params: Record<string, unknown>;
+  favorite: boolean;
+  use_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PromptVersion {
+  id: string;
+  prompt_id: string;
+  content: string;
+  negative: string;
+  note: string;
+  created_at: string;
+}
+
+export interface ParamPreset {
+  id: string;
+  name: string;
+  model_id: string | null;
+  params: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface CanvasNode {
+  id: string;
+  type: 'image' | 'note' | 'prompt';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  z: number;
+  groupId?: string | null;
+  // image
+  imageId?: number;
+  file?: string;
+  url?: string;
+  thumb?: string;
+  refKind?: 'image' | 'ref' | 'url';
+  title?: string;
+  prompt?: string;
+  model?: string;
+  // note
+  text?: string;
+  color?: string;
+  // prompt card
+  modelId?: string;
+  size?: string;
+  negativePrompt?: string;
+  refNodeIds?: string[];
+  taskId?: string;
+}
+
+export interface CanvasGroup {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+}
+
+export interface CanvasEdge {
+  id: string;
+  from: string;
+  to: string;
+}
+
+export interface CanvasData {
+  viewport: { x: number; y: number; zoom: number };
+  nodes: CanvasNode[];
+  groups: CanvasGroup[];
+  edges?: CanvasEdge[];
+}
+
+export interface CanvasRecord {
+  id: string;
+  name: string;
+  data?: CanvasData;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HandoffDraft {
+  prompt?: string;
+  negativePrompt?: string;
+  modelId?: string | null;
+  modelName?: string;
+  providerId?: string | null;
+  params?: GenParams;
+  refs?: RefItem[];
+  projectId?: string | null;
+}

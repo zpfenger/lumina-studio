@@ -1,0 +1,1471 @@
+<template>
+  <div class="create-shell">
+    <!-- 顶部一体化创作窗口：参考图 + 提示词 + 紧凑参数栏 + 醒目生成按钮 -->
+    <section
+      class="composer-box glass-panel"
+      :class="{ dragging }"
+      @paste="onPaste"
+      @dragover.prevent="dragging = true"
+      @dragleave="dragging = false"
+      @drop.prevent="onDrop"
+    >
+      <!-- 内嵌参考图条（仅当模型支持参考图时显示） -->
+      <div v-if="caps.edit" class="ref-inline-bar">
+        <div v-for="(r, idx) in refs" :key="idx" class="ref-pill">
+          <img :src="r.url" :alt="r.name || 'ref'" />
+          <button class="ref-pill-del" title="移除" @click="refs.splice(idx, 1)">×</button>
+        </div>
+
+        <button
+          v-if="refs.length < (caps.maxRefs || 6)"
+          type="button"
+          class="ref-trigger"
+          @click="refInput?.click()"
+        >
+          <ImagePlus :size="14" />
+          <span>{{ refs.length ? `添加参考图 (${refs.length}/${caps.maxRefs || 6})` : '添加参考图 / 拖入或粘贴' }}</span>
+        </button>
+        <button
+          v-if="refs.length < (caps.maxRefs || 6)"
+          type="button"
+          class="ref-trigger subtle"
+          @click="showPicker = true"
+        >
+          <Images :size="14" />
+          <span>从图库选</span>
+        </button>
+        <button v-if="refs.length" type="button" class="ref-clear" @click="refs = []">清空</button>
+        <input ref="refInput" type="file" accept="image/*" multiple hidden @change="onFileSelect" />
+
+        <div class="ref-right-tools">
+          <n-button text size="tiny" @click="openTemplatePicker">
+            <template #icon><BookMarked :size="13" /></template>提示词模板
+          </n-button>
+          <n-dropdown :options="presetDropdownOptions" trigger="click" @select="onPresetSelect">
+            <n-button text size="tiny">
+              <template #icon><SlidersHorizontal :size="13" /></template>预设
+            </n-button>
+          </n-dropdown>
+          <n-button text size="tiny" @click="fillIdea">
+            <template #icon><Dices :size="13" /></template>灵感
+          </n-button>
+        </div>
+      </div>
+
+      <!-- 主提示词输入区 -->
+      <div class="prompt-area">
+        <textarea
+          v-model="prompt"
+          class="prompt-input"
+          rows="3"
+          placeholder="描述你想生成的画面细节、构图与光影…（Ctrl + Enter 立即生成，可直接粘贴或拖入参考图）"
+          @keydown.ctrl.enter.prevent="submit"
+          @keydown.meta.enter.prevent="submit"
+        />
+        <button v-if="prompt" class="clear-prompt-btn" title="清空提示词" @click="prompt = ''">
+          <X :size="14" />
+        </button>
+      </div>
+
+      <!-- 负面提示词（仅模型支持时出现） -->
+      <div v-if="caps.negativePrompt" class="neg-row">
+        <span class="neg-label">负面</span>
+        <input
+          v-model="negativePrompt"
+          class="neg-input"
+          placeholder="不希望出现的元素（可选）…"
+        />
+      </div>
+
+      <!-- 底部紧凑控制栏 + 最醒目的「立即生成」按钮 -->
+      <div class="toolbar">
+        <div class="toolbar-controls">
+          <!-- 模型选择器（按供应商分组，无需单独选供应商） -->
+          <n-select
+            v-model:value="selectedEntry"
+            :options="providerGroupedModelOptions"
+            filterable
+            size="small"
+            placeholder="选择供应商与模型"
+            class="model-select"
+            :consistent-menu-width="false"
+          />
+
+          <!-- 尺寸与比例：收进紧凑 Popover，彻底释放屏幕空间 -->
+          <n-popover
+            v-if="sizeGroups.length"
+            v-model:show="sizePopover"
+            trigger="click"
+            placement="bottom-start"
+            :style="{ padding: '12px', maxWidth: '420px' }"
+          >
+            <template #trigger>
+              <button type="button" class="pill-control">
+                <span class="mini-ratio" :style="ratioBoxStyle(activeSizeOption)" :class="{ dashed: !activeSizeOption?.w }" />
+                <span class="pill-main">{{ activeSizeLabel }}</span>
+                <span class="pill-sub mono">{{ resolvedSize }}</span>
+                <ChevronDown :size="13" class="muted-3" />
+              </button>
+            </template>
+
+            <div class="size-pop">
+              <div v-for="grp in sizeGroups" :key="grp.name" class="size-grp">
+                <div v-if="sizeGroups.length > 1" class="size-grp-title">{{ grp.name }}</div>
+                <div class="size-pop-grid">
+                  <button
+                    v-for="s in grp.items"
+                    :key="s.value"
+                    type="button"
+                    class="size-tile"
+                    :class="{ active: !useCustomSize && size === s.value }"
+                    @click="pickSize(s.value)"
+                  >
+                    <span class="mini-ratio" :style="ratioBoxStyle(s)" :class="{ dashed: !s.w || !s.h }" />
+                    <span class="tile-label">{{ s.label }}</span>
+                    <span class="tile-val mono">{{ s.value }}</span>
+                  </button>
+                </div>
+              </div>
+              <div v-if="caps.customSize" class="custom-size-row">
+                <n-checkbox v-model:checked="useCustomSize" size="small">自定义像素</n-checkbox>
+                <template v-if="useCustomSize">
+                  <n-input-number v-model:value="customW" :min="64" :max="4096" :step="64" size="tiny" style="width:88px" />
+                  <span class="muted">×</span>
+                  <n-input-number v-model:value="customH" :min="64" :max="4096" :step="64" size="tiny" style="width:88px" />
+                </template>
+              </div>
+            </div>
+          </n-popover>
+
+          <!-- 生成张数（仅 maxCount > 1 时显示） -->
+          <n-select
+            v-if="(caps.maxCount || 1) > 1"
+            v-model:value="count"
+            size="small"
+            style="width: 82px"
+            :options="countOptions.map((n) => ({ label: `${n} 张`, value: n }))"
+          />
+
+          <!-- 质量（仅支持时显示） -->
+          <n-select
+            v-if="caps.qualities && caps.qualities.length"
+            v-model:value="quality"
+            size="small"
+            style="width: 102px"
+            :options="caps.qualities.map((v) => ({ label: `质量: ${qualityLabel(v)}`, value: v }))"
+          />
+
+          <!-- 格式（仅支持时显示） -->
+          <n-select
+            v-if="caps.formats && caps.formats.length"
+            v-model:value="format"
+            size="small"
+            style="width: 96px"
+            :options="caps.formats.map((v) => ({ label: v === 'auto' ? '格式: 自动' : v.toUpperCase(), value: v }))"
+          />
+
+          <!-- 背景（仅支持时显示） -->
+          <n-select
+            v-if="caps.backgrounds && caps.backgrounds.length"
+            v-model:value="background"
+            size="small"
+            style="width: 108px"
+            :options="caps.backgrounds.map((v) => ({ label: `背景: ${bgLabel(v)}`, value: v }))"
+          />
+
+          <!-- 归类项目 -->
+          <n-select
+            v-model:value="projectId"
+            size="small"
+            clearable
+            placeholder="项目"
+            style="width: 112px"
+            :options="projectOptions"
+          />
+        </div>
+
+        <div class="toolbar-submit">
+          <span class="save-badge" title="所有生成的图片均自动保存至本地 out/ 目录">
+            <HardDriveDownload :size="13" />
+            <span>自动存本地</span>
+          </span>
+          <button
+            type="button"
+            class="gen-primary-btn"
+            :disabled="submitting"
+            @click="submit"
+          >
+            <Sparkles :size="16" />
+            <span>{{ submitting ? '提交中…' : `生成图像 (${count})` }}</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下方大视野：实时生成流 + 最近本地作品 -->
+    <section class="results-area glass-panel">
+      <div class="results-head">
+        <div class="res-title">
+          <span>创作画廊</span>
+          <n-tag v-if="studio.stats.running" size="small" type="info" :bordered="false">
+            {{ studio.stats.running }} 生成中
+          </n-tag>
+          <n-tag v-if="studio.stats.counts.queued" size="small" :bordered="false">
+            {{ studio.stats.counts.queued }} 排队中
+          </n-tag>
+        </div>
+        <div class="res-tabs">
+          <button class="tab-chip" :class="{ active: feedTab === 'tasks' }" @click="feedTab = 'tasks'">
+            本次任务 ({{ studio.tasks.length }})
+          </button>
+          <button class="tab-chip" :class="{ active: feedTab === 'recent' }" @click="feedTab = 'recent'; loadRecent()">
+            最近作品 ({{ studio.facets.total }})
+          </button>
+        </div>
+      </div>
+
+      <div class="results-scroll">
+        <!-- 实时任务流 -->
+        <template v-if="feedTab === 'tasks' && studio.tasks.length">
+          <div class="task-feed">
+            <div v-for="t in studio.tasks.slice(0, 30)" :key="t.id" class="feed-card glass-subtle">
+              <div class="feed-head">
+                <div class="feed-badges">
+                  <n-tag size="tiny" :type="statusType(t.status)" :bordered="false">{{ statusText(t.status) }}</n-tag>
+                  <b style="font-size:13px">{{ t.modelName }}</b>
+                  <n-tag v-if="t.providerId" size="tiny" :bordered="false">{{ providerName(t.providerId) }}</n-tag>
+                  <span v-if="t.params.size" class="mono muted-3" style="font-size:11px">{{ t.params.size }}</span>
+                </div>
+                <div class="feed-ops">
+                  <span class="muted-3" style="font-size:11.5px">{{ fmtDuration(liveElapsed(t)) }}</span>
+                  <n-button v-if="t.status === 'running' || t.status === 'queued'" text size="tiny" type="error" @click="cancel(t.id)">取消</n-button>
+                  <n-button v-if="t.status === 'failed' || t.status === 'canceled'" text size="tiny" type="warning" @click="retry(t.id)">重试</n-button>
+                  <n-button text size="tiny" @click="reuseTask(t)">复用</n-button>
+                </div>
+              </div>
+
+              <div class="feed-prompt line-clamp-2">{{ t.prompt }}</div>
+
+              <div v-if="t.status === 'running' || t.status === 'queued'" class="feed-progress">
+                <n-progress type="line" :percentage="progressPct(t)" :processing="t.status === 'running'" :height="6" :show-indicator="false" />
+                <span class="muted" style="font-size:12px">
+                  {{ t.status === 'queued' ? '正在排队等待通道空闲…' : `正在调用上游出图，预计约 ${fmtDuration(t.estimateMs || 45000)}…` }}
+                </span>
+              </div>
+
+              <div v-if="t.status === 'failed'" class="feed-error">
+                <AlertCircle :size="14" />
+                <span>{{ t.error || '生成失败' }}</span>
+              </div>
+
+              <div v-if="t.images?.length" class="feed-images">
+                <div
+                  v-for="img in t.images"
+                  :key="img.id"
+                  class="result-card"
+                  @click="openDetail(img.id, allTaskImageIds)"
+                >
+                  <img :src="`${img.thumb}?w=512`" loading="lazy" :alt="img.file" />
+                  <div class="card-ov" @click.stop>
+                    <button class="ov-btn" title="设为参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
+                    <button class="ov-btn" title="发送到无限画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
+                    <a class="ov-btn" title="下载原图" :href="`${img.url}?download=1`" :download="img.file"><Download :size="14" /></a>
+                  </div>
+                  <span class="saved-pill">✓ 已存本地</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- 最近本地作品墙（默认在无本次任务时也展示，页面饱满有质感） -->
+        <template v-else>
+          <div v-if="recentImages.length" class="recent-masonry">
+            <div
+              v-for="img in recentImages"
+              :key="img.id"
+              class="recent-card"
+              :style="{ aspectRatio: img.width && img.height ? `${img.width} / ${img.height}` : '1 / 1' }"
+              @click="openDetail(img.id, recentImages.map((x) => x.id))"
+            >
+              <img :src="`${img.thumb}?w=512`" loading="lazy" decoding="async" :alt="img.file" />
+              <div class="card-ov" @click.stop>
+                <button class="ov-btn" title="用作参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
+                <button class="ov-btn" title="发送到画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
+                <a class="ov-btn" title="下载原图" :href="`${img.url}?download=1`" :download="img.file"><Download :size="14" /></a>
+              </div>
+              <div class="recent-meta">
+                <span class="line-clamp-2">{{ img.prompt || img.file }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty-stage">
+            <Sparkles :size="32" style="color:var(--pc-primary)" />
+            <p class="muted">输入提示词并点击「生成图像」开始创作</p>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- 弹窗：从图库选参考图 -->
+    <GalleryPickerModal v-model:show="showPicker" :max="Math.max(1, (caps.maxRefs || 6) - refs.length)" @select="onPickRefs" />
+
+    <!-- 弹窗：选择提示词模板 -->
+    <n-modal v-model:show="showTemplates" preset="card" title="选择提示词模板" style="width: min(740px, 92vw)">
+      <n-input v-model:value="tplSearch" placeholder="搜索模板标题或内容…" size="small" clearable style="margin-bottom: 12px" />
+      <div class="tpl-list">
+        <div v-for="tpl in filteredTemplates" :key="tpl.id" class="tpl-card" @click="pickTemplate(tpl)">
+          <div class="tpl-head">
+            <b>{{ tpl.title }}</b>
+            <n-tag size="tiny" :bordered="false">{{ tpl.category || '默认' }}</n-tag>
+          </div>
+          <div class="muted line-clamp-2" style="font-size:12px">{{ tpl.content }}</div>
+        </div>
+      </div>
+    </n-modal>
+
+    <!-- 弹窗：模板变量替换 -->
+    <n-modal v-model:show="showVarModal" preset="card" :title="`填充变量 · ${activeTpl?.title || ''}`" style="width: 520px">
+      <div style="display:flex; flex-direction:column; gap:10px">
+        <div v-for="v in tplVars" :key="v">
+          <div style="font-size:12px; font-weight:600; margin-bottom:4px">{{ v }}</div>
+          <n-input v-model:value="varValues[v]" :placeholder="`输入 ${v}`" />
+        </div>
+        <div>
+          <div class="muted" style="font-size:12px; margin-bottom:4px">预览效果</div>
+          <div class="preview-box">{{ renderedTemplate }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="showVarModal = false">取消</n-button>
+          <n-button type="primary" @click="applyTemplate">填入提示词</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 弹窗：保存常用参数预设 -->
+    <n-modal v-model:show="showSavePreset" preset="card" title="保存当前参数为预设" style="width: 420px">
+      <n-input v-model:value="newPresetName" placeholder="例如：竖版 2K 写实人像" @keydown.enter="savePreset" />
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="showSavePreset = false">取消</n-button>
+          <n-button type="primary" @click="savePreset">保存</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <ImageDetailModal
+      v-model:show="detailVisible"
+      :image-id="detailId"
+      :image-ids="detailListIds"
+      @update:image-id="(id) => detailId = id"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import { useMessage } from 'naive-ui';
+import {
+  ImagePlus, Images, BookMarked, SlidersHorizontal, Dices, X, ChevronDown,
+  HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download,
+} from 'lucide-vue-next';
+import { get, post, patch, fileToDataUrl, fmtDuration } from '@/api';
+import { useStudioStore } from '@/stores/studio';
+import type { ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
+import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
+import ImageDetailModal from '@/components/ImageDetailModal.vue';
+
+defineOptions({ name: 'CreateView' });
+
+const studio = useStudioStore();
+const router = useRouter();
+const msg = useMessage();
+
+const IDEAS = [
+  '清晨的木质书桌上放着一杯冒热气的咖啡，窗外逆光，浅景深，35mm 胶片质感',
+  '赛博朋克风格的雨夜街道，霓虹灯倒影在积水里，蒸汽从下水道升起，电影宽银幕构图',
+  '一只穿针织毛衣的柴犬坐在复古沙发上，柔和窗光，中画幅胶片摄影',
+  '极简主义建筑摄影，白色混凝土曲线与蓝天，强烈几何光影对比',
+  '未来感产品海报，悬浮的透明磨砂香水瓶，柔光箱布光，纯净渐变背景',
+  '等距视角的日式街角小店，樱花飘落，细腻水彩手绘插画',
+];
+
+/** 选中项格式：`modelId::providerId`，按供应商分组选择模型，无需额外供应商下拉 */
+const selectedEntry = ref('');
+const prompt = ref('');
+const negativePrompt = ref('');
+const size = ref('');
+const sizePopover = ref(false);
+const useCustomSize = ref(false);
+const customW = ref(1024);
+const customH = ref(1024);
+const count = ref(1);
+const quality = ref('auto');
+const format = ref('auto');
+const background = ref('auto');
+const projectId = ref<string | null>(null);
+const refs = ref<RefItem[]>([]);
+const submitting = ref(false);
+const dragging = ref(false);
+const refInput = ref<HTMLInputElement | null>(null);
+
+const feedTab = ref<'tasks' | 'recent'>('recent');
+const recentImages = ref<ImageItem[]>([]);
+
+const showPicker = ref(false);
+const detailVisible = ref(false);
+const detailId = ref<number | null>(null);
+const detailListIds = ref<number[]>([]);
+
+// 模板 & 预设
+const showTemplates = ref(false);
+const templates = ref<PromptTemplate[]>([]);
+const tplSearch = ref('');
+const showVarModal = ref(false);
+const activeTpl = ref<PromptTemplate | null>(null);
+const tplVars = ref<string[]>([]);
+const varValues = ref<Record<string, string>>({});
+
+const presets = ref<ParamPreset[]>([]);
+const showSavePreset = ref(false);
+const newPresetName = ref('');
+
+const nowTick = ref(Date.now());
+let clockTimer: any = null;
+
+/** 按供应商分组的模型选项 */
+const providerGroupedModelOptions = computed(() => {
+  const groups: any[] = [];
+  for (const p of studio.providers) {
+    if (!p.enabled) continue;
+    const children: any[] = [];
+    for (const m of studio.models) {
+      if (!m.enabled) continue;
+      const ep = m.endpoints.find((e) => e.enabled && e.providerId === p.id);
+      if (!ep) continue;
+      children.push({
+        label: `${m.name}${m.tag ? ` · ${m.tag}` : ''}`,
+        value: `${m.id}::${p.id}`,
+      });
+    }
+    if (children.length) {
+      groups.push({
+        type: 'group',
+        label: `${p.name}${p.hasKey ? '' : '（未配密钥）'}`,
+        key: p.id,
+        children,
+      });
+    }
+  }
+  return groups;
+});
+
+const allEntryValues = computed(() =>
+  providerGroupedModelOptions.value.flatMap((g) => g.children.map((c: any) => c.value as string)),
+);
+
+const parsedEntry = computed(() => {
+  const [mid, pid] = (selectedEntry.value || '').split('::');
+  return {
+    model: studio.models.find((m) => m.id === mid) || studio.models.find((m) => m.enabled) || null,
+    providerId: pid || null,
+  };
+});
+
+const currentModel = computed(() => parsedEntry.value.model);
+const currentProviderId = computed(() => parsedEntry.value.providerId);
+const caps = computed<ModelCaps>(() => currentModel.value?.caps || { sizes: [] });
+
+const sizeGroups = computed(() => {
+  const list = caps.value.sizes || [];
+  const map = new Map<string, SizeOption[]>();
+  for (const s of list) {
+    const g = s.group || '常用';
+    const arr = map.get(g) || [];
+    arr.push(s);
+    map.set(g, arr);
+  }
+  return [...map.entries()].map(([name, items]) => ({ name, items }));
+});
+
+const activeSizeOption = computed(() => (caps.value.sizes || []).find((s) => s.value === size.value));
+const activeSizeLabel = computed(() => {
+  if (caps.value.customSize && useCustomSize.value) return '自定义';
+  return activeSizeOption.value?.label || '尺寸';
+});
+
+const countOptions = computed(() => {
+  const max = Math.min(8, Math.max(1, caps.value.maxCount || 1));
+  return Array.from({ length: max }, (_, i) => i + 1);
+});
+
+const projectOptions = computed(() => studio.projects.map((p) => ({ label: p.name, value: p.id })));
+
+const resolvedSize = computed(() => {
+  if (caps.value.customSize && useCustomSize.value) {
+    return `${Math.round(customW.value || 1024)}x${Math.round(customH.value || 1024)}`;
+  }
+  return size.value;
+});
+
+const allTaskImageIds = computed(() => studio.tasks.flatMap((t) => (t.images || []).map((i) => i.id)));
+
+watch(currentModel, (m) => {
+  if (!m) return;
+  const c = m.caps;
+  const values = (c.sizes || []).map((s) => s.value);
+  if (values.length && !values.includes(size.value)) size.value = values[0];
+  if (!c.customSize) useCustomSize.value = false;
+  if (count.value > (c.maxCount || 1)) count.value = c.maxCount || 1;
+  if (!c.qualities?.length) quality.value = 'auto';
+  else if (!c.qualities.includes(quality.value)) quality.value = c.qualities[0];
+  if (!c.formats?.length) format.value = 'auto';
+  else if (!c.formats.includes(format.value)) format.value = c.formats[0];
+  if (!c.backgrounds?.length) background.value = 'auto';
+  else if (!c.backgrounds.includes(background.value)) background.value = c.backgrounds[0];
+  if (!c.edit) refs.value = [];
+  else if (refs.value.length > (c.maxRefs || 6)) refs.value = refs.value.slice(0, c.maxRefs || 6);
+}, { immediate: true });
+
+watch([selectedEntry, prompt, size, count, quality, format, background, projectId], () => {
+  try {
+    localStorage.setItem('lumina.create.v2', JSON.stringify({
+      selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
+      quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
+    }));
+  } catch { /* ignore */ }
+});
+
+function pickSize(val: string) {
+  useCustomSize.value = false;
+  size.value = val;
+  sizePopover.value = false;
+}
+
+function ratioBoxStyle(s?: SizeOption) {
+  if (!s || !s.w || !s.h) return { width: '12px', height: '12px' };
+  const max = 13;
+  const w = s.w >= s.h ? max : Math.max(6, Math.round((max * s.w) / s.h));
+  const h = s.h >= s.w ? max : Math.max(6, Math.round((max * s.h) / s.w));
+  return { width: `${w}px`, height: `${h}px` };
+}
+
+function qualityLabel(v: string) {
+  const m: Record<string, string> = { auto: '自动', low: '低', medium: '中', high: '高', hd: 'HD', standard: '标准' };
+  return m[v] || v;
+}
+
+function bgLabel(v: string) {
+  const m: Record<string, string> = { auto: '自动', opaque: '不透明', transparent: '透明' };
+  return m[v] || v;
+}
+
+function fillIdea() {
+  prompt.value = IDEAS[Math.floor(Math.random() * IDEAS.length)];
+}
+
+async function uploadRefFiles(files: FileList | File[]) {
+  if (!caps.value.edit) return msg.warning('当前模型不支持参考图');
+  const limit = caps.value.maxRefs || 6;
+  for (const file of Array.from(files)) {
+    if (!file.type.startsWith('image/')) continue;
+    if (refs.value.length >= limit) {
+      msg.warning(`该模型最多支持 ${limit} 张参考图`);
+      break;
+    }
+    try {
+      const data = await fileToDataUrl(file);
+      const r = await post('/api/refs', { data, name: file.name });
+      refs.value.push(r.item);
+    } catch (err: any) {
+      msg.error(err.message || '参考图上传失败');
+    }
+  }
+}
+
+function onFileSelect(e: Event) {
+  const files = (e.target as HTMLInputElement).files;
+  if (files?.length) uploadRefFiles(files);
+  if (refInput.value) refInput.value.value = '';
+}
+
+function onDrop(e: DragEvent) {
+  dragging.value = false;
+  if (e.dataTransfer?.files?.length) uploadRefFiles(e.dataTransfer.files);
+}
+
+function onPaste(e: ClipboardEvent) {
+  if (!caps.value.edit) return;
+  const items = Array.from(e.clipboardData?.items || []);
+  const imgs = items.filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter(Boolean) as File[];
+  if (imgs.length) uploadRefFiles(imgs);
+}
+
+function onPickRefs(items: ImageItem[]) {
+  const limit = caps.value.maxRefs || 6;
+  for (const img of items) {
+    if (refs.value.length >= limit) break;
+    refs.value.push({ kind: 'image', file: img.file, url: img.url, name: img.file });
+  }
+}
+
+function addImageAsRef(img: ImageItem) {
+  if (!caps.value.edit) return msg.warning('当前所选模型不支持参考图');
+  const limit = caps.value.maxRefs || 6;
+  if (refs.value.length >= limit) return msg.warning(`最多 ${limit} 张参考图`);
+  refs.value.push({ kind: 'image', file: img.file, url: img.url, name: img.file });
+  msg.success('已加入参考图');
+}
+
+function sendOneToCanvas(img: ImageItem) {
+  studio.sendToCanvas([img]);
+  router.push('/canvas');
+}
+
+async function submit() {
+  if (!currentModel.value) return msg.warning('请先在 API 配置中添加并启用模型');
+  if (!prompt.value.trim()) return msg.warning('请先输入提示词');
+  submitting.value = true;
+  try {
+    const params: Record<string, unknown> = { n: count.value };
+    if (resolvedSize.value) params.size = resolvedSize.value;
+    if (caps.value.qualities?.length && quality.value) params.quality = quality.value;
+    if (caps.value.formats?.length && format.value) params.format = format.value;
+    if (caps.value.backgrounds?.length && background.value) params.background = background.value;
+
+    await post('/api/tasks', {
+      modelId: currentModel.value.id,
+      providerId: currentProviderId.value,
+      prompt: prompt.value.trim(),
+      negativePrompt: caps.value.negativePrompt ? negativePrompt.value.trim() : '',
+      params,
+      refs: caps.value.edit ? refs.value : [],
+      projectId: projectId.value,
+      source: 'create',
+    });
+    feedTab.value = 'tasks';
+    msg.success('已提交生成任务');
+  } catch (err: any) {
+    msg.error(err.message || '提交任务失败');
+  } finally {
+    submitting.value = false;
+  }
+}
+
+/* 模板与预设 */
+const filteredTemplates = computed(() => {
+  const kw = tplSearch.value.trim().toLowerCase();
+  return templates.value.filter((t) => !kw || t.title.toLowerCase().includes(kw) || t.content.toLowerCase().includes(kw));
+});
+
+async function openTemplatePicker() {
+  const r = await get('/api/prompts');
+  templates.value = r.items || [];
+  showTemplates.value = true;
+}
+
+function extractVars(text: string): string[] {
+  const set = new Set<string>();
+  for (const m of text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) set.add(m[1].trim());
+  return [...set];
+}
+
+const renderedTemplate = computed(() => {
+  if (!activeTpl.value) return '';
+  return activeTpl.value.content.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, k) => varValues.value[k.trim()] || `{{${k.trim()}}}`);
+});
+
+function pickTemplate(tpl: PromptTemplate) {
+  showTemplates.value = false;
+  const vars = extractVars(tpl.content);
+  if (vars.length) {
+    activeTpl.value = tpl;
+    tplVars.value = vars;
+    varValues.value = Object.fromEntries(vars.map((v) => [v, '']));
+    showVarModal.value = true;
+  } else {
+    prompt.value = tpl.content;
+    if (tpl.negative && caps.value.negativePrompt) negativePrompt.value = tpl.negative;
+    patch(`/api/prompts/${tpl.id}`, { bumpUse: true }).catch(() => {});
+  }
+}
+
+function applyTemplate() {
+  if (!activeTpl.value) return;
+  prompt.value = renderedTemplate.value;
+  if (activeTpl.value.negative && caps.value.negativePrompt) negativePrompt.value = activeTpl.value.negative;
+  patch(`/api/prompts/${activeTpl.value.id}`, { bumpUse: true }).catch(() => {});
+  showVarModal.value = false;
+}
+
+async function loadPresets() {
+  try {
+    const r = await get('/api/presets');
+    presets.value = r.items || [];
+  } catch { /* ignore */ }
+}
+
+const presetDropdownOptions = computed(() => [
+  { label: '+ 保存当前参数为预设', key: '__save' },
+  { type: 'divider', key: 'd1' },
+  ...presets.value.map((p) => ({ label: p.name, key: p.id })),
+]);
+
+function onPresetSelect(key: string) {
+  if (key === '__save') {
+    newPresetName.value = '';
+    showSavePreset.value = true;
+    return;
+  }
+  const p = presets.value.find((x) => x.id === key);
+  if (!p) return;
+  if (p.model_id) selectModelAndProvider(p.model_id, null);
+  const pr = p.params || {};
+  if (pr.size) size.value = String(pr.size);
+  if (pr.n) count.value = Number(pr.n);
+  if (pr.quality) quality.value = String(pr.quality);
+  if (pr.format) format.value = String(pr.format);
+  if (pr.background) background.value = String(pr.background);
+  msg.success(`已应用预设「${p.name}」`);
+}
+
+async function savePreset() {
+  if (!newPresetName.value.trim()) return msg.warning('请输入预设名称');
+  await post('/api/presets', {
+    name: newPresetName.value.trim(),
+    modelId: currentModel.value?.id || null,
+    params: { size: resolvedSize.value, n: count.value, quality: quality.value, format: format.value, background: background.value },
+  });
+  showSavePreset.value = false;
+  await loadPresets();
+  msg.success('参数预设已保存');
+}
+
+function selectModelAndProvider(mid?: string | null, pid?: string | null, mname?: string) {
+  const m = (mid && studio.modelMap.get(mid)) || (mname && studio.models.find((x) => x.name === mname)) || null;
+  if (!m) return;
+  const exact = pid ? `${m.id}::${pid}` : '';
+  if (exact && allEntryValues.value.includes(exact)) {
+    selectedEntry.value = exact;
+    return;
+  }
+  const first = allEntryValues.value.find((v) => v.startsWith(`${m.id}::`));
+  if (first) selectedEntry.value = first;
+}
+
+function providerName(id: string) { return studio.providerMap.get(id)?.name || id; }
+function statusText(s: string) {
+  const m: Record<string, string> = { queued: '排队中', running: '生成中', paused: '已暂停', succeeded: '已完成', failed: '失败', canceled: '已取消' };
+  return m[s] || s;
+}
+function statusType(s: string): any {
+  const m: Record<string, string> = { queued: 'default', running: 'info', paused: 'warning', succeeded: 'success', failed: 'error', canceled: 'default' };
+  return m[s] || 'default';
+}
+function liveElapsed(t: TaskItem) {
+  if (t.status === 'running' && t.startedAt) return Math.max(0, nowTick.value - new Date(t.startedAt).getTime());
+  return t.elapsed || 0;
+}
+function progressPct(t: TaskItem) {
+  if (t.status === 'queued') return 8;
+  const est = t.estimateMs || 45000;
+  return Math.min(95, Math.max(12, Math.round((liveElapsed(t) / est) * 90)));
+}
+
+async function cancel(id: string) { await post(`/api/tasks/${id}/cancel`); }
+async function retry(id: string) { await post(`/api/tasks/${id}/retry`); }
+
+function reuseTask(t: TaskItem) {
+  applyHandoff({
+    prompt: t.prompt,
+    negativePrompt: t.negativePrompt,
+    modelId: t.modelId,
+    modelName: t.modelName,
+    providerId: t.forcedProvider || t.providerId,
+    params: t.params,
+    refs: t.refs,
+    projectId: t.projectId,
+  });
+  msg.success('已复用该任务参数');
+}
+
+function openDetail(id: number, list: number[]) {
+  detailId.value = id;
+  detailListIds.value = list;
+  detailVisible.value = true;
+}
+
+async function loadRecent() {
+  try {
+    const r = await get('/api/images');
+    recentImages.value = (r.items || []).slice(0, 36);
+  } catch { /* ignore */ }
+}
+
+function applyHandoff(d: ReturnType<typeof studio.consumeDraft>) {
+  if (!d) return;
+  selectModelAndProvider(d.modelId, d.providerId, d.modelName);
+  if (d.prompt !== undefined) prompt.value = d.prompt;
+  if (d.negativePrompt !== undefined) negativePrompt.value = d.negativePrompt;
+  if (d.projectId !== undefined) projectId.value = d.projectId;
+  if (d.params) {
+    if (d.params.size) {
+      const sv = String(d.params.size);
+      const inList = (caps.value.sizes || []).some((s) => s.value === sv);
+      if (inList) {
+        useCustomSize.value = false;
+        size.value = sv;
+      } else if (caps.value.customSize && /^(\d+)x(\d+)$/i.test(sv)) {
+        const [, w, h] = /^(\d+)x(\d+)$/i.exec(sv)!;
+        useCustomSize.value = true;
+        customW.value = Number(w);
+        customH.value = Number(h);
+      }
+    }
+    if (d.params.n) count.value = Math.min(caps.value.maxCount || 4, Number(d.params.n) || 1);
+    if (d.params.quality) quality.value = String(d.params.quality);
+    if (d.params.format) format.value = String(d.params.format);
+    if (d.params.background) background.value = String(d.params.background);
+  }
+  if (d.refs?.length && caps.value.edit) {
+    refs.value = d.refs.slice(0, caps.value.maxRefs || 6);
+  }
+}
+
+let offImg: (() => void) | null = null;
+
+onMounted(() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('lumina.create.v2') || '{}');
+    if (saved.selectedEntry && allEntryValues.value.includes(saved.selectedEntry)) {
+      selectedEntry.value = saved.selectedEntry;
+    }
+    if (typeof saved.prompt === 'string') prompt.value = saved.prompt;
+    if (saved.size) size.value = saved.size;
+    if (saved.count) count.value = saved.count;
+    if (saved.quality) quality.value = saved.quality;
+    if (saved.format) format.value = saved.format;
+    if (saved.background) background.value = saved.background;
+    if (saved.projectId) projectId.value = saved.projectId;
+  } catch { /* ignore */ }
+  if (!selectedEntry.value && allEntryValues.value.length) selectedEntry.value = allEntryValues.value[0];
+  applyHandoff(studio.consumeDraft());
+  if (studio.tasks.length) feedTab.value = 'tasks';
+  loadPresets();
+  loadRecent();
+  offImg = studio.onImagesCreated(() => { loadRecent(); });
+  clockTimer = setInterval(() => { nowTick.value = Date.now(); }, 500);
+});
+
+onActivated(() => {
+  applyHandoff(studio.consumeDraft());
+});
+
+onUnmounted(() => {
+  clearInterval(clockTimer);
+  offImg?.();
+});
+</script>
+
+<style scoped>
+.create-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+/* 顶部一体化创作盒 */
+.composer-box {
+  flex-shrink: 0;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.composer-box:focus-within {
+  border-color: rgba(var(--pc-primary-rgb), 0.55);
+  box-shadow: 0 0 0 3px rgba(var(--pc-primary-rgb), 0.12), var(--pc-shadow);
+}
+
+.composer-box.dragging {
+  border-color: var(--pc-primary);
+  background: rgba(var(--pc-primary-rgb), 0.08);
+}
+
+.ref-inline-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ref-pill {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--pc-border-strong);
+  flex-shrink: 0;
+}
+
+.ref-pill img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ref-pill-del {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ref-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--pc-border-strong);
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ref-trigger.subtle {
+  border-style: solid;
+  border-color: var(--pc-border);
+}
+
+.ref-trigger:hover {
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
+}
+
+.ref-clear {
+  border: none;
+  background: transparent;
+  color: #fb7185;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ref-right-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.prompt-area {
+  position: relative;
+  display: flex;
+}
+
+.prompt-input {
+  width: 100%;
+  min-height: 68px;
+  max-height: 180px;
+  resize: vertical;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--pc-text);
+  font-size: 14px;
+  line-height: 1.6;
+  font-family: inherit;
+  padding-right: 26px;
+}
+
+.prompt-input::placeholder {
+  color: var(--pc-text-3);
+}
+
+.clear-prompt-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--pc-text-3);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clear-prompt-btn:hover {
+  color: var(--pc-text);
+  background: var(--pc-surface-2);
+}
+
+.neg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-border);
+}
+
+.neg-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pc-text-3);
+  flex-shrink: 0;
+}
+
+.neg-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--pc-text);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pc-border);
+  flex-wrap: wrap;
+}
+
+.toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.model-select {
+  width: 220px;
+}
+
+.pill-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border-strong);
+  background: var(--pc-surface-2);
+  color: var(--pc-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.pill-control:hover {
+  border-color: var(--pc-primary);
+}
+
+.pill-main {
+  font-weight: 600;
+}
+
+.pill-sub {
+  font-size: 11px;
+  color: var(--pc-text-3);
+}
+
+.mini-ratio {
+  display: inline-block;
+  border: 1.5px solid var(--pc-primary);
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.mini-ratio.dashed {
+  border-style: dashed;
+}
+
+.toolbar-submit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.save-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--pc-text-3);
+}
+
+.gen-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--pc-primary), var(--pc-accent));
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 22px -6px rgba(var(--pc-primary-rgb), 0.6);
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.gen-primary-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.gen-primary-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* 尺寸弹出面板 */
+.size-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.size-grp {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.size-grp-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pc-text-3);
+}
+
+.size-pop-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.size-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  cursor: pointer;
+}
+
+.size-tile:hover {
+  border-color: var(--pc-border-strong);
+  color: var(--pc-text);
+}
+
+.size-tile.active {
+  border-color: var(--pc-primary);
+  background: rgba(var(--pc-primary-rgb), 0.16);
+  color: var(--pc-primary);
+}
+
+.tile-label { font-size: 11.5px; font-weight: 600; }
+.tile-val { font-size: 9.5px; opacity: 0.72; }
+
+.custom-size-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--pc-border);
+}
+
+/* 下方结果展示区 */
+.results-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--pc-border);
+}
+
+.res-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.res-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.tab-chip {
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tab-chip.active {
+  border-color: var(--pc-primary);
+  background: rgba(var(--pc-primary-rgb), 0.15);
+  color: var(--pc-primary);
+  font-weight: 600;
+}
+
+.results-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+
+.task-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feed-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.feed-badges, .feed-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.feed-prompt {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.feed-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.feed-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.12);
+  color: #fb7185;
+  font-size: 12.5px;
+}
+
+.feed-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.result-card {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--pc-border);
+  cursor: pointer;
+  background: var(--pc-stage);
+}
+
+.result-card img {
+  width: 100%;
+  display: block;
+  object-fit: cover;
+  max-height: 360px;
+}
+
+/* 最近作品瀑布流 */
+.recent-masonry {
+  columns: 5 210px;
+  column-gap: 12px;
+}
+
+.recent-card {
+  break-inside: avoid;
+  margin-bottom: 12px;
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  cursor: pointer;
+}
+
+.recent-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.25s ease;
+}
+
+.recent-card:hover img {
+  transform: scale(1.03);
+}
+
+.card-ov {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.result-card:hover .card-ov, .recent-card:hover .card-ov {
+  opacity: 1;
+}
+
+.ov-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: rgba(15, 18, 28, 0.78);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.ov-btn:hover {
+  background: var(--pc-primary);
+}
+
+.saved-pill {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.88);
+  color: #fff;
+  font-weight: 600;
+}
+
+.recent-meta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px 10px 8px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.8));
+  color: #fff;
+  font-size: 11.5px;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.recent-card:hover .recent-meta {
+  opacity: 1;
+}
+
+.empty-stage {
+  height: 240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+}
+
+.tpl-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tpl-card:hover { border-color: var(--pc-primary); }
+.tpl-head { display: flex; justify-content: space-between; align-items: center; }
+
+.preview-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-border);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+</style>

@@ -1,0 +1,828 @@
+<template>
+  <div class="page-wrap glass-panel">
+    <div class="page-title-row">
+      <div class="page-title">
+        <Plug :size="20" style="color:var(--pc-primary)" />
+        <span>API 配置与模型路由</span>
+      </div>
+      <div style="display:flex; gap:8px">
+        <n-button size="small" secondary @click="showProxyModal = true">
+          <template #icon><Globe :size="14" /></template>
+          代理：{{ studio.proxy.enabled && studio.proxy.url ? studio.proxy.url : '直连' }}
+        </n-button>
+        <n-button v-if="tab === 'providers'" size="small" type="primary" @click="openProviderEditor()">
+          <template #icon><Plus :size="14" /></template>添加供应商
+        </n-button>
+        <n-button v-else size="small" type="primary" @click="openModelEditor()">
+          <template #icon><Plus :size="14" /></template>添加模型
+        </n-button>
+      </div>
+    </div>
+
+    <n-tabs v-model:value="tab" type="segment" animated size="small" style="max-width: 440px">
+      <n-tab-pane name="providers" :tab="`API 供应商 (${studio.providers.length})`" />
+      <n-tab-pane name="models" :tab="`模型与多入口路由 (${studio.models.length})`" />
+    </n-tabs>
+
+    <!-- Tab 1: 供应商卡片列表 -->
+    <div v-if="tab === 'providers'" class="page-scroll">
+      <div class="pv-grid">
+        <div v-for="p in studio.providers" :key="p.id" class="pv-card glass-subtle" :class="{ disabled: !p.enabled }">
+          <div class="pv-head">
+            <div>
+              <div class="pv-name">
+                <b>{{ p.name }}</b>
+                <n-tag size="tiny" :type="p.hasKey ? 'success' : 'warning'" :bordered="false">
+                  {{ p.hasKey ? '已配密钥' : '未配密钥' }}
+                </n-tag>
+                <n-tag v-if="p.options.account" size="tiny" type="info" :bordered="false">账号型</n-tag>
+              </div>
+              <div class="pv-url mono muted">{{ p.baseUrl }}{{ p.apiPath }}</div>
+            </div>
+            <n-switch :value="p.enabled" size="small" @update:value="(v: boolean) => toggleProvider(p, v)" />
+          </div>
+
+          <div class="pv-meta">
+            <span>密钥：<code class="mono">{{ p.keyMasked || '未设置' }}</code></span>
+            <span>并发上限：<b>{{ p.concurrency }}</b></span>
+            <span>代理：<b>{{ p.useProxy ? '跟随全局' : '直连' }}</b></span>
+            <span>绑定模型：<b>{{ modelCountFor(p.id) }} 个</b></span>
+          </div>
+
+          <div v-if="p.note" class="pv-note muted">{{ p.note }}</div>
+
+          <!-- 探测 / 额度反馈 -->
+          <div v-if="testResults[p.id]" class="pv-feedback" :class="testResults[p.id].ok ? 'ok' : 'err'">
+            <span>{{ testResults[p.id].ok ? '✓' : '✕' }} HTTP {{ testResults[p.id].status }} · {{ testResults[p.id].latency }}ms</span>
+            <span>{{ testResults[p.id].message }}</span>
+          </div>
+          <div v-if="quotaResults[p.id]" class="pv-feedback info">
+            {{ quotaResults[p.id] }}
+          </div>
+
+          <!-- PixelGate 专属账号面板 -->
+          <div v-if="p.options.account === 'pixelgate'" class="pg-box">
+            <div class="pg-head">
+              <b>PixelGate 账号</b>
+              <div style="display:flex; gap:6px">
+                <n-button size="tiny" secondary @click="refreshPg(p.id)">刷新</n-button>
+                <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" type="primary" secondary @click="pgCheckin(p.id)">每日签到</n-button>
+                <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" secondary @click="pgCreateKey(p.id)">一键建密钥</n-button>
+                <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" text type="error" @click="pgLogout(p.id)">退出</n-button>
+              </div>
+            </div>
+
+            <div v-if="pgState[p.id]?.loggedIn" class="pg-user">
+              <span>用户：<b>{{ pgState[p.id]?.user?.username || '-' }}</b></span>
+              <span>余额：<b style="color:var(--pc-primary)">{{ pgState[p.id]?.user?.balance ?? '-' }}</b> 点</span>
+              <span class="muted">赠额 {{ pgState[p.id]?.user?.balance_gift ?? 0 }} · 充值 {{ pgState[p.id]?.user?.balance_recharge ?? 0 }}</span>
+            </div>
+
+            <div v-else class="pg-login">
+              <n-input v-model:value="pgLoginForm.username" size="tiny" placeholder="用户名 / 邮箱" style="width:140px" />
+              <n-input v-model:value="pgLoginForm.password" size="tiny" type="password" placeholder="密码" style="width:130px" @keydown.enter="pgLogin(p.id)" />
+              <n-button size="tiny" type="primary" :loading="pgBusy" @click="pgLogin(p.id)">登录</n-button>
+            </div>
+          </div>
+
+          <!-- 操作按钮 -->
+          <div class="pv-ops">
+            <n-button size="tiny" secondary :loading="testing[p.id]" @click="runTest(p)">连接测试</n-button>
+            <n-button size="tiny" secondary :loading="discovering[p.id]" @click="runDiscover(p)">发现模型</n-button>
+            <n-button size="tiny" secondary @click="runQuota(p)">查询额度</n-button>
+            <n-button size="tiny" secondary @click="openProviderEditor(p)">编辑配置</n-button>
+            <n-button size="tiny" quaternary type="error" @click="removeProvider(p)">删除</n-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2: 模型配置 & 多供应商入口 -->
+    <div v-else class="page-scroll">
+      <div class="model-list">
+        <div v-for="m in studio.models" :key="m.id" class="model-row glass-subtle" :class="{ disabled: !m.enabled }">
+          <div class="m-main">
+            <div class="m-top">
+              <b>{{ m.name }}</b>
+              <n-tag v-if="m.group" size="tiny" :bordered="false">{{ m.group }}</n-tag>
+              <n-tag v-if="m.tag" size="tiny" type="primary" :bordered="false">{{ m.tag }}</n-tag>
+              <span class="muted" style="font-size:12px">{{ m.description }}</span>
+            </div>
+            <div class="m-caps">
+              <span class="cap-pill">{{ m.caps.sizes?.length || 0 }} 种尺寸</span>
+              <span v-if="m.caps.customSize" class="cap-pill">自定义尺寸</span>
+              <span v-if="m.caps.edit" class="cap-pill">参考图 ≤{{ m.caps.maxRefs || 6 }}</span>
+              <span v-if="(m.caps.maxCount || 1) > 1" class="cap-pill">批量 ≤{{ m.caps.maxCount }}</span>
+              <span v-if="m.caps.qualities?.length" class="cap-pill">质量档位</span>
+              <span v-if="m.caps.formats?.length" class="cap-pill">输出格式</span>
+              <span v-if="m.caps.backgrounds?.length" class="cap-pill">背景控制</span>
+              <span v-if="m.caps.negativePrompt" class="cap-pill">负面提示词</span>
+            </div>
+            <div class="m-eps">
+              <span class="muted-3" style="font-size:11.5px">供应商入口（按优先级）：</span>
+              <n-tag
+                v-for="(ep, idx) in m.endpoints"
+                :key="ep.id"
+                size="small"
+                :type="ep.enabled ? 'info' : 'default'"
+                :bordered="false"
+              >
+                #{{ idx + 1 }} {{ studio.providerMap.get(ep.providerId)?.name || ep.providerId }}
+                <span v-if="ep.upstreamModel && ep.upstreamModel !== m.name" class="mono"> → {{ ep.upstreamModel }}</span>
+              </n-tag>
+              <span v-if="!m.endpoints.length" style="color:#fb7185; font-size:12px">未绑定供应商</span>
+            </div>
+          </div>
+
+          <div class="m-ops">
+            <n-switch :value="m.enabled" size="small" @update:value="(v: boolean) => toggleModel(m, v)" />
+            <n-button size="tiny" secondary @click="openModelEditor(m)">编辑能力与入口</n-button>
+            <n-button size="tiny" quaternary type="error" @click="removeModel(m)">删除</n-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：编辑供应商 -->
+    <n-modal v-model:show="pvModal" preset="card" :title="pvForm.isNew ? '添加 API 供应商' : `编辑供应商 · ${pvForm.name}`" style="width: 580px">
+      <n-form label-placement="left" label-width="110" size="small">
+        <n-form-item label="显示名称">
+          <n-input v-model:value="pvForm.name" placeholder="例如：OpenAI / 中转站" />
+        </n-form-item>
+        <n-form-item label="Base URL">
+          <n-input v-model:value="pvForm.baseUrl" placeholder="https://api.openai.com" />
+        </n-form-item>
+        <n-form-item label="API 前缀">
+          <n-input v-model:value="pvForm.apiPath" placeholder="/v1（虾登为 /draw-api/v1）" />
+        </n-form-item>
+        <n-form-item label="API Key">
+          <n-input
+            v-model:value="pvForm.apiKey"
+            type="password"
+            show-password-on="click"
+            :placeholder="pvForm.isNew ? '粘贴 sk-... 密钥' : '留空则保持原密钥不变'"
+          />
+        </n-form-item>
+        <n-form-item label="并发限制">
+          <n-input-number v-model:value="pvForm.concurrency" :min="1" :max="20" />
+        </n-form-item>
+        <n-form-item label="使用全局代理">
+          <n-switch v-model:value="pvForm.useProxy" />
+        </n-form-item>
+        <n-form-item label="参考图方式">
+          <n-select
+            v-model:value="pvForm.editMode"
+            :options="[
+              { label: '标准 multipart (/images/edits)', value: 'multipart' },
+              { label: 'generations 携带 image 字段', value: 'image-field' },
+              { label: '不支持参考图', value: 'none' },
+            ]"
+          />
+        </n-form-item>
+        <n-form-item label="尺寸风格">
+          <n-select
+            v-model:value="pvForm.sizeStyle"
+            :options="[
+              { label: '标准像素 (1024x1024)', value: 'pixel' },
+              { label: '比例白名单 (1*1 / 16*9 / 2K)', value: 'ratio' },
+            ]"
+          />
+        </n-form-item>
+        <n-form-item label="探测 / 额度路径">
+          <div style="display:flex; gap:8px; width:100%">
+            <n-input v-model:value="pvForm.probePath" placeholder="探测路径（默认 /v1/models）" />
+            <n-input v-model:value="pvForm.quotaPath" placeholder="额度路径（可选如 /v1/usage）" />
+          </div>
+        </n-form-item>
+        <n-form-item label="备注">
+          <n-input v-model:value="pvForm.note" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="pvModal = false">取消</n-button>
+          <n-button type="primary" @click="saveProvider">保存</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 弹窗：发现模型并勾选导入 -->
+    <n-modal v-model:show="discModal" preset="card" :title="`模型发现 · ${discProvider?.name || ''}`" style="width: 560px">
+      <div class="muted" style="font-size:12px; margin-bottom:10px">来源：{{ discSource }}</div>
+      <div v-if="discError" style="color:#fb7185; margin-bottom:10px">{{ discError }}</div>
+      <n-checkbox-group v-if="discModels.length" v-model:value="discPicked">
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; max-height:360px; overflow-y:auto">
+          <n-checkbox v-for="m in discModels" :key="m" :value="m" :label="m" />
+        </div>
+      </n-checkbox-group>
+      <div v-else-if="!discError" class="muted">接口返回空列表</div>
+      <template #footer>
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <n-button text size="small" @click="discPicked = discModels.slice()">全选</n-button>
+          <div style="display:flex; gap:8px">
+            <n-button @click="discModal = false">关闭</n-button>
+            <n-button type="primary" :disabled="!discPicked.length" @click="importDiscovered">
+              导入并绑定所选 ({{ discPicked.length }})
+            </n-button>
+          </div>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 弹窗：编辑模型能力与多供应商入口 -->
+    <n-modal v-model:show="mModal" preset="card" :title="mForm.id ? `编辑模型 · ${mForm.name}` : '添加模型'" style="width: 680px">
+      <div style="display:flex; flex-direction:column; gap:12px; max-height: 70vh; overflow-y:auto; padding-right:4px">
+        <div style="display:grid; grid-template-columns: 1fr 120px 100px; gap:8px">
+          <n-input v-model:value="mForm.name" size="small" placeholder="模型名称（如 gpt-image-2.5）" />
+          <n-input v-model:value="mForm.group" size="small" placeholder="分组" />
+          <n-input v-model:value="mForm.tag" size="small" placeholder="标签" />
+        </div>
+        <n-input v-model:value="mForm.description" size="small" placeholder="简短描述" />
+
+        <n-divider style="margin: 4px 0">支持的参数能力（仅开启项会在创作页展示）</n-divider>
+        <div class="caps-edit-grid">
+          <n-checkbox v-model:checked="mForm.caps.edit">支持参考图生图</n-checkbox>
+          <n-checkbox v-model:checked="mForm.caps.customSize">支持自定义像素宽高</n-checkbox>
+          <n-checkbox v-model:checked="mForm.caps.negativePrompt">支持负面提示词</n-checkbox>
+          <n-checkbox v-model:checked="mForm.hasQuality">支持质量档位 (quality)</n-checkbox>
+          <n-checkbox v-model:checked="mForm.hasFormat">支持输出格式 (output_format)</n-checkbox>
+          <n-checkbox v-model:checked="mForm.hasBackground">支持背景设置 (background)</n-checkbox>
+        </div>
+        <div style="display:flex; gap:14px; align-items:center">
+          <span style="font-size:12px">单次最大张数：</span>
+          <n-input-number v-model:value="mForm.caps.maxCount" :min="1" :max="8" size="tiny" style="width:90px" />
+          <span style="font-size:12px">最多参考图：</span>
+          <n-input-number v-model:value="mForm.caps.maxRefs" :min="1" :max="12" size="tiny" style="width:90px" />
+        </div>
+        <div>
+          <div class="muted" style="font-size:12px; margin-bottom:4px">支持的尺寸列表（每行一个，格式：值,标签,分组，例如 1024x1024,1:1,1K）</div>
+          <n-input v-model:value="mForm.sizesText" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" class="mono" />
+        </div>
+
+        <n-divider style="margin: 4px 0">供应商入口（支持多供应商，数字越小优先级越高）</n-divider>
+        <div v-for="(ep, idx) in mForm.endpoints" :key="idx" class="ep-edit-row">
+          <n-input-number v-model:value="ep.priority" :min="1" :max="99" size="tiny" style="width:74px" />
+          <n-select
+            v-model:value="ep.providerId"
+            size="small"
+            style="width:170px"
+            :options="studio.providers.map((p) => ({ label: p.name, value: p.id }))"
+          />
+          <n-input v-model:value="ep.upstreamModel" size="small" placeholder="上游模型名（留空同模型名）" style="flex:1" />
+          <n-switch v-model:value="ep.enabled" size="small" />
+          <n-button size="tiny" quaternary type="error" @click="mForm.endpoints.splice(idx, 1)">×</n-button>
+        </div>
+        <n-button size="tiny" dashed @click="addEndpointRow">+ 添加一个供应商入口</n-button>
+      </div>
+
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="mModal = false">取消</n-button>
+          <n-button type="primary" @click="saveModel">保存模型</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 弹窗：全局代理设置 -->
+    <n-modal v-model:show="showProxyModal" preset="card" title="全局本地 HTTP 代理" style="width: 460px">
+      <div style="display:flex; flex-direction:column; gap:12px">
+        <div style="display:flex; align-items:center; justify-content:space-between">
+          <span>启用本地代理</span>
+          <n-switch v-model:value="proxyForm.enabled" />
+        </div>
+        <n-input v-model:value="proxyForm.url" placeholder="例如 http://127.0.0.1:7890" />
+        <div class="muted" style="font-size:12px">
+          已自动从老项目 proxy.txt 迁移。仅支持 HTTP 代理（如 Clash / Mihomo / v2rayN 的 HTTP 端口）。每个供应商也可单独关闭代理走直连。
+        </div>
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="showProxyModal = false">取消</n-button>
+          <n-button type="primary" @click="saveProxy">保存</n-button>
+        </div>
+      </template>
+    </n-modal>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue';
+import { useDialog, useMessage } from 'naive-ui';
+import { Plug, Globe, Plus } from 'lucide-vue-next';
+import { get, post, put, patch, del } from '@/api';
+import { useStudioStore } from '@/stores/studio';
+import type { Model, Provider, SizeOption } from '@/types';
+
+const studio = useStudioStore();
+const msg = useMessage();
+const dialog = useDialog();
+
+const tab = ref('providers');
+const testing = reactive<Record<string, boolean>>({});
+const testResults = reactive<Record<string, any>>({});
+const discovering = reactive<Record<string, boolean>>({});
+const quotaResults = reactive<Record<string, string>>({});
+
+// PixelGate 账号状态
+const pgState = reactive<Record<string, any>>({});
+const pgLoginForm = reactive({ username: '', password: '' });
+const pgBusy = ref(false);
+
+// 代理设置
+const showProxyModal = ref(false);
+const proxyForm = reactive({ url: studio.proxy.url, enabled: studio.proxy.enabled });
+
+// 供应商编辑弹窗
+const pvModal = ref(false);
+const pvForm = reactive({
+  isNew: true,
+  id: '',
+  name: '',
+  baseUrl: '',
+  apiPath: '/v1',
+  apiKey: '',
+  concurrency: 2,
+  useProxy: true,
+  editMode: 'multipart' as 'multipart' | 'image-field' | 'none',
+  sizeStyle: 'pixel' as 'pixel' | 'ratio',
+  probePath: '',
+  quotaPath: '',
+  note: '',
+});
+
+// 模型发现弹窗
+const discModal = ref(false);
+const discProvider = ref<Provider | null>(null);
+const discSource = ref('');
+const discError = ref('');
+const discModels = ref<string[]>([]);
+const discPicked = ref<string[]>([]);
+
+// 模型编辑弹窗
+const mModal = ref(false);
+const mForm = reactive({
+  id: '',
+  name: '',
+  group: '',
+  tag: '',
+  description: '',
+  hasQuality: true,
+  hasFormat: true,
+  hasBackground: false,
+  sizesText: '',
+  caps: { edit: true, customSize: false, negativePrompt: false, maxCount: 4, maxRefs: 6 },
+  endpoints: [] as { providerId: string; upstreamModel: string; priority: number; enabled: boolean }[],
+});
+
+function modelCountFor(pid: string) {
+  return studio.models.filter((m) => m.endpoints.some((e) => e.providerId === pid)).length;
+}
+
+async function toggleProvider(p: Provider, enabled: boolean) {
+  await patch(`/api/providers/${p.id}`, { enabled });
+  await studio.refreshProviders();
+}
+
+function openProviderEditor(p?: Provider) {
+  if (p) {
+    Object.assign(pvForm, {
+      isNew: false,
+      id: p.id,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      apiPath: p.apiPath,
+      apiKey: '',
+      concurrency: p.concurrency,
+      useProxy: p.useProxy,
+      editMode: p.options.editMode || 'multipart',
+      sizeStyle: p.options.sizeStyle || 'pixel',
+      probePath: p.options.probePath || '',
+      quotaPath: p.options.quotaPath || '',
+      note: p.note || '',
+    });
+  } else {
+    Object.assign(pvForm, {
+      isNew: true, id: '', name: '', baseUrl: '', apiPath: '/v1', apiKey: '',
+      concurrency: 2, useProxy: true, editMode: 'multipart', sizeStyle: 'pixel',
+      probePath: '', quotaPath: '', note: '',
+    });
+  }
+  pvModal.value = true;
+}
+
+async function saveProvider() {
+  if (!pvForm.name.trim() || !pvForm.baseUrl.trim()) return msg.warning('请填写名称与 Base URL');
+  const payload = {
+    name: pvForm.name.trim(),
+    baseUrl: pvForm.baseUrl.trim(),
+    apiPath: pvForm.apiPath.trim(),
+    apiKey: pvForm.apiKey,
+    concurrency: pvForm.concurrency,
+    useProxy: pvForm.useProxy,
+    note: pvForm.note,
+    options: {
+      editMode: pvForm.editMode,
+      sizeStyle: pvForm.sizeStyle,
+      probePath: pvForm.probePath.trim() || undefined,
+      quotaPath: pvForm.quotaPath.trim() || undefined,
+    },
+  };
+  if (pvForm.isNew) await post('/api/providers', payload);
+  else await patch(`/api/providers/${pvForm.id}`, payload);
+  pvModal.value = false;
+  await studio.refreshProviders();
+  msg.success('供应商配置已保存');
+}
+
+function removeProvider(p: Provider) {
+  dialog.warning({
+    title: `删除供应商「${p.name}」？`,
+    content: '该供应商下绑定的模型入口也会一并移除（不会影响已有图片）。',
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      await del(`/api/providers/${p.id}`);
+      await studio.refreshProviders();
+      await studio.refreshModels();
+    },
+  });
+}
+
+async function runTest(p: Provider) {
+  testing[p.id] = true;
+  try {
+    testResults[p.id] = await post(`/api/providers/${p.id}/test`);
+  } catch (err: any) {
+    testResults[p.id] = { ok: false, status: 0, latency: 0, message: err.message };
+  } finally {
+    testing[p.id] = false;
+  }
+}
+
+async function runDiscover(p: Provider) {
+  discovering[p.id] = true;
+  try {
+    const r = await post(`/api/providers/${p.id}/discover`);
+    discProvider.value = p;
+    discSource.value = r.source || '';
+    discError.value = r.error || '';
+    discModels.value = r.models || [];
+    discPicked.value = (r.models || []).filter((id: string) => /image|draw|flux|dall|seedream|qwen/i.test(id));
+    discModal.value = true;
+  } catch (err: any) {
+    msg.error(err.message || '模型发现失败');
+  } finally {
+    discovering[p.id] = false;
+  }
+}
+
+async function importDiscovered() {
+  if (!discProvider.value || !discPicked.value.length) return;
+  const r = await post(`/api/providers/${discProvider.value.id}/import-models`, { models: discPicked.value });
+  discModal.value = false;
+  await studio.refreshModels();
+  msg.success(`新建 ${r.created} 个模型，新增 ${r.bound} 条入口绑定`);
+}
+
+async function runQuota(p: Provider) {
+  try {
+    const r = await get(`/api/providers/${p.id}/quota`);
+    if (r.account && r.balance !== undefined) {
+      quotaResults[p.id] = `余额 ${r.balance} ${r.unit || ''}（充值 ${r.detail?.recharge || 0} / 赠额 ${r.detail?.gift || 0}）`;
+    } else if (r.supported && r.raw) {
+      quotaResults[p.id] = `${r.text ? `${r.text} · ` : ''}${JSON.stringify(r.raw).slice(0, 180)}`;
+    } else {
+      quotaResults[p.id] = r.text || '该供应商未提供额度查询接口';
+    }
+  } catch (err: any) {
+    quotaResults[p.id] = `查询失败：${err.message}`;
+  }
+}
+
+/* PixelGate 账号操作 */
+async function refreshPg(pid: string) {
+  try {
+    pgState[pid] = await get(`/api/providers/${pid}/account/session`);
+    if (pgState[pid]?.loggedIn) {
+      const acc = await get(`/api/providers/${pid}/account/account`).catch(() => null);
+      if (acc?.user) pgState[pid].user = acc.user;
+    }
+  } catch { /* ignore */ }
+}
+
+async function pgLogin(pid: string) {
+  pgBusy.value = true;
+  try {
+    await post(`/api/providers/${pid}/account/login`, pgLoginForm);
+    pgLoginForm.password = '';
+    await refreshPg(pid);
+    msg.success('PixelGate 登录成功');
+  } catch (err: any) {
+    msg.error(err.message || '登录失败');
+  } finally {
+    pgBusy.value = false;
+  }
+}
+
+async function pgLogout(pid: string) {
+  await post(`/api/providers/${pid}/account/logout`);
+  await refreshPg(pid);
+  msg.info('已退出账号');
+}
+
+async function pgCheckin(pid: string) {
+  try {
+    const r = await post(`/api/providers/${pid}/account/checkin`);
+    msg.success(r.message || `签到成功！获得 ${r.amount || ''} 点赠额`);
+    await refreshPg(pid);
+  } catch (err: any) {
+    msg.warning(err.message || '签到失败');
+  }
+}
+
+async function pgCreateKey(pid: string) {
+  try {
+    const r = await post(`/api/providers/${pid}/account/keys`, { name: 'pixelcraft' });
+    await studio.refreshProviders();
+    msg.success(`已新建并启用密钥（尾号 ${r.keyTail}）`);
+  } catch (err: any) {
+    msg.error(err.message || '新建密钥失败');
+  }
+}
+
+/* 模型编辑 */
+function openModelEditor(m?: Model) {
+  if (m) {
+    mForm.id = m.id;
+    mForm.name = m.name;
+    mForm.group = m.group;
+    mForm.tag = m.tag;
+    mForm.description = m.description;
+    mForm.hasQuality = Boolean(m.caps.qualities?.length);
+    mForm.hasFormat = Boolean(m.caps.formats?.length);
+    mForm.hasBackground = Boolean(m.caps.backgrounds?.length);
+    mForm.caps = {
+      edit: Boolean(m.caps.edit),
+      customSize: Boolean(m.caps.customSize),
+      negativePrompt: Boolean(m.caps.negativePrompt),
+      maxCount: m.caps.maxCount || 1,
+      maxRefs: m.caps.maxRefs || 4,
+    };
+    mForm.sizesText = (m.caps.sizes || []).map((s) => `${s.value},${s.label},${s.group || '默认'}`).join('\n');
+    mForm.endpoints = m.endpoints.map((e) => ({
+      providerId: e.providerId,
+      upstreamModel: e.upstreamModel,
+      priority: e.priority,
+      enabled: e.enabled,
+    }));
+  } else {
+    mForm.id = '';
+    mForm.name = '';
+    mForm.group = '自定义';
+    mForm.tag = '';
+    mForm.description = '';
+    mForm.hasQuality = true;
+    mForm.hasFormat = true;
+    mForm.hasBackground = false;
+    mForm.caps = { edit: true, customSize: false, negativePrompt: false, maxCount: 4, maxRefs: 4 };
+    mForm.sizesText = '1024x1024,1:1,常用\n1280x720,16:9,常用\n720x1280,9:16,常用';
+    mForm.endpoints = studio.providers[0]
+      ? [{ providerId: studio.providers[0].id, upstreamModel: '', priority: 1, enabled: true }]
+      : [];
+  }
+  mModal.value = true;
+}
+
+function addEndpointRow() {
+  mForm.endpoints.push({
+    providerId: studio.providers[0]?.id || '',
+    upstreamModel: mForm.name,
+    priority: mForm.endpoints.length + 1,
+    enabled: true,
+  });
+}
+
+function parseSizesText(raw: string): SizeOption[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [value, label, group] = line.split(',').map((s) => s.trim());
+      const m = /^(\d+)\s*[x*×]\s*(\d+)$/i.exec(value || '');
+      return {
+        value: value || '1024x1024',
+        label: label || value || '1:1',
+        group: group || '常用',
+        w: m ? Number(m[1]) : 0,
+        h: m ? Number(m[2]) : 0,
+      };
+    });
+}
+
+async function saveModel() {
+  if (!mForm.name.trim()) return msg.warning('请填写模型名称');
+  const payload = {
+    name: mForm.name.trim(),
+    group: mForm.group.trim() || '自定义',
+    tag: mForm.tag.trim(),
+    description: mForm.description.trim(),
+    caps: {
+      sizes: parseSizesText(mForm.sizesText),
+      customSize: mForm.caps.customSize,
+      qualities: mForm.hasQuality ? ['auto', 'low', 'medium', 'high'] : [],
+      formats: mForm.hasFormat ? ['auto', 'png', 'jpeg', 'webp'] : [],
+      backgrounds: mForm.hasBackground ? ['auto', 'opaque', 'transparent'] : [],
+      maxCount: mForm.caps.maxCount,
+      edit: mForm.caps.edit,
+      maxRefs: mForm.caps.maxRefs,
+      negativePrompt: mForm.caps.negativePrompt,
+    },
+    endpoints: mForm.endpoints.filter((e) => e.providerId),
+  };
+  if (mForm.id) await patch(`/api/models/${mForm.id}`, payload);
+  else await post('/api/models', payload);
+  mModal.value = false;
+  await studio.refreshModels();
+  msg.success('模型配置已保存');
+}
+
+async function toggleModel(m: Model, enabled: boolean) {
+  await patch(`/api/models/${m.id}`, { enabled });
+  await studio.refreshModels();
+}
+
+function removeModel(m: Model) {
+  dialog.warning({
+    title: `删除模型「${m.name}」？`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      await del(`/api/models/${m.id}`);
+      await studio.refreshModels();
+    },
+  });
+}
+
+async function saveProxy() {
+  try {
+    const r = await put('/api/settings/proxy', { value: { url: proxyForm.url.trim(), enabled: proxyForm.enabled } });
+    studio.proxy = r.value;
+    showProxyModal.value = false;
+    msg.success('全局代理设置已更新');
+  } catch (err: any) {
+    msg.error(err.message || '代理地址无效');
+  }
+}
+
+onMounted(() => {
+  proxyForm.url = studio.proxy.url;
+  proxyForm.enabled = studio.proxy.enabled;
+  for (const p of studio.providers) {
+    if (p.options.account === 'pixelgate') refreshPg(p.id);
+  }
+});
+</script>
+
+<style scoped>
+.pv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 14px;
+}
+
+.pv-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pv-card.disabled, .model-row.disabled {
+  opacity: 0.6;
+}
+
+.pv-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pv-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.pv-url {
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.pv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--pc-text-2);
+}
+
+.pv-note {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pv-feedback {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pv-feedback.ok { background: rgba(16, 185, 129, 0.14); color: #34d399; }
+.pv-feedback.err { background: rgba(244, 63, 94, 0.14); color: #fb7185; }
+.pv-feedback.info { background: rgba(var(--pc-primary-rgb), 0.12); color: var(--pc-text); }
+
+.pg-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pc-border);
+  background: rgba(var(--pc-primary-rgb), 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pg-head, .pg-user, .pg-login {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.pv-ops {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--pc-border);
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.model-row {
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.m-main {
+  flex: 1;
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.m-top, .m-caps, .m-eps, .m-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cap-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border);
+  color: var(--pc-text-2);
+}
+
+.caps-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.ep-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+</style>
