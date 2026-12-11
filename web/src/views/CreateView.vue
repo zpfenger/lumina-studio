@@ -49,6 +49,9 @@
               <template #icon><SlidersHorizontal :size="13" /></template>预设
             </n-button>
           </n-dropdown>
+          <n-button text size="tiny" :disabled="!prompt.trim()" title="把当前提示词存成模板，下次一键套用" @click="openSaveTpl">
+            <template #icon><BookmarkPlus :size="13" /></template>存为模板
+          </n-button>
           <n-button text size="tiny" @click="fillIdea">
             <template #icon><Dices :size="13" /></template>灵感
           </n-button>
@@ -246,6 +249,12 @@
                   <n-button v-if="t.status === 'running' || t.status === 'queued'" text size="tiny" type="error" @click="cancel(t.id)">取消</n-button>
                   <n-button v-if="t.status === 'failed' || t.status === 'canceled'" text size="tiny" type="warning" @click="retry(t.id)">重试</n-button>
                   <n-button text size="tiny" @click="reuseTask(t)">复用</n-button>
+                  <n-popconfirm @positive-click="removeTask(t.id)">
+                    <template #trigger>
+                      <n-button text size="tiny" type="error" title="删除这条任务记录（已生成的图片不受影响）">删除</n-button>
+                    </template>
+                    删除这条任务记录？已生成的图片仍保留在图库。
+                  </n-popconfirm>
                 </div>
               </div>
 
@@ -310,6 +319,14 @@
               </div>
             </div>
           </div>
+
+          <div v-if="recentImages.length" class="recent-more">
+            <span class="muted-3">已显示 {{ recentImages.length }} / {{ studio.facets.total }} 张</span>
+            <n-button v-if="recentImages.length < recentAll.length" size="tiny" secondary @click="loadMoreRecent">
+              再看 {{ Math.min(36, recentAll.length - recentImages.length) }} 张
+            </n-button>
+            <router-link to="/gallery" class="recent-more-link">去图库查看全部</router-link>
+          </div>
           <div v-else class="empty-stage">
             <Sparkles :size="32" style="color:var(--pc-primary)" />
             <p class="muted">输入提示词并点击「生成图像」开始创作</p>
@@ -318,11 +335,38 @@
       </div>
     </section>
 
+    <!-- 弹窗：把当前提示词存成模板 -->
+    <n-modal v-model:show="showSaveTpl" preset="card" title="保存为提示词模板" style="width: 540px">
+      <template #default>
+      <div class="stpl">
+        <div class="stpl-row">
+          <span class="stpl-label">标题</span>
+          <n-input v-model:value="tplTitle" size="small" placeholder="模板标题（默认取提示词首行）" />
+        </div>
+        <div class="stpl-row">
+          <span class="stpl-label">分类</span>
+          <n-input v-model:value="tplCategory" size="small" placeholder="留空则归入「默认」" />
+        </div>
+        <div class="stpl-row">
+          <span class="stpl-label">内容</span>
+          <div class="stpl-preview">{{ prompt }}</div>
+        </div>
+      </div>
+      </template>
+      <template #footer>
+        <div class="stpl-foot">
+          <n-button size="small" secondary @click="showSaveTpl = false">取消</n-button>
+          <n-button size="small" type="primary" :loading="savingTpl" @click="saveAsTemplate">保存模板</n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- 弹窗：从图库选参考图 -->
     <GalleryPickerModal v-model:show="showPicker" :max="Math.max(1, (caps.maxRefs || 6) - refs.length)" @select="onPickRefs" />
 
     <!-- 弹窗：选择提示词模板 -->
     <n-modal v-model:show="showTemplates" preset="card" title="选择提示词模板" style="width: min(740px, 92vw)">
+      <div>
       <n-input v-model:value="tplSearch" placeholder="搜索模板标题或内容…" size="small" clearable style="margin-bottom: 12px" />
       <div class="tpl-list">
         <div v-for="tpl in filteredTemplates" :key="tpl.id" class="tpl-card" @click="pickTemplate(tpl)">
@@ -332,6 +376,7 @@
           </div>
           <div class="muted line-clamp-2" style="font-size: 12px">{{ tpl.content }}</div>
         </div>
+      </div>
       </div>
     </n-modal>
 
@@ -380,10 +425,10 @@ import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } f
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
-  ImagePlus, Images, BookMarked, SlidersHorizontal, Dices, X, ChevronDown,
+  ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, Dices, X, ChevronDown,
   HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download,
 } from 'lucide-vue-next';
-import { get, post, patch, fileToDataUrl, fmtDuration, cleanPrompt } from '@/api';
+import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
@@ -450,7 +495,13 @@ const dragging = ref(false);
 const refInput = ref<HTMLInputElement | null>(null);
 
 const feedTab = ref<'tasks' | 'recent'>('recent');
-const recentImages = ref<ImageItem[]>([]);
+const recentAll = ref<ImageItem[]>([]);
+const recentLimit = ref(36);
+const showSaveTpl = ref(false);
+const tplTitle = ref('');
+const tplCategory = ref('');
+const savingTpl = ref(false);
+const recentImages = computed(() => recentAll.value.slice(0, recentLimit.value));
 
 const showPicker = ref(false);
 const detailVisible = ref(false);
@@ -835,10 +886,49 @@ function openDetail(id: number, list: number[]) {
   detailVisible.value = true;
 }
 
+function loadMoreRecent() {
+  recentLimit.value += 36;
+}
+
+async function removeTask(id: string) {
+  await del(`/api/tasks/${id}`);
+  await studio.refreshTasks();
+  msg.success('任务记录已删除');
+}
+
+function openSaveTpl() {
+  const text = prompt.value.trim();
+  if (!text) return;
+  const firstLine = cleanPrompt(text).split('\n').find((l) => l.trim()) || '未命名模板';
+  tplTitle.value = firstLine.slice(0, 24);
+  tplCategory.value = '';
+  showSaveTpl.value = true;
+}
+
+async function saveAsTemplate() {
+  const content = prompt.value.trim();
+  if (!content) return;
+  savingTpl.value = true;
+  try {
+    await post('/api/prompts', {
+      title: tplTitle.value.trim() || '未命名模板',
+      category: tplCategory.value.trim() || '默认',
+      content,
+    });
+    msg.success('已保存为提示词模板');
+    showSaveTpl.value = false;
+  } catch (err: any) {
+    msg.error(err?.message || '保存失败');
+  } finally {
+    savingTpl.value = false;
+  }
+}
+
 async function loadRecent() {
   try {
     const r = await get('/api/images');
-    recentImages.value = (r.items || []).slice(0, 36);
+    recentAll.value = r.items || [];
+    recentLimit.value = 36;
   } catch { /* ignore */ }
 }
 
@@ -1411,6 +1501,70 @@ onUnmounted(() => {
 .recent-masonry {
   columns: 5 210px;
   column-gap: 12px;
+}
+
+.recent-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px 0 6px;
+  flex-wrap: wrap;
+}
+
+.recent-more-link {
+  font-size: 12px;
+  color: var(--pc-primary);
+  text-decoration: none;
+}
+
+.recent-more-link:hover {
+  text-decoration: underline;
+}
+
+.stpl {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stpl-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.stpl-label {
+  width: 36px;
+  flex-shrink: 0;
+  padding-top: 6px;
+  font-size: 12px;
+  color: var(--pc-text-2);
+}
+
+.stpl-row > :not(.stpl-label) {
+  flex: 1;
+  min-width: 0;
+}
+
+.stpl-preview {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--pc-text-2);
+}
+
+.stpl-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .recent-card {

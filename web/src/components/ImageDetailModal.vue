@@ -6,7 +6,7 @@
         <X :size="16" />
       </button>
       <!-- 左侧原图浏览舞台（支持左右切换 & 键盘方向键 & 底部缩略图条） -->
-      <div class="detail-stage" @wheel.prevent="onWheel">
+      <div class="detail-stage">
         <div class="stage-bar">
           <div class="stage-meta mono">
             <span v-if="listIds.length > 1" class="idx-pill">{{ currentIndex + 1 }} / {{ listIds.length }}</span>
@@ -16,19 +16,29 @@
           </div>
           <div class="stage-tools">
             <span v-if="listIds.length > 1" class="kbd-hint muted-3">← / → 切图</span>
-            <n-button size="tiny" quaternary @click="zoom = Math.max(0.25, zoom - 0.25)">-</n-button>
+            <n-button size="tiny" quaternary @click="setZoom(zoom - 0.25)">-</n-button>
             <span class="mono" style="font-size: 12px">{{ Math.round(zoom * 100) }}%</span>
-            <n-button size="tiny" quaternary @click="zoom = Math.min(4, zoom + 0.25)">+</n-button>
-            <n-button size="tiny" quaternary @click="zoom = 1">1:1</n-button>
+            <n-button size="tiny" quaternary @click="setZoom(zoom + 0.25)">+</n-button>
+            <n-button size="tiny" quaternary title="适应窗口" @click="fitZoom">适应窗口</n-button>
           </div>
         </div>
 
-        <div class="stage-canvas">
+        <div
+          ref="canvasEl"
+          class="stage-canvas"
+          :class="{ pannable: zoom > 1, panning: dragging }"
+          @wheel.prevent="onWheel"
+          @pointerdown="onPanStart"
+          @pointermove="onPanMove"
+          @pointerup="onPanEnd"
+          @pointercancel="onPanEnd"
+        >
           <!-- 左切换按钮 -->
           <button
             v-if="hasPrev"
             class="nav-arrow left"
             title="上一张 (←)"
+            @pointerdown.stop
             @click.stop="goPrev"
           >
             <ChevronLeft :size="24" />
@@ -38,9 +48,11 @@
             :key="detail.id"
             :src="detail.url"
             :alt="detail.file"
+            ref="imgEl"
             class="stage-img"
-            :style="{ transform: `scale(${zoom})` }"
-            @dblclick="zoom = zoom === 1 ? 1.8 : 1"
+            draggable="false"
+            :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
+            @dblclick.stop="toggleZoomAt"
           />
 
           <!-- 右切换按钮 -->
@@ -48,6 +60,7 @@
             v-if="hasNext"
             class="nav-arrow right"
             title="下一张 (→)"
+            @pointerdown.stop
             @click.stop="goNext"
           >
             <ChevronRight :size="24" />
@@ -191,6 +204,7 @@
         </div>
       </div>
     </div>
+    <div v-else class="detail-fallback" aria-hidden="true" />
   </n-modal>
 </template>
 
@@ -232,6 +246,11 @@ const msg = useMessage();
 const activeId = ref<number | null>(null);
 const detail = ref<ImageItem | null>(null);
 const pExpanded = ref(false);
+const panX = ref(0);
+const panY = ref(0);
+const dragging = ref(false);
+const canvasEl = ref<HTMLElement | null>(null);
+const imgEl = ref<HTMLImageElement | null>(null);
 const rExpanded = ref(false);
 const zoom = ref(1);
 const noteDraft = ref('');
@@ -320,7 +339,7 @@ function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); goPrev(); }
   else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); goNext(); }
   else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFav(); }
-  else if (e.key === ' ') { e.preventDefault(); zoom.value = 1; }
+  else if (e.key === ' ') { e.preventDefault(); setZoom(1); }
 }
 
 watch(() => props.imageId, (id) => {
@@ -329,6 +348,9 @@ watch(() => props.imageId, (id) => {
     // 换图时收起上次展开的提示词，避免滚动位置错乱
     pExpanded.value = false;
     rExpanded.value = false;
+    panX.value = 0;
+    panY.value = 0;
+    zoom.value = 1;
     if (props.show) load(id);
   }
 }, { immediate: true });
@@ -350,8 +372,92 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown);
 });
 
+/** 以画布中心为界，把平移量夹在图片超出容器的范围内，保证永远看不到"空白边框"外的内容 */
+function clampPan() {
+  const canvas = canvasEl.value;
+  const img = imgEl.value;
+  if (!canvas || !img) return;
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  const overflowX = Math.max(0, (img.offsetWidth * zoom.value - cw) / 2);
+  const overflowY = Math.max(0, (img.offsetHeight * zoom.value - ch) / 2);
+  panX.value = Math.min(overflowX, Math.max(-overflowX, panX.value));
+  panY.value = Math.min(overflowY, Math.max(-overflowY, panY.value));
+}
+
+function setZoom(next: number) {
+  zoom.value = Math.max(0.25, Math.min(4, next));
+  if (zoom.value <= 1) {
+    panX.value = 0;
+    panY.value = 0;
+  }
+  clampPan();
+}
+
+/** 适应窗口：等比缩放到刚好铺满可视区，并回到中心 */
+function fitZoom() {
+  const canvas = canvasEl.value;
+  const img = imgEl.value;
+  if (!canvas || !img || !img.naturalWidth) {
+    setZoom(1);
+    return;
+  }
+  const k = Math.min(canvas.clientWidth / img.offsetWidth, canvas.clientHeight / img.offsetHeight);
+  panX.value = 0;
+  panY.value = 0;
+  zoom.value = Math.max(0.25, Math.min(4, Number((k * zoom.value).toFixed(3))));
+  clampPan();
+}
+
+function toggleZoomAt() {
+  if (zoom.value === 1) {
+    setZoom(1.8);
+  } else {
+    setZoom(1);
+  }
+}
+
+let panStart = { x: 0, y: 0, px: 0, py: 0 };
+
+function onPanStart(e: PointerEvent) {
+  if (zoom.value <= 1) return;
+  dragging.value = true;
+  panStart = { x: e.clientX, y: e.clientY, px: panX.value, py: panY.value };
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+}
+
+function onPanMove(e: PointerEvent) {
+  if (!dragging.value) return;
+  panX.value = panStart.px + (e.clientX - panStart.x);
+  panY.value = panStart.py + (e.clientY - panStart.y);
+  clampPan();
+}
+
+function onPanEnd(e: PointerEvent) {
+  if (!dragging.value) return;
+  dragging.value = false;
+  (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+}
+
 function onWheel(e: WheelEvent) {
-  zoom.value = Math.max(0.25, Math.min(4, zoom.value + (e.deltaY < 0 ? 0.15 : -0.15)));
+  const canvas = canvasEl.value;
+  const step = e.deltaY < 0 ? 0.15 : -0.15;
+  const next = Math.max(0.25, Math.min(4, zoom.value + step));
+  if (canvas && zoom.value > 0) {
+    // 以光标所在点为锚缩放，滚轮放大时目标位置不跑
+    const rect = canvas.getBoundingClientRect();
+    const cx = e.clientX - rect.left - rect.width / 2;
+    const cy = e.clientY - rect.top - rect.height / 2;
+    const k = next / zoom.value;
+    panX.value = cx - (cx - panX.value) * k;
+    panY.value = cy - (cy - panY.value) * k;
+  }
+  zoom.value = next;
+  if (zoom.value <= 1) {
+    panX.value = 0;
+    panY.value = 0;
+  }
+  clampPan();
 }
 
 async function toggleFav() {
@@ -439,6 +545,10 @@ function setAsBackground() {
 </script>
 
 <style scoped>
+.detail-fallback {
+  display: none;
+}
+
 .detail-shell {
   position: relative;
   width: min(1220px, 95vw);
@@ -525,12 +635,22 @@ function setAsBackground() {
   align-items: center;
   justify-content: center;
   padding: 16px 64px;
+  touch-action: none;
+}
+
+.stage-canvas.pannable {
+  cursor: grab;
+}
+
+.stage-canvas.panning {
+  cursor: grabbing;
 }
 
 .stage-img {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+  user-select: none;
   border-radius: 8px;
   transition: transform 0.14s ease;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
