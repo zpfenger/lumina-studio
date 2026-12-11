@@ -74,8 +74,8 @@
 ### 安装与运行
 
 ```bash
-# 1. 安装依赖
-npm install
+# 1. 安装依赖（有 package-lock.json 时用 npm ci 更稳妥）
+npm ci
 
 # 2. 构建前端
 npm run build
@@ -85,6 +85,9 @@ npm start
 ```
 
 Windows 用户也可直接双击 `start.bat` 或 `启动.bat` 一键启动并自动打开浏览器。
+
+> **更新已有部署时**：`web/dist` 是构建产物、不进版本库，所以 `git pull` 之后必须重新构建前端。
+> 直接再次双击 `启动.bat` 即可（脚本每次都会重新构建）；手动方式则再跑一次 `npm run build`。
 
 ### 开发模式
 

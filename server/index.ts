@@ -763,9 +763,18 @@ app.get('/api/proxy-download', wrap(async (req, res) => {
  * 托管构建后的前端（SPA history fallback）
  * ------------------------------------------------------------------ */
 if (fs.existsSync(WEB_DIST)) {
-  app.use(express.static(WEB_DIST, { maxAge: '1d', index: false }));
+  // 带 hash 的 assets 可以长期缓存；index.html 必须 no-cache，否则重建后浏览器还拿旧壳
+  app.use(express.static(WEB_DIST, {
+    maxAge: '1d',
+    index: false,
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
   app.get(/^\/(?!api\/|files\/).*/, (_req, res) => {
-    res.sendFile(path.join(WEB_DIST, 'index.html'));
+    res.sendFile(path.join(WEB_DIST, 'index.html'), {
+      headers: { 'Cache-Control': 'no-cache' },
+    });
   });
 }
 

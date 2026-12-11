@@ -20,9 +20,15 @@ if not exist "node_modules" (
   call npm install --no-audit --no-fund
 )
 
-if not exist "web\dist\index.html" (
-  echo   Building frontend...
-  call npm run build
+rem 每次启动都重新构建：dist 不在版本库里，只拉代码不构建会继续跑旧前端
+echo   Building frontend...
+call npm run build
+if errorlevel 1 (
+  echo.
+  echo   [ERROR] Frontend build failed. Fix the errors above, then run this file again.
+  echo.
+  pause
+  exit /b 1
 )
 
 echo.
