@@ -408,18 +408,31 @@ const IDEAS = [
 const selectedEntry = ref('');
 const prompt = ref('');
 const promptEl = ref<HTMLTextAreaElement | null>(null);
-const PROMPT_MAX_H = 176; // 约 7 行，超出后内部滚动
-
-/** 输入框随内容高度自适应，空态只占两行，长提示词自动撑开 */
+/**
+ * 输入框高度自适应：内容撑开，但整个输入区不超过视口 1/3，
+ * 保证下方「创作画廊」至少占 2/3。chrome 高度现场量，窄屏工具栏换行也准。
+ */
 function autoGrowPrompt() {
   const el = promptEl.value;
   if (!el) return;
   el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, PROMPT_MAX_H)}px`;
+  const contentH = el.scrollHeight;
+  const box = el.closest('.composer-box') as HTMLElement | null;
+  const chrome = box ? Math.max(120, Math.round(box.getBoundingClientRect().height - el.getBoundingClientRect().height)) : 140;
+  // 预留 12px 间距，让结果区实际拿到 ≥2/3 的可见高度
+  const limit = Math.round(window.innerHeight * 0.3) - chrome - 12;
+  el.style.height = `${Math.min(contentH, Math.max(64, Math.min(176, limit)))}px`;
+}
+
+function onWinResize() {
+  autoGrowPrompt();
 }
 
 watch(prompt, () => nextTick(autoGrowPrompt));
-onMounted(() => nextTick(autoGrowPrompt));
+onMounted(() => {
+  nextTick(autoGrowPrompt);
+  window.addEventListener('resize', onWinResize);
+});
 const negativePrompt = ref('');
 const size = ref('');
 const sizePopover = ref(false);
@@ -891,6 +904,7 @@ onActivated(() => {
 onUnmounted(() => {
   clearInterval(clockTimer);
   offImg?.();
+  window.removeEventListener('resize', onWinResize);
 });
 </script>
 
