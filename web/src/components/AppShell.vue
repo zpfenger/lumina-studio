@@ -195,7 +195,7 @@ onUnmounted(() => {
 }
 
 .brand-sub {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--pc-text-3);
   letter-spacing: 0.02em;
 }
@@ -218,7 +218,7 @@ onUnmounted(() => {
   border-radius: calc(var(--pc-radius) - 2px);
   color: var(--pc-text-2);
   text-decoration: none;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   transition: all 0.16s ease;
   white-space: nowrap;
@@ -260,7 +260,7 @@ onUnmounted(() => {
   top: 4px;
   right: 4px;
   padding: 0 4px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .nav-badge.pulse {

@@ -6,8 +6,9 @@
         <Images :size="20" style="color:var(--pc-primary)" />
         <span>图片库</span>
         <span class="pill-tag">{{ items.length }} 张</span>
-        <span class="muted-3" style="font-size:12px; font-weight:400">
-          本地共 {{ facets.total }} 张 · {{ fmtBytes(facets.totalBytes) }}
+        <span class="muted-3" style="font-size: 12px; font-weight:400">
+          <template v-if="hasActiveFilter">筛选自 {{ facets.total }} 张 · </template>
+          {{ fmtBytes(facets.totalBytes) }}
         </span>
       </div>
 
@@ -31,30 +32,59 @@
       </div>
     </div>
 
-    <!-- 筛选条 -->
+    <!-- 筛选条：高频条件常驻，其余收进「筛选」弹层 -->
     <div class="filter-bar">
       <n-input
         v-model:value="filters.q"
         size="small"
         clearable
         placeholder="搜索提示词、文件名、备注…"
-        style="width: 230px"
+        style="width: 236px"
         @update:value="debouncedLoad"
       >
         <template #prefix><Search :size="14" /></template>
       </n-input>
 
-      <n-select v-model:value="filters.model" size="small" clearable placeholder="模型" style="width: 160px" :options="modelFilterOpts" @update:value="load" />
-      <n-select v-model:value="filters.provider" size="small" clearable placeholder="供应商" style="width: 128px" :options="providerFilterOpts" @update:value="load" />
-      <n-select v-model:value="filters.project" size="small" clearable placeholder="项目" style="width: 122px" :options="projectFilterOpts" @update:value="load" />
-      <n-select v-model:value="filters.ratio" size="small" clearable placeholder="比例" style="width: 100px" :options="ratioFilterOpts" @update:value="load" />
-      <n-select v-model:value="filters.tag" size="small" clearable placeholder="标签" style="width: 110px" :options="tagFilterOpts" @update:value="load" />
-      <n-date-picker v-model:value="dateRange" type="daterange" size="small" clearable style="width: 225px" @update:value="load" />
-      <n-select v-model:value="filters.sort" size="small" style="width: 110px" :options="sortOptions" @update:value="load" />
-      <n-button size="small" :type="filters.favorite ? 'warning' : 'default'" secondary @click="filters.favorite = !filters.favorite; load()">
-        <template #icon><Heart :size="13" :fill="filters.favorite ? 'currentColor' : 'none'" /></template>
-        收藏 ({{ facets.favorites }})
-      </n-button>
+      <n-select v-model:value="filters.model" size="small" clearable placeholder="模型" style="width: 168px" :options="modelFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.project" size="small" clearable placeholder="项目" style="width: 126px" :options="projectFilterOpts" @update:value="load" />
+
+      <n-popover v-model:show="filterPopOpen" trigger="click" placement="bottom-start" :style="{ padding: '14px 16px' }">
+        <template #trigger>
+          <n-button size="small" :type="advancedCount ? 'primary' : 'default'" secondary>
+            <template #icon><SlidersHorizontal :size="14" /></template>
+            筛选<span v-if="advancedCount"> · {{ advancedCount }}</span>
+          </n-button>
+        </template>
+
+        <div class="filter-pop">
+          <div class="fp-row">
+            <span class="fp-label">供应商</span>
+            <n-select v-model:value="filters.provider" size="small" clearable placeholder="全部" style="width: 168px" :options="providerFilterOpts" @update:value="load" />
+          </div>
+          <div class="fp-row">
+            <span class="fp-label">画面比例</span>
+            <n-select v-model:value="filters.ratio" size="small" clearable placeholder="全部" style="width: 168px" :options="ratioFilterOpts" @update:value="load" />
+          </div>
+          <div class="fp-row">
+            <span class="fp-label">标签</span>
+            <n-select v-model:value="filters.tag" size="small" clearable placeholder="全部" style="width: 168px" :options="tagFilterOpts" @update:value="load" />
+          </div>
+          <div class="fp-row">
+            <span class="fp-label">时间范围</span>
+            <n-date-picker v-model:value="dateRange" type="daterange" size="small" clearable style="width: 210px" @update:value="load" />
+          </div>
+          <div class="fp-row">
+            <span class="fp-label">收藏</span>
+            <n-switch v-model:value="filters.favorite" size="small" @update:value="load" />
+            <span class="muted-3" style="font-size: 12px">仅看收藏（{{ facets.favorites }}）</span>
+          </div>
+          <div class="fp-foot">
+            <n-button v-if="hasActiveFilter" size="tiny" text type="primary" @click="resetFilters">清空全部筛选</n-button>
+          </div>
+        </div>
+      </n-popover>
+
+      <n-select v-model:value="filters.sort" size="small" style="width: 126px" :options="sortOptions" @update:value="load" />
       <n-button v-if="hasActiveFilter" size="small" text type="primary" @click="resetFilters">重置</n-button>
     </div>
 
@@ -63,7 +93,7 @@
       <div class="batch-left">
         <n-button size="tiny" secondary @click="selectAll">全选 ({{ items.length }})</n-button>
         <n-button size="tiny" secondary @click="selectedIds = new Set()">取消全选</n-button>
-        <span class="muted" style="font-size:12px">已选 <b>{{ selectedIds.size }}</b> 张</span>
+        <span class="muted" style="font-size: 12px">已选 <b>{{ selectedIds.size }}</b> 张</span>
       </div>
       <div class="batch-right">
         <template v-if="!filters.trash">
@@ -104,7 +134,12 @@
               class="masonry-card"
               :class="{ selected: selectedIds.has(item.id) }"
               :style="{ aspectRatio: item.width && item.height ? `${item.width} / ${item.height}` : '1 / 1' }"
+              role="button"
+              tabindex="0"
+              :aria-label="item.prompt || item.file"
               @click="onCardClick(item)"
+              @keydown.enter.prevent="onCardClick(item)"
+              @keydown.space.prevent="onCardClick(item)"
             >
               <img
                 :src="`${item.thumb}?w=512`"
@@ -153,10 +188,10 @@
 
         <!-- 无限滚动加载哨兵 -->
         <div ref="sentinelRef" class="load-more-sentinel">
-          <span v-if="renderLimit < items.length" class="muted-3" style="font-size:12px">
+          <span v-if="renderLimit < items.length" class="muted-3" style="font-size: 12px">
             正在加载更多 ({{ renderLimit }} / {{ items.length }})…
           </span>
-          <span v-else class="muted-3" style="font-size:12px">
+          <span v-else class="muted-3" style="font-size: 12px">
             已展示全部 {{ items.length }} 张图片
           </span>
         </div>
@@ -174,7 +209,7 @@
           <div style="display:flex; align-items:center; gap:8px">
             <span class="proj-dot" :style="{ background: p.color || '#6366f1' }" />
             <span>{{ p.name }}</span>
-            <span class="muted-3" style="font-size:12px">({{ p.count || 0 }})</span>
+            <span class="muted-3" style="font-size: 12px">({{ p.count || 0 }})</span>
           </div>
           <n-button text type="error" size="tiny" @click="removeProject(p.id)">删除</n-button>
         </div>
@@ -198,7 +233,7 @@ import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
   Images, CheckSquare, FolderPlus, Trash2, RefreshCw, FolderOpen, Search,
-  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon,
+  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon, SlidersHorizontal,
 } from 'lucide-vue-next';
 import { get, post, patch, del, fmtBytes } from '@/api';
 import { useStudioStore } from '@/stores/studio';
@@ -258,6 +293,9 @@ const sortOptions = [
 const hasActiveFilter = computed(() => Boolean(
   filters.q || filters.model || filters.provider || filters.project || filters.ratio || filters.tag || filters.favorite || dateRange.value,
 ));
+
+const filterPopOpen = ref(false);
+const advancedCount = computed(() => [filters.provider, filters.ratio, filters.tag, filters.favorite ? 'fav' : '', dateRange.value ? 'date' : ''].filter(Boolean).length);
 
 /* ------------------------------------------------------------------
  * 真正错落有致的多列瀑布流（最短列贪心算法 + 自然宽高比 + 渐进渲染）
@@ -544,6 +582,37 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
+.filter-bar > * {
+  flex: 0 0 auto;
+}
+
+.filter-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 320px;
+}
+
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fp-label {
+  width: 62px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--pc-text-2);
+}
+
+.fp-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--pc-border);
+}
+
 .batch-bar {
   display: flex;
   align-items: center;
@@ -622,7 +691,7 @@ onUnmounted(() => {
 }
 
 .ratio-chip {
-  font-size: 10.5px;
+  font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
   background: rgba(10, 12, 18, 0.65);

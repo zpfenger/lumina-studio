@@ -3,7 +3,7 @@
     <div class="picker-bar">
       <n-input v-model:value="q" placeholder="搜索提示词或文件名…" clearable size="small" style="flex:1" />
       <n-checkbox v-model:checked="onlyFav">仅收藏</n-checkbox>
-      <span class="muted" style="font-size:12px">已选 {{ selectedIds.length }} / {{ max }}</span>
+      <span class="muted" style="font-size: 12px">已选 {{ selectedIds.length }} / {{ max }}</span>
     </div>
     <div class="picker-grid">
       <div

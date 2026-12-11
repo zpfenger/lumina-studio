@@ -1,6 +1,10 @@
 <template>
   <n-modal v-model:show="visible" :mask-closable="true" transform-origin="center">
     <div v-if="detail" class="detail-shell glass-panel">
+      <!-- 弹窗级关闭：固定在右上角，不再藏在缩放工具组里 -->
+      <button class="shell-close" title="关闭 (Esc)" @click="visible = false">
+        <X :size="16" />
+      </button>
       <!-- 左侧原图浏览舞台（支持左右切换 & 键盘方向键 & 底部缩略图条） -->
       <div class="detail-stage" @wheel.prevent="onWheel">
         <div class="stage-bar">
@@ -13,10 +17,9 @@
           <div class="stage-tools">
             <span v-if="listIds.length > 1" class="kbd-hint muted-3">← / → 切图</span>
             <n-button size="tiny" quaternary @click="zoom = Math.max(0.25, zoom - 0.25)">-</n-button>
-            <span class="mono" style="font-size:12px">{{ Math.round(zoom * 100) }}%</span>
+            <span class="mono" style="font-size: 12px">{{ Math.round(zoom * 100) }}%</span>
             <n-button size="tiny" quaternary @click="zoom = Math.min(4, zoom + 0.25)">+</n-button>
             <n-button size="tiny" quaternary @click="zoom = 1">1:1</n-button>
-            <n-button size="tiny" quaternary @click="visible = false"><X :size="16" /></n-button>
           </div>
         </div>
 
@@ -111,12 +114,15 @@
                 <template #icon><Copy :size="12" /></template>复制
               </n-button>
             </div>
-            <div class="prompt-box">{{ detail.prompt || '（历史导入图片，无记录提示词）' }}</div>
+            <div class="prompt-box" :class="{ expanded: pExpanded }">{{ detail.prompt ? cleanPrompt(detail.prompt) : '（历史导入图片，无记录提示词）' }}</div>
+            <button v-if="(detail.prompt || '').length > 260" class="prompt-more" @click="pExpanded = !pExpanded">
+              {{ pExpanded ? '收起' : '展开全文' }}
+            </button>
           </div>
 
           <div v-if="detail.negativePrompt" class="block">
             <div class="block-head"><span>负面提示词</span></div>
-            <div class="prompt-box muted">{{ detail.negativePrompt }}</div>
+            <div class="prompt-box muted">{{ cleanPrompt(detail.negativePrompt) }}</div>
           </div>
 
           <div v-if="detail.revisedPrompt" class="block">
@@ -124,7 +130,10 @@
               <span>上游改写提示词</span>
               <n-button text size="tiny" @click="copyText(detail.revisedPrompt)">复制</n-button>
             </div>
-            <div class="prompt-box muted">{{ detail.revisedPrompt }}</div>
+            <div class="prompt-box muted" :class="{ expanded: rExpanded }">{{ cleanPrompt(detail.revisedPrompt) }}</div>
+            <button v-if="(detail.revisedPrompt || '').length > 260" class="prompt-more" @click="rExpanded = !rExpanded">
+              {{ rExpanded ? '收起' : '展开全文' }}
+            </button>
           </div>
 
           <div v-if="detail.refs && detail.refs.length" class="block">
@@ -193,7 +202,7 @@ import {
   X, ChevronLeft, ChevronRight, Heart, RotateCcw, ImagePlus,
   Infinity as InfinityIcon, Wallpaper, Download, Copy,
 } from 'lucide-vue-next';
-import { get, patch, fmtBytes, fmtDuration, fmtTime } from '@/api';
+import { get, patch, fmtBytes, fmtDuration, fmtTime, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem } from '@/types';
 
@@ -222,6 +231,8 @@ const msg = useMessage();
 
 const activeId = ref<number | null>(null);
 const detail = ref<ImageItem | null>(null);
+const pExpanded = ref(false);
+const rExpanded = ref(false);
 const zoom = ref(1);
 const noteDraft = ref('');
 const stripRef = ref<HTMLElement | null>(null);
@@ -315,6 +326,9 @@ function onKeyDown(e: KeyboardEvent) {
 watch(() => props.imageId, (id) => {
   if (id && id !== activeId.value) {
     activeId.value = id;
+    // 换图时收起上次展开的提示词，避免滚动位置错乱
+    pExpanded.value = false;
+    rExpanded.value = false;
     if (props.show) load(id);
   }
 }, { immediate: true });
@@ -426,11 +440,36 @@ function setAsBackground() {
 
 <style scoped>
 .detail-shell {
+  position: relative;
   width: min(1220px, 95vw);
   height: min(860px, 92vh);
   display: grid;
   grid-template-columns: 1fr 360px;
   overflow: hidden;
+}
+
+.shell-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface);
+  backdrop-filter: blur(10px);
+  color: var(--pc-text-2);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.shell-close:hover {
+  color: var(--pc-text);
+  background: var(--pc-surface-2);
 }
 
 .detail-stage {
@@ -584,6 +623,7 @@ function setAsBackground() {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding-right: 32px;
 }
 
 .info-file {
@@ -634,8 +674,41 @@ function setAsBackground() {
   border-radius: 8px;
   background: var(--pc-surface-2);
   border: 1px solid var(--pc-border);
-  max-height: 200px;
-  overflow-y: auto;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+}
+
+.prompt-box.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+/* 负面提示词保持短展示，不参与折叠 */
+.prompt-box.muted {
+  -webkit-line-clamp: 4;
+}
+
+.prompt-box.muted.expanded {
+  -webkit-line-clamp: unset;
+}
+
+.prompt-more {
+  align-self: flex-start;
+  margin-top: 4px;
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pc-primary);
+  cursor: pointer;
+}
+
+.prompt-more:hover {
+  text-decoration: underline;
 }
 
 .refs-strip {

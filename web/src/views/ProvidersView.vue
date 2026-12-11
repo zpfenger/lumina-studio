@@ -19,9 +19,9 @@
       </div>
     </div>
 
-    <n-tabs v-model:value="tab" type="segment" animated size="small" style="max-width: 440px">
-      <n-tab-pane name="providers" :tab="`API 供应商 (${studio.providers.length})`" />
-      <n-tab-pane name="models" :tab="`模型与多入口路由 (${studio.models.length})`" />
+    <n-tabs v-model:value="tab" type="segment" size="small" class="page-tabs">
+      <n-tab name="providers" :tab="`API 供应商 (${studio.providers.length})`" />
+      <n-tab name="models" :tab="`模型与多入口路由 (${studio.models.length})`" />
     </n-tabs>
 
     <!-- Tab 1: 供应商卡片列表 -->
@@ -106,7 +106,7 @@
               <b>{{ m.name }}</b>
               <n-tag v-if="m.group" size="tiny" :bordered="false">{{ m.group }}</n-tag>
               <n-tag v-if="m.tag" size="tiny" type="primary" :bordered="false">{{ m.tag }}</n-tag>
-              <span class="muted" style="font-size:12px">{{ m.description }}</span>
+              <span class="muted" style="font-size: 12px">{{ m.description }}</span>
             </div>
             <div class="m-caps">
               <span class="cap-pill">{{ m.caps.sizes?.length || 0 }} 种尺寸</span>
@@ -119,7 +119,7 @@
               <span v-if="m.caps.negativePrompt" class="cap-pill">负面提示词</span>
             </div>
             <div class="m-eps">
-              <span class="muted-3" style="font-size:11.5px">供应商入口（按优先级）：</span>
+              <span class="muted-3" style="font-size: 12px">供应商入口（按优先级）：</span>
               <n-tag
                 v-for="(ep, idx) in m.endpoints"
                 :key="ep.id"
@@ -130,7 +130,7 @@
                 #{{ idx + 1 }} {{ studio.providerMap.get(ep.providerId)?.name || ep.providerId }}
                 <span v-if="ep.upstreamModel && ep.upstreamModel !== m.name" class="mono"> → {{ ep.upstreamModel }}</span>
               </n-tag>
-              <span v-if="!m.endpoints.length" style="color:#fb7185; font-size:12px">未绑定供应商</span>
+              <span v-if="!m.endpoints.length" style="color:#fb7185; font-size: 12px">未绑定供应商</span>
             </div>
           </div>
 
@@ -208,7 +208,7 @@
 
     <!-- 弹窗：发现模型并勾选导入 -->
     <n-modal v-model:show="discModal" preset="card" :title="`模型发现 · ${discProvider?.name || ''}`" style="width: 560px">
-      <div class="muted" style="font-size:12px; margin-bottom:10px">来源：{{ discSource }}</div>
+      <div class="muted" style="font-size: 12px; margin-bottom:10px">来源：{{ discSource }}</div>
       <div v-if="discError" style="color:#fb7185; margin-bottom:10px">{{ discError }}</div>
       <n-checkbox-group v-if="discModels.length" v-model:value="discPicked">
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; max-height:360px; overflow-y:auto">
@@ -249,13 +249,13 @@
           <n-checkbox v-model:checked="mForm.hasBackground">支持背景设置 (background)</n-checkbox>
         </div>
         <div style="display:flex; gap:14px; align-items:center">
-          <span style="font-size:12px">单次最大张数：</span>
+          <span style="font-size: 12px">单次最大张数：</span>
           <n-input-number v-model:value="mForm.caps.maxCount" :min="1" :max="8" size="tiny" style="width:90px" />
-          <span style="font-size:12px">最多参考图：</span>
+          <span style="font-size: 12px">最多参考图：</span>
           <n-input-number v-model:value="mForm.caps.maxRefs" :min="1" :max="12" size="tiny" style="width:90px" />
         </div>
         <div>
-          <div class="muted" style="font-size:12px; margin-bottom:4px">支持的尺寸列表（每行一个，格式：值,标签,分组，例如 1024x1024,1:1,1K）</div>
+          <div class="muted" style="font-size: 12px; margin-bottom:4px">支持的尺寸列表（每行一个，格式：值,标签,分组，例如 1024x1024,1:1,1K）</div>
           <n-input v-model:value="mForm.sizesText" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" class="mono" />
         </div>
 
@@ -291,7 +291,7 @@
           <n-switch v-model:value="proxyForm.enabled" />
         </div>
         <n-input v-model:value="proxyForm.url" placeholder="例如 http://127.0.0.1:7890" />
-        <div class="muted" style="font-size:12px">
+        <div class="muted" style="font-size: 12px">
           已自动从老项目 proxy.txt 迁移。仅支持 HTTP 代理（如 Clash / Mihomo / v2rayN 的 HTTP 端口）。每个供应商也可单独关闭代理走直连。
         </div>
       </div>

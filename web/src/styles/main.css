@@ -13,8 +13,17 @@
   --pc-border-strong: rgba(255, 255, 255, 0.16);
   --pc-text: #eef1f8;
   --pc-text-2: #9ba3b8;
-  --pc-text-3: #687086;
+  --pc-text-3: #858ea1;
   --pc-shadow: 0 12px 36px -14px rgba(0, 0, 0, 0.55);
+
+  /* 字号档位：11 / 12 / 13 / 14 / 15 / 16 / 19，避免再出现零散取值 */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-md: 15px;
+  --fs-lg: 16px;
+  --fs-xl: 19px;
 }
 
 html.theme-light {
@@ -27,7 +36,7 @@ html.theme-light {
   --pc-border-strong: rgba(15, 23, 42, 0.16);
   --pc-text: #111827;
   --pc-text-2: #4b5563;
-  --pc-text-3: #8c95a6;
+  --pc-text-3: #616b7d;
   --pc-shadow: 0 10px 30px -14px rgba(15, 23, 42, 0.12);
 }
 
@@ -41,10 +50,18 @@ html, body, #app {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-family: system-ui, -apple-system, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   background-color: var(--pc-bg);
   color: var(--pc-text);
   -webkit-font-smoothing: antialiased;
+}
+
+/* 自绘控件（非 naive-ui）统一焦点环，键盘可达 */
+button:not([class*="n-"]):focus-visible,
+a:not([class*="n-"]):focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--pc-primary);
+  outline-offset: 2px;
 }
 
 .n-config-provider {
@@ -136,9 +153,15 @@ html, body, #app {
   flex-wrap: wrap;
 }
 
+/* 分段标签：内容不放在 pane 内时用 n-tab，宽度统一收在这里 */
+.page-tabs {
+  max-width: 560px;
+  flex-shrink: 0;
+}
+
 .page-title {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--fs-xl);
   font-weight: 700;
   letter-spacing: -0.02em;
   display: flex;
@@ -178,7 +201,7 @@ html, body, #app {
   gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   background: rgba(var(--pc-primary-rgb), 0.14);
   color: var(--pc-primary);

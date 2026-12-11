@@ -6,7 +6,7 @@
         <div class="asset-head-title">
           <Images :size="15" style="color:var(--pc-primary)" />
           <span>本地素材</span>
-          <span class="muted-3" style="font-size:11px; font-weight:400">{{ filteredAssets.length }}</span>
+          <span class="muted-3" style="font-size: 11px; font-weight:400">{{ filteredAssets.length }}</span>
         </div>
         <n-button size="tiny" quaternary title="收起素材栏" @click="showAssets = false">
           <PanelLeftClose :size="15" />
@@ -298,7 +298,7 @@
                         @update:value="(v: number) => setNodeBatchCount(node, v)"
                       />
                       <span v-if="taskForNode(node)" class="pn-status">{{ taskStatusHint(taskForNode(node)!) }}</span>
-                      <span v-else class="muted-3" style="font-size:11px; white-space:nowrap">自动存本地 out/</span>
+                      <span v-else class="muted-3" style="font-size: 11px; white-space:nowrap">自动存本地 out/</span>
                     </div>
                     <n-button
                       size="tiny"
@@ -1624,7 +1624,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 
 .asset-search {
@@ -1825,7 +1825,7 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--pc-text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   outline: none;
   width: 68%;
@@ -2014,7 +2014,7 @@ onUnmounted(() => {
   padding: 10px;
   resize: none;
   outline: none;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   font-family: inherit;
 }
@@ -2030,7 +2030,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .pn-body {
@@ -2144,7 +2144,7 @@ onUnmounted(() => {
 }
 
 .sel-count {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--pc-primary);
   padding-right: 4px;

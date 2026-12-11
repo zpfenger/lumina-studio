@@ -10,34 +10,37 @@
       @drop.prevent="onDrop"
     >
       <!-- 内嵌参考图条（仅当模型支持参考图时显示） -->
-      <div v-if="caps.edit" class="ref-inline-bar">
-        <div v-for="(r, idx) in refs" :key="idx" class="ref-pill">
-          <img :src="r.url" :alt="r.name || 'ref'" />
-          <button class="ref-pill-del" title="移除" @click="refs.splice(idx, 1)">×</button>
+      <div class="composer-top">
+        <div v-if="caps.edit" class="ref-inline-bar">
+          <div v-for="(r, idx) in refs" :key="idx" class="ref-pill">
+            <img :src="r.url" :alt="r.name || 'ref'" />
+            <button class="ref-pill-del" title="移除" @click="refs.splice(idx, 1)">×</button>
+          </div>
+
+          <button
+            v-if="refs.length < (caps.maxRefs || 6)"
+            type="button"
+            class="ref-trigger"
+            @click="refInput?.click()"
+          >
+            <ImagePlus :size="14" />
+            <span>{{ refs.length ? `添加参考图 (${refs.length}/${caps.maxRefs || 6})` : '添加参考图 / 拖入或粘贴' }}</span>
+          </button>
+          <button
+            v-if="refs.length < (caps.maxRefs || 6)"
+            type="button"
+            class="ref-trigger subtle"
+            @click="showPicker = true"
+          >
+            <Images :size="14" />
+            <span>从图库选</span>
+          </button>
+          <button v-if="refs.length" type="button" class="ref-clear" @click="refs = []">清空</button>
+          <input ref="refInput" type="file" accept="image/*" multiple hidden @change="onFileSelect" />
         </div>
 
-        <button
-          v-if="refs.length < (caps.maxRefs || 6)"
-          type="button"
-          class="ref-trigger"
-          @click="refInput?.click()"
-        >
-          <ImagePlus :size="14" />
-          <span>{{ refs.length ? `添加参考图 (${refs.length}/${caps.maxRefs || 6})` : '添加参考图 / 拖入或粘贴' }}</span>
-        </button>
-        <button
-          v-if="refs.length < (caps.maxRefs || 6)"
-          type="button"
-          class="ref-trigger subtle"
-          @click="showPicker = true"
-        >
-          <Images :size="14" />
-          <span>从图库选</span>
-        </button>
-        <button v-if="refs.length" type="button" class="ref-clear" @click="refs = []">清空</button>
-        <input ref="refInput" type="file" accept="image/*" multiple hidden @change="onFileSelect" />
-
-        <div class="ref-right-tools">
+        <!-- 模板 / 预设 / 灵感：与参考图能力无关，任何模型都保留入口 -->
+        <div class="ref-right-tools" :class="{ 'no-refs': !caps.edit }">
           <n-button text size="tiny" @click="openTemplatePicker">
             <template #icon><BookMarked :size="13" /></template>提示词模板
           </n-button>
@@ -142,7 +145,7 @@
             v-if="(caps.maxCount || 1) > 1"
             v-model:value="count"
             size="small"
-            style="width: 82px"
+            style="width: 78px"
             :options="countOptions.map((n) => ({ label: `${n} 张`, value: n }))"
           />
 
@@ -151,7 +154,7 @@
             v-if="caps.qualities && caps.qualities.length"
             v-model:value="quality"
             size="small"
-            style="width: 102px"
+            style="width: 108px"
             :options="caps.qualities.map((v) => ({ label: `质量: ${qualityLabel(v)}`, value: v }))"
           />
 
@@ -160,7 +163,7 @@
             v-if="caps.formats && caps.formats.length"
             v-model:value="format"
             size="small"
-            style="width: 96px"
+            style="width: 108px"
             :options="caps.formats.map((v) => ({ label: v === 'auto' ? '格式: 自动' : v.toUpperCase(), value: v }))"
           />
 
@@ -179,7 +182,7 @@
             size="small"
             clearable
             placeholder="项目"
-            style="width: 112px"
+            style="width: 104px"
             :options="projectOptions"
           />
         </div>
@@ -232,23 +235,23 @@
               <div class="feed-head">
                 <div class="feed-badges">
                   <n-tag size="tiny" :type="statusType(t.status)" :bordered="false">{{ statusText(t.status) }}</n-tag>
-                  <b style="font-size:13px">{{ t.modelName }}</b>
+                  <b style="font-size: 13px">{{ t.modelName }}</b>
                   <n-tag v-if="t.providerId" size="tiny" :bordered="false">{{ providerName(t.providerId) }}</n-tag>
-                  <span v-if="t.params.size" class="mono muted-3" style="font-size:11px">{{ t.params.size }}</span>
+                  <span v-if="t.params.size" class="mono muted-3" style="font-size: 11px">{{ t.params.size }}</span>
                 </div>
                 <div class="feed-ops">
-                  <span class="muted-3" style="font-size:11.5px">{{ fmtDuration(liveElapsed(t)) }}</span>
+                  <span class="muted-3" style="font-size: 12px">{{ fmtDuration(liveElapsed(t)) }}</span>
                   <n-button v-if="t.status === 'running' || t.status === 'queued'" text size="tiny" type="error" @click="cancel(t.id)">取消</n-button>
                   <n-button v-if="t.status === 'failed' || t.status === 'canceled'" text size="tiny" type="warning" @click="retry(t.id)">重试</n-button>
                   <n-button text size="tiny" @click="reuseTask(t)">复用</n-button>
                 </div>
               </div>
 
-              <div class="feed-prompt line-clamp-2">{{ t.prompt }}</div>
+              <div class="feed-prompt line-clamp-2">{{ cleanPrompt(t.prompt) }}</div>
 
               <div v-if="t.status === 'running' || t.status === 'queued'" class="feed-progress">
                 <n-progress type="line" :percentage="progressPct(t)" :processing="t.status === 'running'" :height="6" :show-indicator="false" />
-                <span class="muted" style="font-size:12px">
+                <span class="muted" style="font-size: 12px">
                   {{ t.status === 'queued' ? '正在排队等待通道空闲…' : `正在调用上游出图，预计约 ${fmtDuration(t.estimateMs || 45000)}…` }}
                 </span>
               </div>
@@ -263,7 +266,10 @@
                   v-for="img in t.images"
                   :key="img.id"
                   class="result-card"
+                  role="button"
+                  tabindex="0"
                   @click="openDetail(img.id, allTaskImageIds)"
+                  @keydown.enter.prevent="openDetail(img.id, allTaskImageIds)"
                 >
                   <img :src="`${img.thumb}?w=512`" loading="lazy" :alt="img.file" />
                   <div class="card-ov" @click.stop>
@@ -286,7 +292,10 @@
               :key="img.id"
               class="recent-card"
               :style="{ aspectRatio: img.width && img.height ? `${img.width} / ${img.height}` : '1 / 1' }"
+              role="button"
+              tabindex="0"
               @click="openDetail(img.id, recentImages.map((x) => x.id))"
+              @keydown.enter.prevent="openDetail(img.id, recentImages.map((x) => x.id))"
             >
               <img :src="`${img.thumb}?w=512`" loading="lazy" decoding="async" :alt="img.file" />
               <div class="card-ov" @click.stop>
@@ -319,7 +328,7 @@
             <b>{{ tpl.title }}</b>
             <n-tag size="tiny" :bordered="false">{{ tpl.category || '默认' }}</n-tag>
           </div>
-          <div class="muted line-clamp-2" style="font-size:12px">{{ tpl.content }}</div>
+          <div class="muted line-clamp-2" style="font-size: 12px">{{ tpl.content }}</div>
         </div>
       </div>
     </n-modal>
@@ -328,11 +337,11 @@
     <n-modal v-model:show="showVarModal" preset="card" :title="`填充变量 · ${activeTpl?.title || ''}`" style="width: 520px">
       <div style="display:flex; flex-direction:column; gap:10px">
         <div v-for="v in tplVars" :key="v">
-          <div style="font-size:12px; font-weight:600; margin-bottom:4px">{{ v }}</div>
+          <div style="font-size: 12px; font-weight:600; margin-bottom:4px">{{ v }}</div>
           <n-input v-model:value="varValues[v]" :placeholder="`输入 ${v}`" />
         </div>
         <div>
-          <div class="muted" style="font-size:12px; margin-bottom:4px">预览效果</div>
+          <div class="muted" style="font-size: 12px; margin-bottom:4px">预览效果</div>
           <div class="preview-box">{{ renderedTemplate }}</div>
         </div>
       </div>
@@ -372,7 +381,7 @@ import {
   ImagePlus, Images, BookMarked, SlidersHorizontal, Dices, X, ChevronDown,
   HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download,
 } from 'lucide-vue-next';
-import { get, post, patch, fileToDataUrl, fmtDuration } from '@/api';
+import { get, post, patch, fileToDataUrl, fmtDuration, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
@@ -873,6 +882,9 @@ onUnmounted(() => {
 <style scoped>
 .create-shell {
   height: 100%;
+  width: 100%;
+  max-width: 1360px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -899,11 +911,19 @@ onUnmounted(() => {
   background: rgba(var(--pc-primary-rgb), 0.08);
 }
 
+.composer-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 0;
+}
+
 .ref-inline-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .ref-pill {
@@ -975,6 +995,14 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+  padding-left: 10px;
+  border-left: 1px solid var(--pc-border);
+}
+
+.ref-right-tools.no-refs {
+  padding-left: 0;
+  border-left: none;
 }
 
 .prompt-area {
@@ -1033,7 +1061,7 @@ onUnmounted(() => {
 }
 
 .neg-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--pc-text-3);
   flex-shrink: 0;
@@ -1045,7 +1073,7 @@ onUnmounted(() => {
   outline: none;
   background: transparent;
   color: var(--pc-text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-family: inherit;
 }
 
@@ -1053,10 +1081,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--pc-border);
-  flex-wrap: wrap;
 }
 
 .toolbar-controls {
@@ -1065,10 +1092,11 @@ onUnmounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   flex: 1;
+  min-width: 0;
 }
 
 .model-select {
-  width: 220px;
+  width: 200px;
 }
 
 .pill-control {
@@ -1115,14 +1143,24 @@ onUnmounted(() => {
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 12px;
+  border-left: 1px solid var(--pc-border);
 }
 
 .save-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--pc-text-3);
+}
+
+/* 窄屏先收起说明性徽标，保证按钮留在第一行右侧，不再被挤到新的一行 */
+@media (max-width: 1420px) {
+  .save-badge {
+    display: none;
+  }
 }
 
 .gen-primary-btn {
@@ -1135,7 +1173,7 @@ onUnmounted(() => {
   border-radius: 10px;
   background: linear-gradient(135deg, var(--pc-primary), var(--pc-accent));
   color: #fff;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
   box-shadow: 0 8px 22px -6px rgba(var(--pc-primary-rgb), 0.6);
@@ -1203,8 +1241,8 @@ onUnmounted(() => {
   color: var(--pc-primary);
 }
 
-.tile-label { font-size: 11.5px; font-weight: 600; }
-.tile-val { font-size: 9.5px; opacity: 0.72; }
+.tile-label { font-size: 12px; font-weight: 600; }
+.tile-val { font-size: 11px; opacity: 0.72; }
 
 .custom-size-row {
   display: flex;
@@ -1314,7 +1352,7 @@ onUnmounted(() => {
   border-radius: 8px;
   background: rgba(244, 63, 94, 0.12);
   color: #fb7185;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .feed-images {
@@ -1404,7 +1442,7 @@ onUnmounted(() => {
   position: absolute;
   bottom: 8px;
   left: 8px;
-  font-size: 10.5px;
+  font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.88);
@@ -1420,7 +1458,7 @@ onUnmounted(() => {
   padding: 20px 10px 8px;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.8));
   color: #fff;
-  font-size: 11.5px;
+  font-size: 12px;
   opacity: 0;
   transition: opacity 0.16s ease;
 }

@@ -10,10 +10,10 @@
       </n-button>
     </div>
 
-    <n-tabs v-model:value="tab" type="segment" animated size="small" style="max-width: 520px">
-      <n-tab-pane name="templates" :tab="`提示词模板 (${prompts.length})`" />
-      <n-tab-pane name="presets" :tab="`常用参数组合 (${presets.length})`" />
-      <n-tab-pane name="history" tab="一键复用历史任务" />
+    <n-tabs v-model:value="tab" type="segment" size="small" class="page-tabs">
+      <n-tab name="templates" :tab="`提示词模板 (${prompts.length})`" />
+      <n-tab name="presets" :tab="`常用参数组合 (${presets.length})`" />
+      <n-tab name="history" tab="一键复用历史任务" />
     </n-tabs>
 
     <!-- Tab 1: 提示词模板库 -->
@@ -41,8 +41,8 @@
           <div v-for="p in prompts" :key="p.id" class="tpl-card glass-subtle">
             <div class="tpl-top">
               <div class="tpl-title-wrap">
-                <b class="tpl-title">{{ p.title }}</b>
-                <n-tag size="tiny" :bordered="false">{{ p.category || '默认' }}</n-tag>
+                <b class="tpl-title" :title="p.title">{{ p.title }}</b>
+                <n-tag v-if="p.category && p.category !== p.title" size="tiny" :bordered="false">{{ p.category }}</n-tag>
                 <n-tag v-if="extractVars(p.content).length" size="tiny" type="info" :bordered="false">
                   {{ extractVars(p.content).length }} 变量
                 </n-tag>
@@ -56,7 +56,7 @@
             <div v-if="p.negative" class="tpl-neg line-clamp-2">负面：{{ p.negative }}</div>
 
             <div class="tpl-foot">
-              <span class="muted-3" style="font-size:11px">使用 {{ p.use_count || 0 }} 次</span>
+              <span class="muted-3" style="font-size: 11px">使用 {{ p.use_count || 0 }} 次</span>
               <div class="tpl-ops">
                 <n-button size="tiny" type="primary" @click="useTemplate(p)">使用</n-button>
                 <n-button size="tiny" secondary @click="openEditor(p)">编辑</n-button>
@@ -89,7 +89,7 @@
               <span v-for="(v, k) in pr.params" :key="k" class="kv-chip">{{ k }}: {{ v }}</span>
             </div>
             <div class="tpl-foot">
-              <span class="muted-3" style="font-size:11px">{{ fmtTime(pr.created_at) }}</span>
+              <span class="muted-3" style="font-size: 11px">{{ fmtTime(pr.created_at) }}</span>
               <div class="tpl-ops">
                 <n-button size="tiny" type="primary" @click="applyPreset(pr)">带入创作</n-button>
                 <n-button size="tiny" quaternary type="error" @click="removePreset(pr.id)">删除</n-button>
@@ -110,8 +110,8 @@
               <div class="hist-meta">
                 <n-tag size="tiny" type="primary" :bordered="false">{{ h.model || '未知模型' }}</n-tag>
                 <n-tag v-if="h.provider" size="tiny" :bordered="false">{{ studio.providerMap.get(h.provider)?.name || h.provider }}</n-tag>
-                <span v-if="h.size" class="mono muted-3" style="font-size:11px">{{ h.size }}</span>
-                <span class="muted-3" style="font-size:11px; margin-left:auto">{{ fmtTime(h.createdAt) }}</span>
+                <span v-if="h.size" class="mono muted-3" style="font-size: 11px">{{ h.size }}</span>
+                <span class="muted-3" style="font-size: 11px; margin-left:auto">{{ fmtTime(h.createdAt) }}</span>
               </div>
               <div class="hist-prompt line-clamp-2">{{ h.prompt }}</div>
               <div class="hist-ops">
@@ -133,15 +133,15 @@
           <n-input v-model:value="editForm.category" placeholder="分类（如 人像/海报）" />
         </div>
         <div>
-          <div class="muted" style="font-size:12px; margin-bottom:4px">提示词内容（支持 <code v-pre>{{变量名}}</code> 语法自动生成变量表单）</div>
+          <div class="muted" style="font-size: 12px; margin-bottom:4px">提示词内容（支持 <code v-pre>{{变量名}}</code> 语法自动生成变量表单）</div>
           <n-input v-model:value="editForm.content" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" placeholder="输入提示词…" />
         </div>
         <div v-if="extractVars(editForm.content).length" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center">
-          <span class="muted" style="font-size:12px">识别到变量：</span>
+          <span class="muted" style="font-size: 12px">识别到变量：</span>
           <n-tag v-for="v in extractVars(editForm.content)" :key="v" size="small" type="info">{{ v }}</n-tag>
         </div>
         <div>
-          <div class="muted" style="font-size:12px; margin-bottom:4px">负面提示词（可选）</div>
+          <div class="muted" style="font-size: 12px; margin-bottom:4px">负面提示词（可选）</div>
           <n-input v-model:value="editForm.negative" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="不希望出现的元素…" />
         </div>
         <n-input v-if="editForm.id" v-model:value="editForm.versionNote" size="small" placeholder="本次版本修改备注（可选）" />
@@ -158,11 +158,11 @@
     <n-modal v-model:show="varShow" preset="card" :title="`变量替换 · ${activeTpl?.title || ''}`" style="width: 540px">
       <div style="display:flex; flex-direction:column; gap:10px">
         <div v-for="v in activeVars" :key="v">
-          <div style="font-size:12px; margin-bottom:4px; font-weight:600">{{ v }}</div>
+          <div style="font-size: 12px; margin-bottom:4px; font-weight:600">{{ v }}</div>
           <n-input v-model:value="varMap[v]" :placeholder="`填写 ${v}`" />
         </div>
         <div>
-          <div style="font-size:12px; margin-bottom:4px" class="muted">生成结果预览</div>
+          <div style="font-size: 12px; margin-bottom:4px" class="muted">生成结果预览</div>
           <div class="preview-box">{{ previewReplaced }}</div>
         </div>
       </div>
@@ -182,10 +182,10 @@
           <div class="ver-head">
             <div style="display:flex; align-items:center; gap:8px">
               <n-tag size="tiny" :type="i === 0 ? 'primary' : 'default'">v{{ versions.length - i }}</n-tag>
-              <span style="font-size:12px; font-weight:600">{{ v.note || '更新' }}</span>
+              <span style="font-size: 12px; font-weight:600">{{ v.note || '更新' }}</span>
             </div>
             <div style="display:flex; align-items:center; gap:8px">
-              <span class="muted-3" style="font-size:11px">{{ fmtTime(v.created_at) }}</span>
+              <span class="muted-3" style="font-size: 11px">{{ fmtTime(v.created_at) }}</span>
               <n-button v-if="i > 0" size="tiny" secondary type="primary" @click="restoreVersion(v)">恢复此版本</n-button>
             </div>
           </div>
@@ -494,6 +494,10 @@ onMounted(() => {
 
 .tpl-title {
   font-size: 14px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ico-btn {
@@ -509,14 +513,14 @@ onMounted(() => {
 }
 
 .tpl-body {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   color: var(--pc-text-2);
   white-space: pre-wrap;
 }
 
 .tpl-neg {
-  font-size: 11.5px;
+  font-size: 12px;
   color: #fb7185;
   opacity: 0.85;
 }
@@ -620,7 +624,7 @@ onMounted(() => {
 }
 
 .ver-content {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
   color: var(--pc-text-2);

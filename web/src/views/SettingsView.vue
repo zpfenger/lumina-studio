@@ -14,7 +14,7 @@
         <section class="set-card glass-subtle">
           <div class="card-head">
             <div class="card-title"><Palette :size="16" /><span>主题模式与配色</span></div>
-            <span class="muted-3" style="font-size:12px">实时生效并自动保存</span>
+            <span class="muted-3" style="font-size: 12px">实时生效并自动保存</span>
           </div>
 
           <div class="field-block">
@@ -173,8 +173,8 @@
 
           <div class="info-row">
             <div>
-              <div style="font-weight:600; font-size:13px">出图自动保存至本地</div>
-              <div class="muted mono" style="font-size:11.5px; margin-top:2px">{{ studio.outDir || 'out/' }}</div>
+              <div style="font-weight:600; font-size: 13px">出图自动保存至本地</div>
+              <div class="muted mono" style="font-size: 12px; margin-top:2px">{{ studio.outDir || 'out/' }}</div>
             </div>
             <n-tag type="success" size="small" :bordered="false">已开启</n-tag>
           </div>
@@ -198,7 +198,7 @@
               <n-input v-model:value="proxyForm.url" size="small" placeholder="例如 http://127.0.0.1:7890" />
               <n-button size="small" type="primary" secondary @click="saveProxy">保存代理</n-button>
             </n-input-group>
-            <div class="muted-3" style="font-size:11.5px">仅支持 HTTP 代理（如 Clash / Mihomo / v2rayN 的 HTTP 端口），单个供应商可在 API 配置中独立开关。</div>
+            <div class="muted-3" style="font-size: 12px">仅支持 HTTP 代理（如 Clash / Mihomo / v2rayN 的 HTTP 端口），单个供应商可在 API 配置中独立开关。</div>
           </div>
         </section>
 
@@ -216,7 +216,7 @@
             <span>失败自动重试次数</span>
             <n-input-number v-model:value="queueForm.autoRetry" :min="0" :max="5" size="small" style="width:110px" @update:value="saveQueue" />
           </div>
-          <div class="muted-3" style="font-size:12px; line-height:1.5">
+          <div class="muted-3" style="font-size: 12px; line-height:1.5">
             不同服务商的独立并发上限可在「任务中心」或「API 配置」页面中单独调整。
           </div>
         </section>
@@ -373,7 +373,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 700;
 }
 
@@ -384,7 +384,7 @@ onMounted(() => {
 }
 
 .field-sub {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--pc-text-2);
 }
@@ -393,7 +393,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--pc-text-2);
 }
@@ -415,7 +415,7 @@ onMounted(() => {
   background: var(--pc-surface);
   color: var(--pc-text-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 13px;
   transition: all 0.16s ease;
 }
 

@@ -49,16 +49,16 @@
             style="width: 84px"
             @update:value="saveQueueCfg"
           />
-          <span class="muted-3" style="font-size:11px">次</span>
+          <span class="muted-3" style="font-size: 11px">次</span>
         </div>
       </div>
 
       <div class="ctrl-providers">
-        <span class="muted-3" style="font-size:11.5px">各供应商独立并发限制：</span>
+        <span class="muted-3" style="font-size: 12px">各供应商独立并发限制：</span>
         <div v-for="p in studio.providers" :key="p.id" class="pv-conc-chip">
           <span class="pv-dot" :class="{ busy: (studio.stats.perProvider[p.id] || 0) > 0 }" />
           <span>{{ p.name }}</span>
-          <span class="mono muted" style="font-size:11px">
+          <span class="mono muted" style="font-size: 11px">
             {{ studio.stats.perProvider[p.id] || 0 }} /
           </span>
           <n-input-number
@@ -101,15 +101,22 @@
               <b>{{ t.modelName }}</b>
               <n-tag v-if="t.providerId" size="tiny" :bordered="false">{{ providerName(t.providerId) }}</n-tag>
               <n-tag v-if="t.source === 'canvas'" size="tiny" type="info" :bordered="false">画布</n-tag>
-              <span v-if="t.params.size" class="mono muted-3" style="font-size:11.5px">{{ t.params.size }}</span>
-              <span class="muted-3" style="font-size:11.5px">尝试 {{ t.attempts }} 次</span>
+              <span v-if="t.params.size" class="mono muted-3" style="font-size: 12px">{{ t.params.size }}</span>
+              <span class="muted-3" style="font-size: 12px">尝试 {{ t.attempts }} 次</span>
             </div>
-            <div class="task-time muted-3" style="font-size:11.5px">
+            <div class="task-time muted-3" style="font-size: 12px">
               {{ fmtTime(t.createdAt) }} · 耗时 {{ fmtDuration(liveElapsed(t)) }}
             </div>
           </div>
 
-          <div class="task-prompt">{{ t.prompt }}</div>
+          <div class="task-prompt" :class="{ expanded: expanded.has(t.id) }">{{ cleanPrompt(t.prompt) }}</div>
+          <button
+            v-if="(t.prompt || '').length > 110"
+            class="prompt-toggle"
+            @click="expanded.has(t.id) ? expanded.delete(t.id) : expanded.add(t.id)"
+          >
+            {{ expanded.has(t.id) ? '收起' : '展开全文' }}
+          </button>
 
           <div v-if="t.status === 'running' || t.status === 'queued'" class="task-prog">
             <n-progress
@@ -164,7 +171,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { ListChecks, Play, Pause, RefreshCw } from 'lucide-vue-next';
-import { post, put, patch, del, fmtDuration, fmtTime } from '@/api';
+import { post, put, patch, del, fmtDuration, fmtTime, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { TaskItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
@@ -183,6 +190,7 @@ const queueCfg = reactive({
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const nowTick = ref(Date.now());
+const expanded = reactive(new Set<string>());
 let timer: any = null;
 
 const statusTabs = computed(() => {
@@ -314,7 +322,7 @@ onUnmounted(() => clearInterval(timer));
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .ctrl-item {
@@ -361,7 +369,7 @@ onUnmounted(() => clearInterval(timer));
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-2);
   color: var(--pc-text-2);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -407,9 +415,42 @@ onUnmounted(() => clearInterval(timer));
 
 .task-prompt {
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+  color: var(--pc-text-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.task-prompt.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  color: var(--pc-text);
+}
+
+.prompt-toggle {
+  align-self: flex-start;
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pc-primary);
+  cursor: pointer;
+}
+
+.prompt-toggle:hover {
+  text-decoration: underline;
+}
+
+.prompt-toggle:focus-visible {
+  outline: 2px solid var(--pc-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 .task-err {
