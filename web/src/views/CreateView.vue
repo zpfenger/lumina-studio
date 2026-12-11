@@ -58,10 +58,12 @@
       <!-- 主提示词输入区 -->
       <div class="prompt-area">
         <textarea
+          ref="promptEl"
           v-model="prompt"
           class="prompt-input"
-          rows="3"
+          rows="2"
           placeholder="描述你想生成的画面细节、构图与光影…（Ctrl + Enter 立即生成，可直接粘贴或拖入参考图）"
+          @input="autoGrowPrompt"
           @keydown.ctrl.enter.prevent="submit"
           @keydown.meta.enter.prevent="submit"
         />
@@ -374,7 +376,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
@@ -405,6 +407,19 @@ const IDEAS = [
 /** 选中项格式：`modelId::providerId`，按供应商分组选择模型，无需额外供应商下拉 */
 const selectedEntry = ref('');
 const prompt = ref('');
+const promptEl = ref<HTMLTextAreaElement | null>(null);
+const PROMPT_MAX_H = 176; // 约 7 行，超出后内部滚动
+
+/** 输入框随内容高度自适应，空态只占两行，长提示词自动撑开 */
+function autoGrowPrompt() {
+  const el = promptEl.value;
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, PROMPT_MAX_H)}px`;
+}
+
+watch(prompt, () => nextTick(autoGrowPrompt));
+onMounted(() => nextTick(autoGrowPrompt));
 const negativePrompt = ref('');
 const size = ref('');
 const sizePopover = ref(false);
@@ -1012,9 +1027,10 @@ onUnmounted(() => {
 
 .prompt-input {
   width: 100%;
-  min-height: 68px;
-  max-height: 180px;
-  resize: vertical;
+  min-height: 52px;
+  max-height: 176px;
+  resize: none;
+  overflow-y: auto;
   border: none;
   outline: none;
   background: transparent;

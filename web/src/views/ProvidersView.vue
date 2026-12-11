@@ -2,10 +2,10 @@
   <div class="page-wrap glass-panel">
     <div class="page-title-row">
       <div class="page-title">
-        <Plug :size="20" style="color:var(--pc-primary)" />
+        <Plug :size="20" class="pv-primary" />
         <span>API 配置与模型路由</span>
       </div>
-      <div style="display:flex; gap:8px">
+      <div class="pv-row">
         <n-button size="small" secondary @click="showProxyModal = true">
           <template #icon><Globe :size="14" /></template>
           代理：{{ studio.proxy.enabled && studio.proxy.url ? studio.proxy.url : '直连' }}
@@ -64,7 +64,7 @@
           <div v-if="p.options.account === 'pixelgate'" class="pg-box">
             <div class="pg-head">
               <b>PixelGate 账号</b>
-              <div style="display:flex; gap:6px">
+              <div class="pv-row pv-gap-6">
                 <n-button size="tiny" secondary @click="refreshPg(p.id)">刷新</n-button>
                 <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" type="primary" secondary @click="pgCheckin(p.id)">每日签到</n-button>
                 <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" secondary @click="pgCreateKey(p.id)">一键建密钥</n-button>
@@ -74,13 +74,13 @@
 
             <div v-if="pgState[p.id]?.loggedIn" class="pg-user">
               <span>用户：<b>{{ pgState[p.id]?.user?.username || '-' }}</b></span>
-              <span>余额：<b style="color:var(--pc-primary)">{{ pgState[p.id]?.user?.balance ?? '-' }}</b> 点</span>
+              <span>余额：<b class="pv-primary">{{ pgState[p.id]?.user?.balance ?? '-' }}</b> 点</span>
               <span class="muted">赠额 {{ pgState[p.id]?.user?.balance_gift ?? 0 }} · 充值 {{ pgState[p.id]?.user?.balance_recharge ?? 0 }}</span>
             </div>
 
             <div v-else class="pg-login">
-              <n-input v-model:value="pgLoginForm.username" size="tiny" placeholder="用户名 / 邮箱" style="width:140px" />
-              <n-input v-model:value="pgLoginForm.password" size="tiny" type="password" placeholder="密码" style="width:130px" @keydown.enter="pgLogin(p.id)" />
+              <n-input v-model:value="pgLoginForm.username" size="tiny" placeholder="用户名 / 邮箱" class="pv-field-140" />
+              <n-input v-model:value="pgLoginForm.password" size="tiny" type="password" placeholder="密码" class="pv-field-130" @keydown.enter="pgLogin(p.id)" />
               <n-button size="tiny" type="primary" :loading="pgBusy" @click="pgLogin(p.id)">登录</n-button>
             </div>
           </div>
@@ -106,7 +106,7 @@
               <b>{{ m.name }}</b>
               <n-tag v-if="m.group" size="tiny" :bordered="false">{{ m.group }}</n-tag>
               <n-tag v-if="m.tag" size="tiny" type="primary" :bordered="false">{{ m.tag }}</n-tag>
-              <span class="muted" style="font-size: 12px">{{ m.description }}</span>
+              <span class="muted pv-text-xs">{{ m.description }}</span>
             </div>
             <div class="m-caps">
               <span class="cap-pill">{{ m.caps.sizes?.length || 0 }} 种尺寸</span>
@@ -119,7 +119,7 @@
               <span v-if="m.caps.negativePrompt" class="cap-pill">负面提示词</span>
             </div>
             <div class="m-eps">
-              <span class="muted-3" style="font-size: 12px">供应商入口（按优先级）：</span>
+              <span class="muted-3 pv-text-xs">供应商入口（按优先级）：</span>
               <n-tag
                 v-for="(ep, idx) in m.endpoints"
                 :key="ep.id"
@@ -130,7 +130,7 @@
                 #{{ idx + 1 }} {{ studio.providerMap.get(ep.providerId)?.name || ep.providerId }}
                 <span v-if="ep.upstreamModel && ep.upstreamModel !== m.name" class="mono"> → {{ ep.upstreamModel }}</span>
               </n-tag>
-              <span v-if="!m.endpoints.length" style="color:#fb7185; font-size: 12px">未绑定供应商</span>
+              <span v-if="!m.endpoints.length" class="pv-warn">未绑定供应商</span>
             </div>
           </div>
 
@@ -144,7 +144,7 @@
     </div>
 
     <!-- 弹窗：编辑供应商 -->
-    <n-modal v-model:show="pvModal" preset="card" :title="pvForm.isNew ? '添加 API 供应商' : `编辑供应商 · ${pvForm.name}`" style="width: 580px">
+    <n-modal v-model:show="pvModal" preset="card" :title="pvForm.isNew ? '添加 API 供应商' : `编辑供应商 · ${pvForm.name}`" class="pv-modal-md">
       <n-form label-placement="left" label-width="110" size="small">
         <n-form-item label="显示名称">
           <n-input v-model:value="pvForm.name" placeholder="例如：OpenAI / 中转站" />
@@ -189,7 +189,7 @@
           />
         </n-form-item>
         <n-form-item label="探测 / 额度路径">
-          <div style="display:flex; gap:8px; width:100%">
+          <div class="pv-row pv-w-full">
             <n-input v-model:value="pvForm.probePath" placeholder="探测路径（默认 /v1/models）" />
             <n-input v-model:value="pvForm.quotaPath" placeholder="额度路径（可选如 /v1/usage）" />
           </div>
@@ -199,7 +199,7 @@
         </n-form-item>
       </n-form>
       <template #footer>
-        <div style="display:flex; justify-content:flex-end; gap:8px">
+        <div class="pv-row-end">
           <n-button @click="pvModal = false">取消</n-button>
           <n-button type="primary" @click="saveProvider">保存</n-button>
         </div>
@@ -207,19 +207,19 @@
     </n-modal>
 
     <!-- 弹窗：发现模型并勾选导入 -->
-    <n-modal v-model:show="discModal" preset="card" :title="`模型发现 · ${discProvider?.name || ''}`" style="width: 560px">
-      <div class="muted" style="font-size: 12px; margin-bottom:10px">来源：{{ discSource }}</div>
-      <div v-if="discError" style="color:#fb7185; margin-bottom:10px">{{ discError }}</div>
+    <n-modal v-model:show="discModal" preset="card" :title="`模型发现 · ${discProvider?.name || ''}`" class="pv-modal-md">
+      <div class="muted pv-text-xs pv-mb-10">来源：{{ discSource }}</div>
+      <div v-if="discError" class="pv-warn pv-mb-10">{{ discError }}</div>
       <n-checkbox-group v-if="discModels.length" v-model:value="discPicked">
-        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; max-height:360px; overflow-y:auto">
+        <div class="pv-grid-2 pv-scroll-360">
           <n-checkbox v-for="m in discModels" :key="m" :value="m" :label="m" />
         </div>
       </n-checkbox-group>
       <div v-else-if="!discError" class="muted">接口返回空列表</div>
       <template #footer>
-        <div style="display:flex; justify-content:space-between; align-items:center">
+        <div class="pv-row-between">
           <n-button text size="small" @click="discPicked = discModels.slice()">全选</n-button>
-          <div style="display:flex; gap:8px">
+          <div class="pv-row">
             <n-button @click="discModal = false">关闭</n-button>
             <n-button type="primary" :disabled="!discPicked.length" @click="importDiscovered">
               导入并绑定所选 ({{ discPicked.length }})
@@ -230,16 +230,16 @@
     </n-modal>
 
     <!-- 弹窗：编辑模型能力与多供应商入口 -->
-    <n-modal v-model:show="mModal" preset="card" :title="mForm.id ? `编辑模型 · ${mForm.name}` : '添加模型'" style="width: 680px">
-      <div style="display:flex; flex-direction:column; gap:12px; max-height: 70vh; overflow-y:auto; padding-right:4px">
-        <div style="display:grid; grid-template-columns: 1fr 120px 100px; gap:8px">
+    <n-modal v-model:show="mModal" preset="card" :title="mForm.id ? `编辑模型 · ${mForm.name}` : '添加模型'" class="pv-modal-lg">
+      <div class="pv-stack pv-scroll-70vh">
+        <div class="pv-grid-model">
           <n-input v-model:value="mForm.name" size="small" placeholder="模型名称（如 gpt-image-2.5）" />
           <n-input v-model:value="mForm.group" size="small" placeholder="分组" />
           <n-input v-model:value="mForm.tag" size="small" placeholder="标签" />
         </div>
         <n-input v-model:value="mForm.description" size="small" placeholder="简短描述" />
 
-        <n-divider style="margin: 4px 0">支持的参数能力（仅开启项会在创作页展示）</n-divider>
+        <n-divider class="pv-divider">支持的参数能力（仅开启项会在创作页展示）</n-divider>
         <div class="caps-edit-grid">
           <n-checkbox v-model:checked="mForm.caps.edit">支持参考图生图</n-checkbox>
           <n-checkbox v-model:checked="mForm.caps.customSize">支持自定义像素宽高</n-checkbox>
@@ -248,27 +248,27 @@
           <n-checkbox v-model:checked="mForm.hasFormat">支持输出格式 (output_format)</n-checkbox>
           <n-checkbox v-model:checked="mForm.hasBackground">支持背景设置 (background)</n-checkbox>
         </div>
-        <div style="display:flex; gap:12px; align-items:center">
-          <span style="font-size: 12px">单次最大张数：</span>
-          <n-input-number v-model:value="mForm.caps.maxCount" :min="1" :max="8" size="tiny" style="width:90px" />
-          <span style="font-size: 12px">最多参考图：</span>
-          <n-input-number v-model:value="mForm.caps.maxRefs" :min="1" :max="12" size="tiny" style="width:90px" />
+        <div class="pv-row pv-gap-12">
+          <span class="pv-text-xs">单次最大张数：</span>
+          <n-input-number v-model:value="mForm.caps.maxCount" :min="1" :max="8" size="tiny" class="pv-field-90" />
+          <span class="pv-text-xs">最多参考图：</span>
+          <n-input-number v-model:value="mForm.caps.maxRefs" :min="1" :max="12" size="tiny" class="pv-field-90" />
         </div>
         <div>
-          <div class="muted" style="font-size: 12px; margin-bottom:4px">支持的尺寸列表（每行一个，格式：值,标签,分组，例如 1024x1024,1:1,1K）</div>
+          <div class="muted pv-text-xs pv-mb-4">支持的尺寸列表（每行一个，格式：值,标签,分组，例如 1024x1024,1:1,1K）</div>
           <n-input v-model:value="mForm.sizesText" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" class="mono" />
         </div>
 
-        <n-divider style="margin: 4px 0">供应商入口（支持多供应商，数字越小优先级越高）</n-divider>
+        <n-divider class="pv-divider">供应商入口（支持多供应商，数字越小优先级越高）</n-divider>
         <div v-for="(ep, idx) in mForm.endpoints" :key="idx" class="ep-edit-row">
-          <n-input-number v-model:value="ep.priority" :min="1" :max="99" size="tiny" style="width:74px" />
+          <n-input-number v-model:value="ep.priority" :min="1" :max="99" size="tiny" class="pv-field-74" />
           <n-select
             v-model:value="ep.providerId"
             size="small"
-            style="width:170px"
+            class="pv-field-170"
             :options="studio.providers.map((p) => ({ label: p.name, value: p.id }))"
           />
-          <n-input v-model:value="ep.upstreamModel" size="small" placeholder="上游模型名（留空同模型名）" style="flex:1" />
+          <n-input v-model:value="ep.upstreamModel" size="small" placeholder="上游模型名（留空同模型名）" class="pv-flex-1" />
           <n-switch v-model:value="ep.enabled" size="small" />
           <n-button size="tiny" quaternary type="error" @click="mForm.endpoints.splice(idx, 1)">×</n-button>
         </div>
@@ -276,7 +276,7 @@
       </div>
 
       <template #footer>
-        <div style="display:flex; justify-content:flex-end; gap:8px">
+        <div class="pv-row-end">
           <n-button @click="mModal = false">取消</n-button>
           <n-button type="primary" @click="saveModel">保存模型</n-button>
         </div>
@@ -284,19 +284,19 @@
     </n-modal>
 
     <!-- 弹窗：全局代理设置 -->
-    <n-modal v-model:show="showProxyModal" preset="card" title="全局本地 HTTP 代理" style="width: 460px">
-      <div style="display:flex; flex-direction:column; gap:12px">
-        <div style="display:flex; align-items:center; justify-content:space-between">
+    <n-modal v-model:show="showProxyModal" preset="card" title="全局本地 HTTP 代理" class="pv-modal-sm">
+      <div class="pv-stack">
+        <div class="pv-row-between">
           <span>启用本地代理</span>
           <n-switch v-model:value="proxyForm.enabled" />
         </div>
         <n-input v-model:value="proxyForm.url" placeholder="例如 http://127.0.0.1:7890" />
-        <div class="muted" style="font-size: 12px">
+        <div class="muted pv-text-xs">
           已自动从老项目 proxy.txt 迁移。仅支持 HTTP 代理（如 Clash / Mihomo / v2rayN 的 HTTP 端口）。每个供应商也可单独关闭代理走直连。
         </div>
       </div>
       <template #footer>
-        <div style="display:flex; justify-content:flex-end; gap:8px">
+        <div class="pv-row-end">
           <n-button @click="showProxyModal = false">取消</n-button>
           <n-button type="primary" @click="saveProxy">保存</n-button>
         </div>
@@ -825,4 +825,87 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
 }
+
+/* ---------------------------------------------------------------
+ * 表单/弹窗内部的小工具类：替代原先散落的内联 style，便于主题化
+ * --------------------------------------------------------------- */
+.pv-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pv-row.pv-gap-6 { gap: 6px; }
+.pv-row.pv-gap-12 { gap: 12px; }
+
+.pv-row-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pv-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pv-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pv-scroll-70vh {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.pv-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pv-scroll-360 {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.pv-grid-model {
+  display: grid;
+  grid-template-columns: 1fr 120px 100px;
+  gap: 8px;
+}
+
+.pv-text-xs { font-size: 12px; }
+.pv-text-xs.pv-mb-10 { margin-bottom: 10px; }
+.pv-text-xs.pv-mb-4 { margin-bottom: 4px; }
+.pv-mb-10 { margin-bottom: 10px; }
+
+.pv-primary { color: var(--pc-primary); }
+.pv-warn { color: #fb7185; font-size: 12px; }
+
+.pv-w-full { width: 100%; }
+.pv-flex-1 { flex: 1; }
+
+.pv-field-74 { width: 74px; }
+.pv-field-90 { width: 90px; }
+.pv-field-130 { width: 130px; }
+.pv-field-140 { width: 140px; }
+.pv-field-170 { width: 170px; }
+
+/* 弹窗宽度见文件末的全局样式块：组件经 Teleport 渲染，拿不到 scoped 属性 */
+
+.pv-divider { margin: 4px 0; }
 </style>
+
+<style>
+/* 弹窗经 Teleport 渲染到 body，元素没有 scoped 属性，宽度类只能全局声明；
+   .n-modal 前缀用于压过 naive-ui 的 .n-card.n-modal 宽度 */
+.n-modal.pv-modal-sm { width: 460px; max-width: calc(100vw - 32px); }
+.n-modal.pv-modal-md { width: 580px; max-width: calc(100vw - 32px); }
+.n-modal.pv-modal-lg { width: 680px; max-width: calc(100vw - 32px); }
+</style>
+

@@ -1944,7 +1944,7 @@ onUnmounted(() => {
 }
 
 .img-node-title {
-  font-size: 11px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1980,7 +1980,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--pc-primary);
   color: #fff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -2076,7 +2076,7 @@ onUnmounted(() => {
 }
 
 .pn-status {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--pc-primary);
   overflow: hidden;
   text-overflow: ellipsis;
