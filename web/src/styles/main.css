@@ -114,7 +114,7 @@ a:not([class*="n-"]):focus-visible,
   -webkit-backdrop-filter: blur(20px) saturate(140%);
   border: 1px solid var(--pc-border);
   border-radius: var(--pc-radius);
-  box-shadow: var(--pc-shadow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--pc-shadow);
 }
 
 .glass-subtle {
@@ -123,6 +123,42 @@ a:not([class*="n-"]):focus-visible,
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--pc-border);
   border-radius: var(--pc-radius);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+html.theme-light .glass-panel {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), var(--pc-shadow);
+}
+
+html.theme-light .glass-subtle {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+/* 瀑布流卡片图片加载渐入，避免突兀闪现 */
+.fade-img {
+  opacity: 0;
+  transition: opacity 0.28s ease, transform 0.25s ease;
+}
+
+.fade-img.loaded {
+  opacity: 1;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-img {
+    opacity: 1;
+    transition: none;
+  }
 }
 
 ::-webkit-scrollbar {

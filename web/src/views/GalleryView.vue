@@ -117,7 +117,7 @@
     </div>
 
     <!-- 真正自适应错落多列瀑布流 + 懒加载 + 渐进无限滚动 -->
-    <div ref="scrollRef" class="masonry-scroll">
+    <div ref="scrollRef" class="masonry-scroll" @scroll="onGalleryScroll">
       <div v-if="loading && !items.length" class="sk-masonry">
         <div v-for="(r, i) in skeletonTiles" :key="i" class="sk sk-tile" :style="{ aspectRatio: r }" />
       </div>
@@ -150,7 +150,10 @@
                 loading="lazy"
                 decoding="async"
                 :alt="item.file"
-                class="card-img"
+                class="card-img fade-img"
+                :class="{ loaded: loadedMap[item.id] }"
+                @load="loadedMap[item.id] = true"
+                @error="loadedMap[item.id] = true"
               />
 
               <div class="card-top">
@@ -201,6 +204,19 @@
         </div>
       </template>
     </div>
+
+    <!-- 回到顶部悬浮按钮 -->
+    <transition name="fade">
+      <button
+        v-if="showBackTop"
+        type="button"
+        class="back-top-btn glass-panel"
+        title="回到顶部"
+        @click="scrollToTop"
+      >
+        <ArrowUp :size="17" />
+      </button>
+    </transition>
 
     <!-- 项目管理弹窗 -->
     <n-modal v-model:show="showProjectModal" preset="card" title="项目管理" style="width: 440px">
@@ -257,18 +273,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
   Images, CheckSquare, FolderPlus, Trash2, RefreshCw, FolderOpen, Search,
-  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon, SlidersHorizontal,
+  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon, SlidersHorizontal, ArrowUp,
 } from 'lucide-vue-next';
 import { get, post, patch, del, fmtBytes } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageFacets, ImageItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import EmptyState from '@/components/EmptyState.vue';
+
+defineOptions({ name: 'GalleryView' });
 
 const studio = useStudioStore();
 const router = useRouter();
@@ -350,6 +368,21 @@ const scrollRef = ref<HTMLElement | null>(null);
 const sentinelRef = ref<HTMLElement | null>(null);
 const containerWidth = ref(1100);
 const renderLimit = ref(60);
+const loadedMap = reactive<Record<number, boolean>>({});
+const showBackTop = ref(false);
+let savedScrollTop = 0;
+let dirtyWhileAway = false;
+let isActiveView = true;
+
+function onGalleryScroll() {
+  const top = scrollRef.value?.scrollTop || 0;
+  savedScrollTop = top;
+  showBackTop.value = top > 360;
+}
+
+function scrollToTop() {
+  scrollRef.value?.scrollTo({ top: 0, behavior: 'smooth' });
+}
 
 const colCount = computed(() => Math.max(2, Math.min(6, Math.floor((containerWidth.value + 12) / 235))));
 
@@ -616,8 +649,37 @@ onMounted(async () => {
   await load();
   nextTick(setupSentinel);
   offImg = studio.onImagesCreated(() => {
-    if (!filters.trash) load();
+    if (filters.trash) return;
+    if (isActiveView) load();
+    else dirtyWhileAway = true;
   });
+});
+
+onDeactivated(() => {
+  isActiveView = false;
+  if (scrollRef.value) savedScrollTop = scrollRef.value.scrollTop;
+});
+
+onActivated(() => {
+  isActiveView = true;
+  if (dirtyWhileAway && !filters.trash) {
+    dirtyWhileAway = false;
+    load().then(() => {
+      nextTick(() => {
+        if (scrollRef.value) scrollRef.value.scrollTop = savedScrollTop;
+        setupSentinel();
+      });
+    });
+  } else {
+    nextTick(() => {
+      if (scrollRef.value) {
+        containerWidth.value = scrollRef.value.clientWidth || containerWidth.value;
+        scrollRef.value.scrollTop = savedScrollTop;
+        showBackTop.value = savedScrollTop > 360;
+      }
+      setupSentinel();
+    });
+  }
 });
 
 onUnmounted(() => {
@@ -628,6 +690,32 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.page-wrap {
+  position: relative;
+}
+
+.back-top-btn {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 12;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  color: var(--pc-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.back-top-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
+}
+
 .top-ops, .filter-bar {
   display: flex;
   align-items: center;

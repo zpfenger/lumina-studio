@@ -117,22 +117,24 @@
         @pointercancel="onStageUp"
         @lostpointercapture="onStageUp"
         @wheel="onWheel"
+        @contextmenu.prevent="onStageContextMenu"
       >
         <div
           class="canvas-world"
-          :style="{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})` }"
+          :style="{ transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.zoom})` }"
         >
-          <!-- 连线层（支持点击断开 & 选中高亮上下游 & 拖拽实时预览线） -->
+          <!-- 连线层（支持点击断开 & 选中高亮上下游 & 生图流动动效 & 拖拽实时预览线） -->
           <svg class="edges-svg">
             <g v-for="e in computedEdges" :key="e.id" class="edge-group" @click.stop="removeEdge(e)">
               <path :d="e.d" fill="none" stroke="transparent" stroke-width="14" style="cursor:pointer; pointer-events:stroke" />
               <path
                 :d="e.d"
                 fill="none"
-                :stroke="e.highlighted ? 'var(--pc-accent)' : 'var(--pc-primary)'"
-                :stroke-width="e.highlighted ? 3 : 2"
-                :stroke-dasharray="e.isRef ? '6 4' : 'none'"
-                :opacity="selectedIds.size ? (e.highlighted ? 1 : 0.28) : 0.72"
+                :class="{ 'edge-flowing': e.flowing }"
+                :stroke="e.flowing || e.highlighted ? 'var(--pc-accent)' : 'var(--pc-primary)'"
+                :stroke-width="e.flowing ? 3 : e.highlighted ? 3 : 2"
+                :stroke-dasharray="e.flowing ? '8 6' : e.isRef ? '6 4' : 'none'"
+                :opacity="e.flowing ? 0.96 : selectedIds.size ? (e.highlighted ? 1 : 0.28) : 0.72"
               />
             </g>
             <!-- 正在拖拽建立的连线预览 -->
@@ -183,6 +185,8 @@
                 selected: selectedIds.has(node.id),
                 related: !selectedIds.has(node.id) && relatedNodeIds.has(node.id),
                 'wire-target': wiring && node.type === 'prompt',
+                locked: node.locked,
+                'is-generating': node.type === 'prompt' && isNodeGenerating(node),
               },
             ]"
             :style="{
@@ -194,11 +198,29 @@
             }"
             @pointerdown.stop="onNodeDown(node, $event)"
             @dblclick.stop="onNodeDblClick(node)"
+            @contextmenu.stop.prevent="onNodeContextMenu(node, $event)"
           >
+            <!-- 锁定徽标（点击快速解锁） -->
+            <button
+              v-if="node.locked"
+              type="button"
+              class="node-lock-badge"
+              title="已锁定位置，点击解锁"
+              @pointerdown.stop
+              @click.stop="toggleNodeLock(node)"
+            >
+              <Lock :size="11" />
+            </button>
+
             <!-- 图片节点 -->
             <template v-if="node.type === 'image'">
               <div class="img-node-wrap">
-                <img :src="imageNodeSrc(node)" :alt="node.title || 'image'" draggable="false" />
+                <img
+                  :src="imageNodeSrc(node)"
+                  :alt="node.title || 'image'"
+                  draggable="false"
+                  @load="onImageNodeLoad(node, $event)"
+                />
                 <div class="img-node-bar">
                   <span class="img-node-title">{{ node.title || node.file || '参考图' }}</span>
                   <div class="img-node-ops" @pointerdown.stop>
@@ -218,7 +240,7 @@
                 @pointerdown.stop="startWire(node, $event)"
               />
               <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
-              <div class="resize-handle" title="拖拽缩放（按住 Shift 自由比例）" @pointerdown.stop="onNodeResizeDown(node, $event)" />
+              <div v-if="!node.locked" class="resize-handle" title="拖拽缩放（按住 Shift 自由比例）" @pointerdown.stop="onNodeResizeDown(node, $event)" />
             </template>
 
             <!-- 备注/文本节点 -->
@@ -240,14 +262,15 @@
                 />
               </div>
               <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
-              <div class="resize-handle" title="拖拽调整大小" @pointerdown.stop="onNodeResizeDown(node, $event)" />
+              <div v-if="!node.locked" class="resize-handle" title="拖拽调整大小" @pointerdown.stop="onNodeResizeDown(node, $event)" />
             </template>
 
             <!-- 提示词生图节点 -->
             <template v-else-if="node.type === 'prompt'">
               <!-- 左侧输入端口（接收参考图连线） -->
               <div class="port port-in" title="接收参考图连线" @pointerup.stop="finishWireOn(node)" />
-              <div class="prompt-node glass-panel" @pointerup="wiring && finishWireOn(node)">
+              <div class="port-gen-out" title="生成结果自动落在此侧" />
+              <div class="prompt-node" @pointerup="wiring && finishWireOn(node)">
                 <div class="pn-head">
                   <div style="display:flex; align-items:center; gap:6px; min-width:0">
                     <Sparkles :size="14" style="color:var(--pc-primary); flex-shrink:0" />
@@ -315,9 +338,25 @@
                 </div>
               </div>
               <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
-              <div class="resize-handle" title="拖拽调整生图节点大小" @pointerdown.stop="onNodeResizeDown(node, $event)" />
+              <div v-if="!node.locked" class="resize-handle" title="拖拽调整生图节点大小" @pointerdown.stop="onNodeResizeDown(node, $event)" />
             </template>
           </div>
+
+          <!-- 拖拽对齐吸附辅助线 -->
+          <svg v-if="snapGuides.length" class="guides-svg">
+            <line
+              v-for="(g, gi) in snapGuides"
+              :key="gi"
+              :x1="g.orientation === 'v' ? g.pos : g.start"
+              :y1="g.orientation === 'v' ? g.start : g.pos"
+              :x2="g.orientation === 'v' ? g.pos : g.end"
+              :y2="g.orientation === 'v' ? g.end : g.pos"
+              stroke="var(--pc-accent)"
+              stroke-width="1.5"
+              stroke-dasharray="5 4"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
         </div>
 
         <!-- 框选矩形 -->
@@ -407,6 +446,18 @@
         </div>
       </transition>
 
+      <!-- 右键上下文菜单（空白处 / 节点通用） -->
+      <n-dropdown
+        placement="bottom-start"
+        trigger="manual"
+        :x="ctxMenu.x"
+        :y="ctxMenu.y"
+        :options="ctxMenuOptions"
+        :show="ctxMenu.show"
+        @clickoutside="ctxMenu.show = false"
+        @select="onCtxMenuSelect"
+      />
+
       <!-- 重命名画布弹窗 -->
       <n-modal v-model:show="showRenameModal" preset="card" title="重命名画布" style="width: 400px">
         <n-input v-model:value="renameDraft" placeholder="输入画布名称" @keydown.enter="confirmRenameCanvas" />
@@ -423,6 +474,8 @@
         <div class="help-grid">
           <b>滚轮</b><span>以鼠标为中心缩放画布（文本框内滚动文字）</span>
           <b>空格 + 拖拽 / 中键</b><span>平移画布</span>
+          <b>右键画布 / 节点</b><span>快捷菜单（新建、置顶/底、还原比例、锁定位置）</span>
+          <b>拖动节点</b><span>自动显示对齐吸附线（按住 Alt 暂时关闭吸附）</span>
           <b>空白处拖拽</b><span>框选多个节点</span>
           <b>节点右下角</b><span>拖拽调整大小（图片默认锁定比例，按住 Shift 自由调整）</span>
           <b>拖拽图片右侧圆点</b><span>连线到「生图节点」设为参考图</span>
@@ -455,7 +508,7 @@ import {
   Plus, Pencil, Trash2, Images, Upload, Sparkles, StickyNote, FolderKanban,
   MousePointer2, Hand, ZoomIn, ZoomOut, Maximize2, Eye, X, Wand2, LayoutGrid, Copy,
   PanelLeftClose, PanelLeftOpen, Heart, Undo2, Redo2, Grid, Map as MapIcon,
-  HelpCircle, MoreHorizontal,
+  HelpCircle, MoreHorizontal, Lock,
 } from 'lucide-vue-next';
 import { get, post, put, del, fileToDataUrl } from '@/api';
 import { useStudioStore } from '@/stores/studio';
@@ -471,10 +524,10 @@ const dialog = useDialog();
 
 const GROUP_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9', '#8b5cf6'];
 const NOTE_COLORS = [
-  { id: 'amber', dot: '#f59e0b', bg: 'rgba(245, 158, 11, 0.22)' },
-  { id: 'indigo', dot: '#6366f1', bg: 'rgba(99, 102, 241, 0.22)' },
-  { id: 'emerald', dot: '#10b981', bg: 'rgba(16, 185, 129, 0.22)' },
-  { id: 'rose', dot: '#f43f5e', bg: 'rgba(244, 63, 94, 0.22)' },
+  { id: 'amber', dot: '#f59e0b', bg: 'linear-gradient(rgba(245, 158, 11, 0.20), rgba(245, 158, 11, 0.20)), var(--pc-bg-elevated)' },
+  { id: 'indigo', dot: '#6366f1', bg: 'linear-gradient(rgba(99, 102, 241, 0.20), rgba(99, 102, 241, 0.20)), var(--pc-bg-elevated)' },
+  { id: 'emerald', dot: '#10b981', bg: 'linear-gradient(rgba(16, 185, 129, 0.20), rgba(16, 185, 129, 0.20)), var(--pc-bg-elevated)' },
+  { id: 'rose', dot: '#f43f5e', bg: 'linear-gradient(rgba(244, 63, 94, 0.20), rgba(244, 63, 94, 0.20)), var(--pc-bg-elevated)' },
 ];
 
 // 左侧本地素材栏
@@ -515,6 +568,14 @@ const renameDraft = ref('');
 const spaceHeld = ref(false);
 const isPanning = ref(false);
 const resizingNodeId = ref<string | null>(null);
+const snapGuides = ref<{ orientation: 'v' | 'h'; pos: number; start: number; end: number }[]>([]);
+const ctxMenu = ref<{ show: boolean; x: number; y: number; worldPos: { x: number; y: number }; nodeId: string | null }>({
+  show: false,
+  x: 0,
+  y: 0,
+  worldPos: { x: 0, y: 0 },
+  nodeId: null,
+});
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const clipboardNodes = ref<CanvasNode[]>([]);
@@ -660,6 +721,162 @@ function bringToFront(node: CanvasNode) {
   node.z = maxZ() + 1;
 }
 
+function minZ() {
+  return nodes.value.reduce((m, n) => Math.min(m, n.z || 1), 1);
+}
+
+function sendToBack(node: CanvasNode) {
+  node.z = Math.max(1, minZ() - 1);
+  // 若 z 已到 1，则把其余节点整体 +1 确保该节点在最底层
+  if (nodes.value.some((n) => n.id !== node.id && n.z <= node.z)) {
+    for (const n of nodes.value) {
+      if (n.id !== node.id) n.z = (n.z || 1) + 1;
+    }
+    node.z = 1;
+  }
+  commitHistory();
+}
+
+function isNodeGenerating(node: CanvasNode) {
+  const t = taskForNode(node);
+  return t?.status === 'running' || t?.status === 'queued';
+}
+
+function toggleNodeLock(node: CanvasNode) {
+  node.locked = !node.locked;
+  commitHistory();
+  msg.info(node.locked ? '已锁定节点位置' : '已解锁节点');
+}
+
+function onImageNodeLoad(node: CanvasNode, e: Event) {
+  const img = e.target as HTMLImageElement | null;
+  if (img && img.naturalWidth && img.naturalHeight) {
+    if (!node.naturalWidth) node.naturalWidth = img.naturalWidth;
+    if (!node.naturalHeight) node.naturalHeight = img.naturalHeight;
+  }
+}
+
+function restoreImageNodeRatio(node: CanvasNode) {
+  if (node.type !== 'image') return;
+  let nw = node.naturalWidth || 0;
+  let nh = node.naturalHeight || 0;
+  if ((!nw || !nh) && node.imageId) {
+    const found = assetImages.value.find((i) => i.id === node.imageId);
+    if (found?.width && found?.height) {
+      nw = found.width;
+      nh = found.height;
+    }
+  }
+  if (!nw || !nh) return msg.warning('暂未获取到图片原始尺寸');
+  node.h = Math.max(90, Math.round(node.w * (nh / nw)));
+  commitHistory();
+  msg.success('已按原始比例还原尺寸');
+}
+
+const ctxMenuOptions = computed(() => {
+  const nidTarget = ctxMenu.value.nodeId;
+  if (!nidTarget) {
+    return [
+      { label: '在此处新建生图节点', key: 'add-prompt' },
+      { label: '在此处新建文本备注', key: 'add-note' },
+      { label: '在此处新建分组', key: 'add-group' },
+      ...(clipboardNodes.value.length ? [{ label: `粘贴节点 (${clipboardNodes.value.length})`, key: 'paste-here' }] : []),
+      { type: 'divider', key: 'd-stage' },
+      { label: '适应全部内容 (F)', key: 'fit-view' },
+      { label: '重置缩放到 100%', key: 'reset-zoom' },
+    ];
+  }
+  const node = nodeById(nidTarget);
+  if (!node) return [];
+  const opts: any[] = [];
+  if (node.type === 'image') {
+    if (node.imageId) opts.push({ label: '查看大图', key: 'view-detail' });
+    opts.push({ label: '以此图创建生图节点', key: 'prompt-from-node' });
+    opts.push({ label: '还原原始比例', key: 'restore-ratio' });
+    opts.push({ type: 'divider', key: 'd-img' });
+  }
+  opts.push(
+    { label: '复制节点', key: 'duplicate-node' },
+    { label: '置于顶层', key: 'bring-front' },
+    { label: '置于底层', key: 'send-back' },
+    { label: node.locked ? '解除位置锁定' : '锁定位置（防误拖）', key: 'toggle-lock' },
+    { type: 'divider', key: 'd-del' },
+    { label: '删除节点', key: 'delete-node' },
+  );
+  return opts;
+});
+
+function onStageContextMenu(e: MouseEvent) {
+  ctxMenu.value = {
+    show: true,
+    x: e.clientX,
+    y: e.clientY,
+    worldPos: screenToWorld(e.clientX, e.clientY),
+    nodeId: null,
+  };
+}
+
+function onNodeContextMenu(node: CanvasNode, e: MouseEvent) {
+  if (!selectedIds.value.has(node.id)) {
+    selectedIds.value = new Set([node.id]);
+  }
+  ctxMenu.value = {
+    show: true,
+    x: e.clientX,
+    y: e.clientY,
+    worldPos: screenToWorld(e.clientX, e.clientY),
+    nodeId: node.id,
+  };
+}
+
+function onCtxMenuSelect(key: string) {
+  const { worldPos, nodeId } = ctxMenu.value;
+  ctxMenu.value.show = false;
+  const node = nodeId ? nodeById(nodeId) : undefined;
+  if (key === 'add-prompt') addPromptNode([], { x: worldPos.x - 175, y: worldPos.y - 130 });
+  else if (key === 'add-note') addNoteNode(worldPos);
+  else if (key === 'add-group') {
+    groups.value.push({
+      id: nid('grp_'),
+      title: `分组 ${groups.value.length + 1}`,
+      x: Math.round(worldPos.x - 220),
+      y: Math.round(worldPos.y - 160),
+      w: 460,
+      h: 320,
+      color: GROUP_COLORS[groups.value.length % GROUP_COLORS.length],
+    });
+    commitHistory();
+  } else if (key === 'paste-here' && clipboardNodes.value.length) {
+    const base = clipboardNodes.value[0];
+    const next = new Set<string>();
+    for (const n of clipboardNodes.value) {
+      const copy: CanvasNode = {
+        ...JSON.parse(JSON.stringify(n)),
+        id: nid('n_'),
+        x: Math.round(worldPos.x + (n.x - base.x)),
+        y: Math.round(worldPos.y + (n.y - base.y)),
+        z: maxZ() + 1,
+        locked: false,
+      };
+      nodes.value.push(copy);
+      next.add(copy.id);
+    }
+    selectedIds.value = next;
+    commitHistory();
+  } else if (key === 'fit-view') fitView();
+  else if (key === 'reset-zoom') resetZoom();
+  else if (node) {
+    if (key === 'view-detail' && node.imageId) openNodeDetail(node.imageId);
+    else if (key === 'prompt-from-node') addPromptNode([node]);
+    else if (key === 'restore-ratio') restoreImageNodeRatio(node);
+    else if (key === 'duplicate-node') duplicateSelected();
+    else if (key === 'bring-front') { bringToFront(node); commitHistory(); }
+    else if (key === 'send-back') sendToBack(node);
+    else if (key === 'toggle-lock') toggleNodeLock(node);
+    else if (key === 'delete-node') deleteNodes(selectedIds.value.has(node.id) ? [...selectedIds.value] : [node.id]);
+  }
+}
+
 const bgModeLabel = computed(() => (bgMode.value === 'dots' ? '点阵' : bgMode.value === 'grid' ? '网格' : '空白'));
 function cycleBgMode() {
   bgMode.value = bgMode.value === 'dots' ? 'grid' : bgMode.value === 'grid' ? 'blank' : 'dots';
@@ -756,7 +973,7 @@ const relatedNodeIds = computed(() => {
 });
 
 const computedEdges = computed(() => {
-  const out: { id: string; from: string; to: string; isRef: boolean; d: string; highlighted: boolean }[] = [];
+  const out: { id: string; from: string; to: string; isRef: boolean; d: string; highlighted: boolean; flowing: boolean }[] = [];
   for (const e of rawAllEdges.value) {
     const a = nodeById(e.from);
     const b = nodeById(e.to);
@@ -769,7 +986,8 @@ const computedEdges = computed(() => {
     const y2 = b.y + bh / 2;
     const dx = Math.max(60, Math.abs(x2 - x1) * 0.45);
     const highlighted = selectedIds.value.has(e.from) || selectedIds.value.has(e.to);
-    out.push({ ...e, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`, highlighted });
+    const flowing = (b.type === 'prompt' && isNodeGenerating(b)) || (a.type === 'prompt' && isNodeGenerating(a));
+    out.push({ ...e, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`, highlighted, flowing });
   }
   return out;
 });
@@ -930,6 +1148,7 @@ let drag: DragState = null;
 const marquee = ref<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
 function onStageDown(e: PointerEvent) {
+  ctxMenu.value.show = false;
   stageRef.value?.focus();
   if (e.button === 1 || toolMode.value === 'pan' || spaceHeld.value) {
     isPanning.value = true;
@@ -949,6 +1168,7 @@ function onStageDown(e: PointerEvent) {
 }
 
 function onNodeDown(node: CanvasNode, e: PointerEvent) {
+  ctxMenu.value.show = false;
   if (e.button === 1 || toolMode.value === 'pan' || spaceHeld.value) return onStageDown(e);
   if (e.button !== 0) return;
   selectedGroupId.value = null;
@@ -964,8 +1184,9 @@ function onNodeDown(node: CanvasNode, e: PointerEvent) {
   const starts = new Map<string, { x: number; y: number }>();
   for (const id of selectedIds.value) {
     const n = nodeById(id);
-    if (n) starts.set(id, { x: n.x, y: n.y });
+    if (n && !n.locked) starts.set(id, { x: n.x, y: n.y });
   }
+  if (!starts.size) return;
   drag = { kind: 'move-nodes', sx: e.clientX, sy: e.clientY, starts, moved: false };
   stageRef.value?.setPointerCapture?.(e.pointerId);
 }
@@ -975,7 +1196,7 @@ function onNodeDblClick(node: CanvasNode) {
 }
 
 function onNodeResizeDown(node: CanvasNode, e: PointerEvent) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || node.locked) return;
   node.z = maxZ() + 1;
   if (!selectedIds.value.has(node.id)) {
     selectedIds.value = new Set([node.id]);
@@ -1002,6 +1223,7 @@ function onGroupDown(group: CanvasGroup, e: PointerEvent) {
   selectedIds.value = new Set();
   const childStarts = new Map<string, { x: number; y: number }>();
   for (const n of nodes.value) {
+    if (n.locked) continue;
     const cx = n.x + n.w / 2;
     const cy = n.y + nodeHeight(n) / 2;
     if (cx >= group.x && cx <= group.x + group.w && cy >= group.y && cy <= group.y + group.h) {
@@ -1037,9 +1259,86 @@ function onStageMove(e: PointerEvent) {
     marquee.value.x2 = e.clientX - rect.left;
     marquee.value.y2 = e.clientY - rect.top;
   } else if (drag.kind === 'move-nodes') {
-    const dx = (e.clientX - drag.sx) / z;
-    const dy = (e.clientY - drag.sy) / z;
+    let dx = (e.clientX - drag.sx) / z;
+    let dy = (e.clientY - drag.sy) / z;
     if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
+
+    // 边缘 / 中心智能对齐吸附（按住 Alt 暂时关闭）
+    const guides: { orientation: 'v' | 'h'; pos: number; start: number; end: number }[] = [];
+    if (!e.altKey && drag.moved && drag.starts.size > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const [id, st] of drag.starts) {
+        const n = nodeById(id);
+        if (!n) continue;
+        const nh = nodeHeight(n);
+        minX = Math.min(minX, st.x + dx);
+        maxX = Math.max(maxX, st.x + dx + n.w);
+        minY = Math.min(minY, st.y + dy);
+        maxY = Math.max(maxY, st.y + dy + nh);
+      }
+      const dragCx = (minX + maxX) / 2;
+      const dragCy = (minY + maxY) / 2;
+      const threshold = Math.max(4, Math.min(14, 7 / z));
+
+      let bestDx = threshold + 1;
+      let snapOffsetX = 0;
+      let vGuide: { pos: number; start: number; end: number } | null = null;
+
+      let bestDy = threshold + 1;
+      let snapOffsetY = 0;
+      let hGuide: { pos: number; start: number; end: number } | null = null;
+
+      for (const other of nodes.value) {
+        if (drag.starts.has(other.id)) continue;
+        const oh = nodeHeight(other);
+        const oXs = [other.x, other.x + other.w / 2, other.x + other.w];
+        const dXs = [minX, dragCx, maxX];
+        for (const ox of oXs) {
+          for (const dxi of dXs) {
+            const diff = ox - dxi;
+            if (Math.abs(diff) < Math.abs(bestDx)) {
+              bestDx = diff;
+              snapOffsetX = diff;
+              vGuide = {
+                pos: ox,
+                start: Math.min(minY, other.y) - 24,
+                end: Math.max(maxY, other.y + oh) + 24,
+              };
+            }
+          }
+        }
+        const oYs = [other.y, other.y + oh / 2, other.y + oh];
+        const dYs = [minY, dragCy, maxY];
+        for (const oy of oYs) {
+          for (const dyi of dYs) {
+            const diff = oy - dyi;
+            if (Math.abs(diff) < Math.abs(bestDy)) {
+              bestDy = diff;
+              snapOffsetY = diff;
+              hGuide = {
+                pos: oy,
+                start: Math.min(minX, other.x) - 24,
+                end: Math.max(maxX, other.x + other.w) + 24,
+              };
+            }
+          }
+        }
+      }
+
+      if (vGuide && Math.abs(bestDx) <= threshold) {
+        dx += snapOffsetX;
+        guides.push({ orientation: 'v', ...vGuide });
+      }
+      if (hGuide && Math.abs(bestDy) <= threshold) {
+        dy += snapOffsetY;
+        guides.push({ orientation: 'h', ...hGuide });
+      }
+    }
+    snapGuides.value = guides;
+
     for (const [id, st] of drag.starts) {
       const n = nodeById(id);
       if (n) { n.x = Math.round(st.x + dx); n.y = Math.round(st.y + dy); }
@@ -1082,6 +1381,7 @@ function onStageUp(e: PointerEvent) {
     stageRef.value?.releasePointerCapture?.(e.pointerId);
   } catch { /* ignore */ }
   resizingNodeId.value = null;
+  snapGuides.value = [];
 
   if (wiring.value) {
     // 检测松手位置是否命中某个提示词生图节点
@@ -1237,6 +1537,8 @@ function addImageNodes(imgs: ImageItem[], basePos?: { x: number; y: number }, se
       h,
       z: maxZ() + 1,
       imageId: img.id,
+      naturalWidth: img.width || undefined,
+      naturalHeight: img.height || undefined,
       file: img.file,
       url: img.url,
       thumb: `${img.thumb}?w=512`,
@@ -1926,7 +2228,7 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  will-change: transform;
+  /* 不加常驻 will-change: transform，避免 Chromium 在放大时把节点锁定在 1x 位图拉伸变糊 */
 }
 
 .edges-svg {
@@ -1937,6 +2239,28 @@ onUnmounted(() => {
   height: 1px;
   overflow: visible;
   z-index: 2;
+}
+
+.guides-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+@keyframes edgeFlow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.edge-flowing {
+  animation: edgeFlow 0.85s linear infinite;
+  filter: drop-shadow(0 0 4px rgba(6, 182, 212, 0.55));
 }
 
 .edge-group:hover path:last-child {
@@ -2004,6 +2328,62 @@ onUnmounted(() => {
 .cv-node {
   position: absolute;
   cursor: move;
+}
+
+.cv-node.locked {
+  cursor: default;
+}
+
+.node-lock-badge {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 15;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid var(--pc-bg-elevated);
+  background: #f59e0b;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+@keyframes genGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 1.5px rgba(6, 182, 212, 0.55), 0 0 22px -4px rgba(6, 182, 212, 0.45), var(--pc-shadow);
+  }
+  50% {
+    box-shadow: 0 0 0 2.5px rgba(var(--pc-primary-rgb), 0.78), 0 0 32px -2px rgba(var(--pc-primary-rgb), 0.55), var(--pc-shadow);
+  }
+}
+
+.cv-node.is-generating .prompt-node {
+  border-color: var(--pc-accent);
+  animation: genGlow 1.8s ease-in-out infinite;
+}
+
+.port-gen-out {
+  position: absolute;
+  top: 50%;
+  right: -5px;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--pc-primary);
+  border: 2px solid var(--pc-bg-elevated);
+  pointer-events: none;
+  z-index: 10;
+  opacity: 0.75;
+}
+
+.cv-node.is-generating .port-gen-out {
+  background: var(--pc-accent);
+  opacity: 1;
 }
 
 .cv-node.selected {
@@ -2132,11 +2512,10 @@ onUnmounted(() => {
   height: 100%;
   border-radius: 12px;
   border: 1px solid var(--pc-border-strong);
-  backdrop-filter: blur(12px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 24px -10px rgba(0, 0, 0, 0.3);
 }
 
 .note-head {
@@ -2170,6 +2549,10 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
+  background: var(--pc-bg-elevated);
+  border: 1px solid var(--pc-border-strong);
+  border-radius: var(--pc-radius);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--pc-shadow);
 }
 
 .pn-head {

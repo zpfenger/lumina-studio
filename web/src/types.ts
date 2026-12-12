@@ -236,9 +236,12 @@ export interface CanvasNode {
   w: number;
   h: number;
   z: number;
+  locked?: boolean;
   groupId?: string | null;
   // image
   imageId?: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
   file?: string;
   url?: string;
   thumb?: string;

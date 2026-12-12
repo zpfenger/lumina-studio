@@ -5,16 +5,33 @@
       class="composer-box glass-panel"
       :class="{ dragging }"
       @paste="onPaste"
-      @dragover.prevent="dragging = true"
-      @dragleave="dragging = false"
+      @dragover.prevent="onComposerDragOver"
+      @dragleave="onComposerDragLeave"
       @drop.prevent="onDrop"
     >
-      <!-- 内嵌参考图条（仅当模型支持参考图时显示） -->
+      <!-- 内嵌参考图条（仅当模型支持参考图时显示，支持点击查看大图与拖拽排序） -->
       <div class="composer-top">
         <div v-if="caps.edit" class="ref-inline-bar">
-          <div v-for="(r, idx) in refs" :key="idx" class="ref-pill">
-            <img :src="r.url" :alt="r.name || 'ref'" />
-            <button class="ref-pill-del" title="移除" @click="refs.splice(idx, 1)">×</button>
+          <div
+            v-for="(r, idx) in refs"
+            :key="`${r.url}-${idx}`"
+            class="ref-pill"
+            :class="{
+              'drag-src': draggingRefIdx === idx,
+              'drag-over': dragOverRefIdx === idx && draggingRefIdx !== null && draggingRefIdx !== idx,
+            }"
+            draggable="true"
+            :title="refs.length > 1 ? `${r.name || '参考图'}（点击查看大图，拖拽可调整顺序）` : `${r.name || '参考图'}（点击查看大图）`"
+            @click="openRefPreview(idx)"
+            @dragstart="onRefDragStart(idx, $event)"
+            @dragenter.prevent="onRefDragEnter(idx)"
+            @dragover.prevent
+            @drop.stop.prevent="onRefDrop(idx)"
+            @dragend="onRefDragEnd"
+          >
+            <img :src="r.url" :alt="r.name || 'ref'" draggable="false" />
+            <span v-if="refs.length > 1" class="ref-order-tag">{{ idx + 1 }}</span>
+            <button class="ref-pill-del" title="移除" @click.stop="refs.splice(idx, 1)">×</button>
           </div>
 
           <button
@@ -208,7 +225,37 @@
           </button>
         </div>
       </div>
+
+      <transition name="fade">
+        <button
+          v-if="showBackTop"
+          type="button"
+          class="back-top-btn glass-panel"
+          title="回到顶部"
+          @click="scrollResultsTop"
+        >
+          <ArrowUp :size="16" />
+        </button>
+      </transition>
     </section>
+
+    <!-- 弹窗：参考图大图预览 -->
+    <n-modal v-model:show="refPreviewShow" preset="card" :title="previewRefItem?.name || `参考图 #${refPreviewIdx + 1}`" style="width: min(760px, 92vw)">
+      <div v-if="previewRefItem" class="ref-preview-stage">
+        <img :src="previewRefItem.url" :alt="previewRefItem.name || 'ref'" />
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
+          <span class="muted-3" style="font-size: 12px">
+            第 {{ refPreviewIdx + 1 }} / {{ refs.length }} 张参考图{{ refs.length > 1 ? '（可在顶部拖拽缩略图调整顺序）' : '' }}
+          </span>
+          <div style="display:flex; gap:8px">
+            <n-button size="small" type="error" secondary @click="removePreviewRef">移出参考图</n-button>
+            <n-button size="small" @click="refPreviewShow = false">关闭</n-button>
+          </div>
+        </div>
+      </template>
+    </n-modal>
 
     <!-- 下方大视野：实时生成流 + 最近本地作品 -->
     <section class="results-area glass-panel">
@@ -235,7 +282,7 @@
         </div>
       </div>
 
-      <div ref="resultsScrollRef" class="results-scroll">
+      <div ref="resultsScrollRef" class="results-scroll" @scroll="onResultsScroll">
         <!-- 实时任务流 -->
         <template v-if="feedTab === 'tasks' && studio.tasks.length">
           <div class="task-feed">
@@ -312,7 +359,16 @@
                 @click="openDetail(img.id, recentImages)"
                 @keydown.enter.prevent="openDetail(img.id, recentImages)"
               >
-                <img :src="`${img.thumb}?w=512`" loading="lazy" decoding="async" :alt="img.file" />
+                <img
+                  :src="`${img.thumb}?w=512`"
+                  loading="lazy"
+                  decoding="async"
+                  :alt="img.file"
+                  class="fade-img"
+                  :class="{ loaded: loadedRecent[img.id] }"
+                  @load="loadedRecent[img.id] = true"
+                  @error="loadedRecent[img.id] = true"
+                />
                 <div class="card-ov" @click.stop>
                   <button class="ov-btn" title="用作参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
                   <button class="ov-btn" title="发送到画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
@@ -338,7 +394,37 @@
           </div>
         </template>
       </div>
+
+      <transition name="fade">
+        <button
+          v-if="showBackTop"
+          type="button"
+          class="back-top-btn glass-panel"
+          title="回到顶部"
+          @click="scrollResultsTop"
+        >
+          <ArrowUp :size="16" />
+        </button>
+      </transition>
     </section>
+
+    <!-- 弹窗：参考图大图预览 -->
+    <n-modal v-model:show="refPreviewShow" preset="card" :title="previewRefItem?.name || `参考图 #${refPreviewIdx + 1}`" style="width: min(760px, 92vw)">
+      <div v-if="previewRefItem" class="ref-preview-stage">
+        <img :src="previewRefItem.url" :alt="previewRefItem.name || 'ref'" />
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
+          <span class="muted-3" style="font-size: 12px">
+            第 {{ refPreviewIdx + 1 }} / {{ refs.length }} 张参考图{{ refs.length > 1 ? '（可在顶部拖拽缩略图调整顺序）' : '' }}
+          </span>
+          <div style="display:flex; gap:8px">
+            <n-button size="small" type="error" secondary @click="removePreviewRef">移出参考图</n-button>
+            <n-button size="small" @click="refPreviewShow = false">关闭</n-button>
+          </div>
+        </div>
+      </template>
+    </n-modal>
 
     <!-- 弹窗：把当前提示词存成模板 -->
     <n-modal v-model:show="showSaveTpl" preset="card" title="保存为提示词模板" style="width: 540px">
@@ -427,12 +513,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
   ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, Dices, X, ChevronDown,
-  HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download,
+  HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp,
 } from 'lucide-vue-next';
 import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
@@ -509,6 +595,13 @@ const format = ref('auto');
 const background = ref('auto');
 const projectId = ref<string | null>(null);
 const refs = ref<RefItem[]>([]);
+const draggingRefIdx = ref<number | null>(null);
+const dragOverRefIdx = ref<number | null>(null);
+const refPreviewShow = ref(false);
+const refPreviewIdx = ref(0);
+const previewRefItem = computed(() => refs.value[refPreviewIdx.value] || null);
+const loadedRecent = reactive<Record<number, boolean>>({});
+const showBackTop = ref(false);
 const submitting = ref(false);
 const dragging = ref(false);
 const refInput = ref<HTMLInputElement | null>(null);
@@ -719,9 +812,71 @@ function onFileSelect(e: Event) {
   if (refInput.value) refInput.value.value = '';
 }
 
+function onComposerDragOver(e: DragEvent) {
+  if (draggingRefIdx.value !== null) return;
+  if (e.dataTransfer?.types?.includes('Files')) dragging.value = true;
+}
+
+function onComposerDragLeave(e: DragEvent) {
+  if (e.currentTarget === e.target) dragging.value = false;
+}
+
 function onDrop(e: DragEvent) {
   dragging.value = false;
+  if (draggingRefIdx.value !== null) return;
   if (e.dataTransfer?.files?.length) uploadRefFiles(e.dataTransfer.files);
+}
+
+function onRefDragStart(idx: number, e: DragEvent) {
+  draggingRefIdx.value = idx;
+  dragOverRefIdx.value = idx;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(idx));
+  }
+}
+
+function onRefDragEnter(idx: number) {
+  if (draggingRefIdx.value === null) return;
+  dragOverRefIdx.value = idx;
+}
+
+function onRefDrop(targetIdx: number) {
+  const from = draggingRefIdx.value;
+  if (from === null || from === targetIdx) {
+    onRefDragEnd();
+    return;
+  }
+  const next = [...refs.value];
+  const [moved] = next.splice(from, 1);
+  next.splice(targetIdx, 0, moved);
+  refs.value = next;
+  onRefDragEnd();
+}
+
+function onRefDragEnd() {
+  draggingRefIdx.value = null;
+  dragOverRefIdx.value = null;
+}
+
+function openRefPreview(idx: number) {
+  refPreviewIdx.value = idx;
+  refPreviewShow.value = true;
+}
+
+function removePreviewRef() {
+  if (refPreviewIdx.value >= 0 && refPreviewIdx.value < refs.value.length) {
+    refs.value.splice(refPreviewIdx.value, 1);
+  }
+  refPreviewShow.value = false;
+}
+
+function onResultsScroll() {
+  showBackTop.value = (resultsScrollRef.value?.scrollTop || 0) > 360;
+}
+
+function scrollResultsTop() {
+  resultsScrollRef.value?.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function onPaste(e: ClipboardEvent) {
@@ -1101,12 +1256,66 @@ onUnmounted(() => {
 
 .ref-pill {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid var(--pc-border-strong);
+  border: 1.5px solid var(--pc-border-strong);
   flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.ref-pill:hover {
+  border-color: var(--pc-primary);
+  transform: translateY(-1px);
+}
+
+.ref-pill.drag-src {
+  opacity: 0.45;
+  transform: scale(0.95);
+}
+
+.ref-pill.drag-over {
+  border-color: var(--pc-accent);
+  box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.35);
+}
+
+.ref-order-tag {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(10, 12, 18, 0.78);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.ref-preview-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pc-stage);
+  border-radius: 10px;
+  padding: 12px;
+  max-height: 68vh;
+  overflow: hidden;
+}
+
+.ref-preview-stage img {
+  max-width: 100%;
+  max-height: calc(68vh - 24px);
+  object-fit: contain;
+  border-radius: 6px;
+  display: block;
 }
 
 .ref-pill img {
@@ -1428,11 +1637,34 @@ onUnmounted(() => {
 
 /* 下方结果展示区 */
 .results-area {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.back-top-btn {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 8;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  color: var(--pc-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.back-top-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
 }
 
 .results-head {

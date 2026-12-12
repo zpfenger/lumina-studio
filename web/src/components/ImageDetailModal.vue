@@ -18,22 +18,36 @@
           <div class="stage-tools">
             <span v-if="listIds.length > 1" class="kbd-hint muted-3">← / → 切图 · 滚轮缩放 · 双击放大</span>
             <span v-else class="kbd-hint muted-3">滚轮缩放 · 双击放大</span>
-            <n-button size="tiny" quaternary title="缩小 (-)" @click="stepZoom(-0.25)">
+            <n-button
+              v-if="hasRefs"
+              size="tiny"
+              :type="compareMode ? 'primary' : 'default'"
+              :secondary="compareMode"
+              :quaternary="!compareMode"
+              title="与参考图拉帘对比 (C)"
+              @click="toggleCompareMode"
+            >
+              <template #icon><ArrowLeftRight :size="13" /></template>
+              参考对比
+            </n-button>
+            <div v-if="hasRefs" class="tool-sep" />
+            <n-button size="tiny" quaternary :disabled="compareMode" title="缩小 (-)" @click="stepZoom(-0.25)">
               <ZoomOut :size="14" />
             </n-button>
             <button
               type="button"
               class="zoom-pill mono"
+              :disabled="compareMode"
               title="点击恢复适应窗口 (0 / Space)"
               @click="fitZoom"
             >
-              {{ Math.round(zoom * 100) }}%
+              {{ compareMode ? '对比' : `${Math.round(zoom * 100)}%` }}
             </button>
-            <n-button size="tiny" quaternary title="放大 (+)" @click="stepZoom(0.25)">
+            <n-button size="tiny" quaternary :disabled="compareMode" title="放大 (+)" @click="stepZoom(0.25)">
               <ZoomIn :size="14" />
             </n-button>
             <n-button
-              v-if="actualZoomScale > 1.05"
+              v-if="!compareMode && actualZoomScale > 1.05"
               size="tiny"
               :type="isNearActual ? 'primary' : 'default'"
               quaternary
@@ -43,6 +57,7 @@
               1:1
             </n-button>
             <n-button
+              v-if="!compareMode"
               size="tiny"
               :type="zoom === 1 && panX === 0 && panY === 0 ? 'primary' : 'default'"
               quaternary
@@ -88,23 +103,65 @@
             <ChevronLeft :size="24" />
           </button>
 
-          <!-- 原图加载中提示（大尺寸原图下载时避免空白） -->
-          <div v-if="imgLoading" class="stage-loading">
-            <n-spin size="medium" />
+          <!-- 拉帘对比模式（参考图 vs 生成结果） -->
+          <div
+            v-if="compareMode && activeRef"
+            ref="compareEl"
+            class="compare-wrap"
+            @pointerdown.stop="onCompareDown"
+            @pointermove.stop="onCompareMove"
+            @pointerup.stop="onCompareUp"
+            @pointercancel.stop="onCompareUp"
+            @dblclick.stop="comparePos = 50"
+          >
+            <img :src="detail.url" :alt="detail.file" class="compare-base" draggable="false" />
+            <div class="compare-before" :style="{ clipPath: `inset(0 ${100 - comparePos}% 0 0)` }">
+              <img :src="activeRef.url" :alt="activeRef.name || 'ref'" draggable="false" />
+            </div>
+            <div class="compare-divider" :style="{ left: `${comparePos}%` }">
+              <div class="compare-knob">
+                <ArrowLeftRight :size="14" />
+              </div>
+            </div>
+            <span class="compare-badge left">参考图{{ (detail.refs?.length || 0) > 1 ? ` #${compareRefIdx + 1}` : '' }}</span>
+            <span class="compare-badge right">生成结果</span>
           </div>
 
-          <img
-            :key="detail.id"
-            ref="imgEl"
-            :src="detail.url"
-            :alt="detail.file"
-            class="stage-img"
-            :class="{ smooth: smoothZoom, loading: imgLoading }"
-            draggable="false"
-            :style="imgTransformStyle"
-            @load="onImgLoad"
-            @error="imgLoading = false"
-          />
+          <!-- 多参考图切换胶囊 -->
+          <div v-if="compareMode && (detail.refs?.length || 0) > 1" class="compare-ref-bar glass-panel" @pointerdown.stop>
+            <button
+              v-for="(r, idx) in detail.refs"
+              :key="idx"
+              type="button"
+              class="compare-ref-btn"
+              :class="{ active: compareRefIdx === idx }"
+              @click="compareRefIdx = idx"
+            >
+              <img :src="r.url" :alt="r.name || 'ref'" />
+              <span>#{{ idx + 1 }}</span>
+            </button>
+          </div>
+
+          <!-- 常规缩放看图模式 -->
+          <template v-else>
+            <!-- 原图加载中提示（大尺寸原图下载时避免空白） -->
+            <div v-if="imgLoading" class="stage-loading">
+              <n-spin size="medium" />
+            </div>
+
+            <img
+              :key="detail.id"
+              ref="imgEl"
+              :src="detail.url"
+              :alt="detail.file"
+              class="stage-img"
+              :class="{ smooth: smoothZoom, loading: imgLoading }"
+              draggable="false"
+              :style="imgTransformStyle"
+              @load="onImgLoad"
+              @error="imgLoading = false"
+            />
+          </template>
 
           <!-- 右切换按钮 -->
           <button
@@ -202,11 +259,24 @@
           </div>
 
           <div v-if="detail.refs && detail.refs.length" class="block">
-            <div class="block-head"><span>参考图 ({{ detail.refs.length }})</span></div>
+            <div class="block-head">
+              <span>参考图 ({{ detail.refs.length }})</span>
+              <n-button text size="tiny" type="primary" @click="toggleCompareMode">
+                {{ compareMode ? '退出对比' : '拉帘对比' }}
+              </n-button>
+            </div>
             <div class="refs-strip">
-              <a v-for="(r, i) in detail.refs" :key="i" :href="r.url" target="_blank" class="ref-thumb">
+              <button
+                v-for="(r, i) in detail.refs"
+                :key="i"
+                type="button"
+                class="ref-thumb"
+                :class="{ active: compareMode && compareRefIdx === i }"
+                title="点击与生成图拉帘对比"
+                @click="openCompareWith(i)"
+              >
                 <img :src="r.url" alt="ref" />
-              </a>
+              </button>
             </div>
           </div>
 
@@ -267,7 +337,7 @@ import { useMessage } from 'naive-ui';
 import {
   X, ChevronLeft, ChevronRight, Heart, RotateCcw, ImagePlus,
   Infinity as InfinityIcon, Wallpaper, Download, Copy,
-  ZoomIn, ZoomOut, PanelRightClose, PanelRightOpen,
+  ZoomIn, ZoomOut, PanelRightClose, PanelRightOpen, ArrowLeftRight,
 } from 'lucide-vue-next';
 import { get, patch, fmtBytes, fmtDuration, fmtTime, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
@@ -305,6 +375,62 @@ const pExpanded = ref(false);
 const rExpanded = ref(false);
 const infoCollapsed = ref(false);
 const imgLoading = ref(false);
+
+// 图生图拉帘对比状态
+const compareMode = ref(false);
+const compareRefIdx = ref(0);
+const comparePos = ref(50);
+const compareEl = ref<HTMLElement | null>(null);
+let compareDragging = false;
+
+const hasRefs = computed(() => Boolean(detail.value?.refs && detail.value.refs.length > 0));
+const activeRef = computed(() => detail.value?.refs?.[compareRefIdx.value] || detail.value?.refs?.[0] || null);
+
+function toggleCompareMode() {
+  if (!hasRefs.value) return;
+  compareMode.value = !compareMode.value;
+  if (compareMode.value) {
+    compareRefIdx.value = 0;
+    comparePos.value = 50;
+  } else {
+    nextTick(measureStageAndImg);
+  }
+}
+
+function openCompareWith(idx: number) {
+  compareRefIdx.value = idx;
+  if (!compareMode.value) {
+    compareMode.value = true;
+    comparePos.value = 50;
+  }
+}
+
+function updateCompareByClientX(clientX: number) {
+  const el = compareEl.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  if (!rect.width) return;
+  const pct = ((clientX - rect.left) / rect.width) * 100;
+  comparePos.value = Math.max(0, Math.min(100, Number(pct.toFixed(2))));
+}
+
+function onCompareDown(e: PointerEvent) {
+  if (e.button !== 0) return;
+  compareDragging = true;
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  updateCompareByClientX(e.clientX);
+}
+
+function onCompareMove(e: PointerEvent) {
+  if (!compareDragging) return;
+  updateCompareByClientX(e.clientX);
+}
+
+function onCompareUp(e: PointerEvent) {
+  if (!compareDragging) return;
+  compareDragging = false;
+  try { (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+}
 
 const zoom = ref(1);
 const panX = ref(0);
@@ -376,7 +502,7 @@ const isNearActual = computed(() => (
 
 /** 图片放大后在任一轴超出舞台范围时即可拖拽平移 */
 const canPan = computed(() => {
-  if (zoom.value <= 1.001) return false;
+  if (compareMode.value || zoom.value <= 1.001) return false;
   const sw = stageSize.value.w;
   const sh = stageSize.value.h;
   const bw = imgBoxSize.value.w;
@@ -446,8 +572,11 @@ function preloadNeighbors() {
 }
 
 async function load(id: number) {
-  // 每次切图或打开弹窗都彻底重置缩放、平移与折叠状态，避免上一张偏移导致下一张看不见
+  // 每次切图或打开弹窗都彻底重置缩放、平移、对比与折叠状态，避免上一张偏移导致下一张看不见
   resetTransform(false);
+  compareMode.value = false;
+  compareRefIdx.value = 0;
+  comparePos.value = 50;
   pExpanded.value = false;
   rExpanded.value = false;
   imgLoading.value = true;
@@ -523,11 +652,12 @@ function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); goPrev(); }
   else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); goNext(); }
   else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFav(); }
+  else if (e.key === 'c' || e.key === 'C') { if (hasRefs.value) { e.preventDefault(); toggleCompareMode(); } }
   else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); toggleInfoPanel(); }
-  else if (e.key === ' ' || e.key === '0') { e.preventDefault(); fitZoom(); }
-  else if (e.key === '1') { e.preventDefault(); toggleActualSize(); }
-  else if (e.key === '+' || e.key === '=') { e.preventDefault(); stepZoom(0.25); }
-  else if (e.key === '-' || e.key === '_') { e.preventDefault(); stepZoom(-0.25); }
+  else if (e.key === ' ' || e.key === '0') { if (!compareMode.value) { e.preventDefault(); fitZoom(); } }
+  else if (e.key === '1') { if (!compareMode.value) { e.preventDefault(); toggleActualSize(); } }
+  else if (e.key === '+' || e.key === '=') { if (!compareMode.value) { e.preventDefault(); stepZoom(0.25); } }
+  else if (e.key === '-' || e.key === '_') { if (!compareMode.value) { e.preventDefault(); stepZoom(-0.25); } }
 }
 
 watch(() => props.imageId, (id) => {
@@ -621,6 +751,7 @@ function toggleActualSize() {
 
 /** 双击图片：已放大则一键适应窗口；适应状态则以点击位置为锚点平滑放大 */
 function onStageDblClick(e: MouseEvent) {
+  if (compareMode.value) return;
   if (zoom.value > 1.05) {
     fitZoom();
     return;
@@ -666,6 +797,7 @@ function onPanEnd(e: PointerEvent) {
 }
 
 function onWheel(e: WheelEvent) {
+  if (compareMode.value) return;
   const canvas = canvasEl.value;
   if (!canvas) return;
   smoothZoom.value = false;
@@ -948,6 +1080,129 @@ function setAsBackground() {
   transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1), opacity 0.14s ease;
 }
 
+/* 图生图拉帘对比 */
+.compare-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: ew-resize;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.38);
+  touch-action: none;
+  user-select: none;
+}
+
+.compare-base {
+  display: block;
+  max-width: 100%;
+  max-height: calc(94vh - 180px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.compare-before {
+  position: absolute;
+  inset: 0;
+  background: var(--pc-stage);
+  pointer-events: none;
+}
+
+.compare-before img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.compare-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 12px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.compare-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--pc-primary);
+  border: 2px solid #fff;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.compare-badge {
+  position: absolute;
+  top: 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.72);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.compare-badge.left { left: 10px; }
+.compare-badge.right { right: 10px; }
+
+.compare-ref-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+}
+
+.compare-ref-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 2px;
+  border-radius: 8px;
+  border: 1.5px solid transparent;
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.compare-ref-btn.active {
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
+}
+
+.compare-ref-btn img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  display: block;
+}
+
 .nav-arrow {
   position: absolute;
   top: 50%;
@@ -1136,9 +1391,19 @@ function setAsBackground() {
 .ref-thumb {
   width: 56px;
   height: 56px;
+  padding: 0;
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid var(--pc-border);
+  border: 1.5px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.ref-thumb:hover,
+.ref-thumb.active {
+  border-color: var(--pc-primary);
+  transform: scale(1.04);
 }
 
 .ref-thumb img {
