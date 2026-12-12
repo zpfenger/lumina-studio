@@ -114,7 +114,9 @@
         @pointerdown="onStageDown"
         @pointermove="onStageMove"
         @pointerup="onStageUp"
-        @wheel.prevent="onWheel"
+        @pointercancel="onStageUp"
+        @lostpointercapture="onStageUp"
+        @wheel="onWheel"
       >
         <div
           class="canvas-world"
@@ -187,7 +189,7 @@
               left: `${node.x}px`,
               top: `${node.y}px`,
               width: `${node.w}px`,
-              height: node.type === 'prompt' ? 'auto' : `${node.h}px`,
+              height: `${nodeHeight(node)}px`,
               zIndex: node.z,
             }"
             @pointerdown.stop="onNodeDown(node, $event)"
@@ -196,7 +198,7 @@
             <!-- 图片节点 -->
             <template v-if="node.type === 'image'">
               <div class="img-node-wrap">
-                <img :src="node.thumb || node.url" :alt="node.title || 'image'" draggable="false" />
+                <img :src="imageNodeSrc(node)" :alt="node.title || 'image'" draggable="false" />
                 <div class="img-node-bar">
                   <span class="img-node-title">{{ node.title || node.file || '参考图' }}</span>
                   <div class="img-node-ops" @pointerdown.stop>
@@ -215,7 +217,8 @@
                 title="拖拽连线到「生图节点」作为参考图"
                 @pointerdown.stop="startWire(node, $event)"
               />
-              <div class="resize-handle" @pointerdown.stop="onNodeResizeDown(node, $event)" />
+              <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
+              <div class="resize-handle" title="拖拽缩放（按住 Shift 自由比例）" @pointerdown.stop="onNodeResizeDown(node, $event)" />
             </template>
 
             <!-- 备注/文本节点 -->
@@ -232,11 +235,12 @@
                   v-model="node.text"
                   class="note-textarea"
                   placeholder="写下构图思路、提示词草稿或修改要点…"
-                  @pointerdown.stop
+                  @pointerdown.stop="bringToFront(node)"
                   @change="commitHistory()"
                 />
               </div>
-              <div class="resize-handle" @pointerdown.stop="onNodeResizeDown(node, $event)" />
+              <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
+              <div class="resize-handle" title="拖拽调整大小" @pointerdown.stop="onNodeResizeDown(node, $event)" />
             </template>
 
             <!-- 提示词生图节点 -->
@@ -245,14 +249,14 @@
               <div class="port port-in" title="接收参考图连线" @pointerup.stop="finishWireOn(node)" />
               <div class="prompt-node glass-panel" @pointerup="wiring && finishWireOn(node)">
                 <div class="pn-head">
-                  <div style="display:flex; align-items:center; gap:6px">
-                    <Sparkles :size="14" style="color:var(--pc-primary)" />
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0">
+                    <Sparkles :size="14" style="color:var(--pc-primary); flex-shrink:0" />
                     <b>生图节点</b>
                     <span v-if="node.refNodeIds?.length" class="pill-tag">{{ node.refNodeIds.length }} 参考图</span>
                   </div>
                   <button class="g-del" @pointerdown.stop @click="deleteNodes([node.id])">×</button>
                 </div>
-                <div class="pn-body" @pointerdown.stop>
+                <div class="pn-body" @pointerdown.stop="bringToFront(node)">
                   <div class="pn-row">
                     <n-select
                       v-model:value="node.modelId"
@@ -260,7 +264,7 @@
                       :options="providerGroupedModelOptions"
                       :consistent-menu-width="false"
                       placeholder="选择模型"
-                      style="flex: 1"
+                      style="flex: 1; min-width: 0"
                       @update:value="onPromptNodeModelChange(node)"
                     />
                     <n-select
@@ -268,17 +272,16 @@
                       size="tiny"
                       :options="sizesForEntry(node.modelId)"
                       placeholder="尺寸"
-                      style="width: 102px"
+                      style="width: 102px; flex-shrink: 0"
                       @update:value="commitHistory()"
                     />
                   </div>
-                  <n-input
-                    v-model:value="node.prompt"
-                    type="textarea"
-                    size="small"
-                    :autosize="{ minRows: 3, maxRows: 6 }"
-                    placeholder="输入提示词（Ctrl+Enter 生成），可从图片右侧圆点拖线连入参考图…"
+                  <textarea
+                    v-model="node.prompt"
+                    class="pn-textarea"
+                    placeholder="输入提示词（Ctrl+Enter 生成），可从图片右侧圆点拖线连入参考图，右下角可拖拽调整节点大小…"
                     @keydown.ctrl.enter.prevent="generateFromNode(node)"
+                    @keydown.meta.enter.prevent="generateFromNode(node)"
                     @change="commitHistory()"
                   />
                   <div v-if="node.refNodeIds?.length" class="pn-refs">
@@ -311,6 +314,8 @@
                   </div>
                 </div>
               </div>
+              <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
+              <div class="resize-handle" title="拖拽调整生图节点大小" @pointerdown.stop="onNodeResizeDown(node, $event)" />
             </template>
           </div>
         </div>
@@ -328,8 +333,15 @@
         />
       </div>
 
-      <!-- 可交互小地图（Mini-map） -->
-      <div v-if="showMinimap" class="minimap glass-panel" @pointerdown.stop="onMinimapClick">
+      <!-- 可交互小地图（Mini-map，支持点击与连续拖拽平移） -->
+      <div
+        v-if="showMinimap"
+        class="minimap glass-panel"
+        @pointerdown.stop="onMinimapDown"
+        @pointermove.stop="onMinimapMove"
+        @pointerup.stop="onMinimapUp"
+        @pointercancel.stop="onMinimapUp"
+      >
         <svg :viewBox="minimapViewBox" class="minimap-svg">
           <rect
             v-for="g in groups"
@@ -349,7 +361,7 @@
             :x="n.x"
             :y="n.y"
             :width="n.w"
-            :height="n.type === 'prompt' ? 220 : n.h"
+            :height="nodeHeight(n)"
             :fill="selectedIds.has(n.id) ? 'var(--pc-primary)' : n.type === 'prompt' ? '#06b6d4' : n.type === 'note' ? '#f59e0b' : '#94a3b8'"
             opacity="0.85"
             rx="14"
@@ -395,12 +407,24 @@
         </div>
       </transition>
 
+      <!-- 重命名画布弹窗 -->
+      <n-modal v-model:show="showRenameModal" preset="card" title="重命名画布" style="width: 400px">
+        <n-input v-model:value="renameDraft" placeholder="输入画布名称" @keydown.enter="confirmRenameCanvas" />
+        <template #footer>
+          <div style="display:flex; justify-content:flex-end; gap:8px">
+            <n-button size="small" @click="showRenameModal = false">取消</n-button>
+            <n-button size="small" type="primary" :disabled="!renameDraft.trim()" @click="confirmRenameCanvas">保存</n-button>
+          </div>
+        </template>
+      </n-modal>
+
       <!-- 快捷键帮助弹窗 -->
       <n-modal v-model:show="showHelp" preset="card" title="无限画布操作与快捷键" style="width: 460px">
         <div class="help-grid">
-          <b>滚轮</b><span>以鼠标为中心缩放画布</span>
+          <b>滚轮</b><span>以鼠标为中心缩放画布（文本框内滚动文字）</span>
           <b>空格 + 拖拽 / 中键</b><span>平移画布</span>
           <b>空白处拖拽</b><span>框选多个节点</span>
+          <b>节点右下角</b><span>拖拽调整大小（图片默认锁定比例，按住 Shift 自由调整）</span>
           <b>拖拽图片右侧圆点</b><span>连线到「生图节点」设为参考图</span>
           <b>点击连线</b><span>断开连接</span>
           <b>双击图片节点</b><span>全屏查看大图并左右切换</span>
@@ -417,6 +441,7 @@
       v-model:show="detailVisible"
       :image-id="detailId"
       :image-ids="canvasImageIds"
+      :items="canvasImageItems"
       @update:image-id="(id) => detailId = id"
     />
   </div>
@@ -485,8 +510,11 @@ const toolMode = ref<'select' | 'pan'>('select');
 const bgMode = ref<'dots' | 'grid' | 'blank'>('dots');
 const showMinimap = ref(true);
 const showHelp = ref(false);
+const showRenameModal = ref(false);
+const renameDraft = ref('');
 const spaceHeld = ref(false);
 const isPanning = ref(false);
+const resizingNodeId = ref<string | null>(null);
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const clipboardNodes = ref<CanvasNode[]>([]);
@@ -606,6 +634,31 @@ const canvasOptions = computed(() => canvases.value.map((c) => ({ label: c.name,
 const sortedNodes = computed(() => [...nodes.value].sort((a, b) => a.z - b.z));
 const selectedImageNodes = computed(() => nodes.value.filter((n) => selectedIds.value.has(n.id) && n.type === 'image'));
 const canvasImageIds = computed(() => nodes.value.filter((n) => n.type === 'image' && n.imageId).map((n) => n.imageId!));
+const canvasImageItems = computed<ImageItem[]>(() => {
+  const byId = new Map(assetImages.value.map((i) => [i.id, i]));
+  const res: ImageItem[] = [];
+  for (const n of nodes.value) {
+    if (n.type !== 'image' || !n.imageId) continue;
+    const found = byId.get(n.imageId);
+    if (found) res.push(found);
+  }
+  return res;
+});
+
+function nodeHeight(node: CanvasNode) {
+  if (node.h && node.h > 0) return node.h;
+  return node.type === 'prompt' ? 250 : 200;
+}
+
+function imageNodeSrc(node: CanvasNode) {
+  // 节点在屏幕上放大展示时自动切高清原图，避免缩略图发糊
+  if (node.url && node.w * viewport.value.zoom > 420) return node.url;
+  return node.thumb || node.url || '';
+}
+
+function bringToFront(node: CanvasNode) {
+  node.z = maxZ() + 1;
+}
 
 const bgModeLabel = computed(() => (bgMode.value === 'dots' ? '点阵' : bgMode.value === 'grid' ? '网格' : '空白'));
 function cycleBgMode() {
@@ -708,8 +761,8 @@ const computedEdges = computed(() => {
     const a = nodeById(e.from);
     const b = nodeById(e.to);
     if (!a || !b) continue;
-    const ah = a.type === 'prompt' ? 220 : a.h;
-    const bh = b.type === 'prompt' ? 220 : b.h;
+    const ah = nodeHeight(a);
+    const bh = nodeHeight(b);
     const x1 = a.x + a.w;
     const y1 = a.y + ah / 2;
     const x2 = b.x;
@@ -764,7 +817,7 @@ function finishWireOn(target: CanvasNode) {
 /* 小地图坐标计算 */
 const minimapBounds = computed(() => {
   const rects = [
-    ...nodes.value.map((n) => ({ x1: n.x, y1: n.y, x2: n.x + n.w, y2: n.y + (n.type === 'prompt' ? 220 : n.h) })),
+    ...nodes.value.map((n) => ({ x1: n.x, y1: n.y, x2: n.x + n.w, y2: n.y + nodeHeight(n) })),
     ...groups.value.map((g) => ({ x1: g.x, y1: g.y, x2: g.x + g.w, y2: g.y + g.h })),
     {
       x1: viewportWorldRect.value.x,
@@ -789,16 +842,34 @@ const viewportWorldRect = computed(() => {
   return { x: -viewport.value.x / viewport.value.zoom, y: -viewport.value.y / viewport.value.zoom, w, h };
 });
 
-function onMinimapClick(e: PointerEvent) {
+let minimapDragging = false;
+function panToMinimapEvent(e: PointerEvent) {
   const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  const rx = (e.clientX - box.left) / box.width;
-  const ry = (e.clientY - box.top) / box.height;
+  const rx = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+  const ry = Math.max(0, Math.min(1, (e.clientY - box.top) / box.height));
   const wx = minimapBounds.value.x + rx * minimapBounds.value.w;
   const wy = minimapBounds.value.y + ry * minimapBounds.value.h;
   const sw = stageRef.value?.clientWidth || 1000;
   const sh = stageRef.value?.clientHeight || 700;
   viewport.value.x = sw / 2 - wx * viewport.value.zoom;
   viewport.value.y = sh / 2 - wy * viewport.value.zoom;
+}
+
+function onMinimapDown(e: PointerEvent) {
+  minimapDragging = true;
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  panToMinimapEvent(e);
+}
+
+function onMinimapMove(e: PointerEvent) {
+  if (!minimapDragging) return;
+  panToMinimapEvent(e);
+}
+
+function onMinimapUp(e: PointerEvent) {
+  if (!minimapDragging) return;
+  minimapDragging = false;
+  try { (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
   scheduleSave();
 }
 
@@ -848,12 +919,12 @@ function onCanvasDrop(e: DragEvent) {
 /* 交互拖动引擎 */
 type DragState =
   | null
-  | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
+  | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number; moved: boolean }
   | { kind: 'marquee'; sx: number; sy: number }
-  | { kind: 'move-nodes'; sx: number; sy: number; starts: Map<string, { x: number; y: number }> }
-  | { kind: 'resize-node'; node: CanvasNode; sx: number; sy: number; sw: number; sh: number; keepRatio: boolean }
-  | { kind: 'move-group'; group: CanvasGroup; sx: number; sy: number; gx: number; gy: number; childStarts: Map<string, { x: number; y: number }> }
-  | { kind: 'resize-group'; group: CanvasGroup; sx: number; sy: number; sw: number; sh: number };
+  | { kind: 'move-nodes'; sx: number; sy: number; starts: Map<string, { x: number; y: number }>; moved: boolean }
+  | { kind: 'resize-node'; node: CanvasNode; sx: number; sy: number; sw: number; sh: number; keepRatio: boolean; moved: boolean }
+  | { kind: 'move-group'; group: CanvasGroup; sx: number; sy: number; gx: number; gy: number; childStarts: Map<string, { x: number; y: number }>; moved: boolean }
+  | { kind: 'resize-group'; group: CanvasGroup; sx: number; sy: number; sw: number; sh: number; moved: boolean };
 
 let drag: DragState = null;
 const marquee = ref<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -862,8 +933,8 @@ function onStageDown(e: PointerEvent) {
   stageRef.value?.focus();
   if (e.button === 1 || toolMode.value === 'pan' || spaceHeld.value) {
     isPanning.value = true;
-    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.value.x, vy: viewport.value.y };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.value.x, vy: viewport.value.y, moved: false };
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     return;
   }
   if (e.button !== 0) return;
@@ -874,7 +945,7 @@ function onStageDown(e: PointerEvent) {
   const y = e.clientY - rect.top;
   marquee.value = { x1: x, y1: y, x2: x, y2: y };
   drag = { kind: 'marquee', sx: x, sy: y };
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
 }
 
 function onNodeDown(node: CanvasNode, e: PointerEvent) {
@@ -895,8 +966,8 @@ function onNodeDown(node: CanvasNode, e: PointerEvent) {
     const n = nodeById(id);
     if (n) starts.set(id, { x: n.x, y: n.y });
   }
-  drag = { kind: 'move-nodes', sx: e.clientX, sy: e.clientY, starts };
-  stageRef.value?.setPointerCapture(e.pointerId);
+  drag = { kind: 'move-nodes', sx: e.clientX, sy: e.clientY, starts, moved: false };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
 }
 
 function onNodeDblClick(node: CanvasNode) {
@@ -904,8 +975,25 @@ function onNodeDblClick(node: CanvasNode) {
 }
 
 function onNodeResizeDown(node: CanvasNode, e: PointerEvent) {
-  drag = { kind: 'resize-node', node, sx: e.clientX, sy: e.clientY, sw: node.w, sh: node.h, keepRatio: node.type === 'image' && !e.shiftKey };
-  stageRef.value?.setPointerCapture(e.pointerId);
+  if (e.button !== 0) return;
+  node.z = maxZ() + 1;
+  if (!selectedIds.value.has(node.id)) {
+    selectedIds.value = new Set([node.id]);
+  }
+  const curH = nodeHeight(node);
+  node.h = curH;
+  resizingNodeId.value = node.id;
+  drag = {
+    kind: 'resize-node',
+    node,
+    sx: e.clientX,
+    sy: e.clientY,
+    sw: node.w,
+    sh: curH,
+    keepRatio: node.type === 'image' && !e.shiftKey,
+    moved: false,
+  };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
 }
 
 function onGroupDown(group: CanvasGroup, e: PointerEvent) {
@@ -915,18 +1003,18 @@ function onGroupDown(group: CanvasGroup, e: PointerEvent) {
   const childStarts = new Map<string, { x: number; y: number }>();
   for (const n of nodes.value) {
     const cx = n.x + n.w / 2;
-    const cy = n.y + (n.type === 'prompt' ? 100 : n.h / 2);
+    const cy = n.y + nodeHeight(n) / 2;
     if (cx >= group.x && cx <= group.x + group.w && cy >= group.y && cy <= group.y + group.h) {
       childStarts.set(n.id, { x: n.x, y: n.y });
     }
   }
-  drag = { kind: 'move-group', group, sx: e.clientX, sy: e.clientY, gx: group.x, gy: group.y, childStarts };
-  stageRef.value?.setPointerCapture(e.pointerId);
+  drag = { kind: 'move-group', group, sx: e.clientX, sy: e.clientY, gx: group.x, gy: group.y, childStarts, moved: false };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
 }
 
 function onGroupResizeDown(group: CanvasGroup, e: PointerEvent) {
-  drag = { kind: 'resize-group', group, sx: e.clientX, sy: e.clientY, sw: group.w, sh: group.h };
-  stageRef.value?.setPointerCapture(e.pointerId);
+  drag = { kind: 'resize-group', group, sx: e.clientX, sy: e.clientY, sw: group.w, sh: group.h, moved: false };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
 }
 
 function onStageMove(e: PointerEvent) {
@@ -939,8 +1027,11 @@ function onStageMove(e: PointerEvent) {
   if (!drag) return;
   const z = viewport.value.zoom;
   if (drag.kind === 'pan') {
-    viewport.value.x = drag.vx + (e.clientX - drag.sx);
-    viewport.value.y = drag.vy + (e.clientY - drag.sy);
+    const dx = e.clientX - drag.sx;
+    const dy = e.clientY - drag.sy;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) drag.moved = true;
+    viewport.value.x = drag.vx + dx;
+    viewport.value.y = drag.vy + dy;
   } else if (drag.kind === 'marquee' && marquee.value) {
     const rect = stageRef.value!.getBoundingClientRect();
     marquee.value.x2 = e.clientX - rect.left;
@@ -948,6 +1039,7 @@ function onStageMove(e: PointerEvent) {
   } else if (drag.kind === 'move-nodes') {
     const dx = (e.clientX - drag.sx) / z;
     const dy = (e.clientY - drag.sy) / z;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
     for (const [id, st] of drag.starts) {
       const n = nodeById(id);
       if (n) { n.x = Math.round(st.x + dx); n.y = Math.round(st.y + dy); }
@@ -955,17 +1047,21 @@ function onStageMove(e: PointerEvent) {
   } else if (drag.kind === 'resize-node') {
     const dx = (e.clientX - drag.sx) / z;
     const dy = (e.clientY - drag.sy) / z;
-    const nw = Math.max(120, Math.round(drag.sw + dx));
-    if (drag.keepRatio && drag.sw > 0) {
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
+    const minW = drag.node.type === 'prompt' ? 280 : drag.node.type === 'note' ? 180 : 120;
+    const minH = drag.node.type === 'prompt' ? 210 : drag.node.type === 'note' ? 130 : 90;
+    const nw = Math.max(minW, Math.round(drag.sw + dx));
+    if (drag.keepRatio && drag.sw > 0 && !e.shiftKey) {
       drag.node.w = nw;
-      drag.node.h = Math.max(90, Math.round(nw * (drag.sh / drag.sw)));
+      drag.node.h = Math.max(minH, Math.round(nw * (drag.sh / drag.sw)));
     } else {
       drag.node.w = nw;
-      drag.node.h = Math.max(100, Math.round(drag.sh + dy));
+      drag.node.h = Math.max(minH, Math.round(drag.sh + dy));
     }
   } else if (drag.kind === 'move-group') {
     const dx = (e.clientX - drag.sx) / z;
     const dy = (e.clientY - drag.sy) / z;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
     drag.group.x = Math.round(drag.gx + dx);
     drag.group.y = Math.round(drag.gy + dy);
     for (const [id, st] of drag.childStarts) {
@@ -973,38 +1069,52 @@ function onStageMove(e: PointerEvent) {
       if (n) { n.x = Math.round(st.x + dx); n.y = Math.round(st.y + dy); }
     }
   } else if (drag.kind === 'resize-group') {
-    drag.group.w = Math.max(220, Math.round(drag.sw + (e.clientX - drag.sx) / z));
-    drag.group.h = Math.max(160, Math.round(drag.sh + (e.clientY - drag.sy) / z));
+    const dx = (e.clientX - drag.sx) / z;
+    const dy = (e.clientY - drag.sy) / z;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
+    drag.group.w = Math.max(220, Math.round(drag.sw + dx));
+    drag.group.h = Math.max(160, Math.round(drag.sh + dy));
   }
 }
 
 function onStageUp(e: PointerEvent) {
+  try {
+    stageRef.value?.releasePointerCapture?.(e.pointerId);
+  } catch { /* ignore */ }
+  resizingNodeId.value = null;
+
   if (wiring.value) {
     // 检测松手位置是否命中某个提示词生图节点
     const pt = screenToWorld(e.clientX, e.clientY);
-    const hit = nodes.value.find((n) => n.type === 'prompt' && pt.x >= n.x - 20 && pt.x <= n.x + n.w + 20 && pt.y >= n.y - 20 && pt.y <= n.y + 260);
+    const hit = nodes.value.find((n) => (
+      n.type === 'prompt'
+      && pt.x >= n.x - 20 && pt.x <= n.x + n.w + 20
+      && pt.y >= n.y - 20 && pt.y <= n.y + nodeHeight(n) + 20
+    ));
     if (hit) finishWireOn(hit);
     else wiring.value = null;
     return;
   }
   if (!drag) return;
-  if (drag.kind === 'marquee' && marquee.value) {
-    const x1 = (Math.min(marquee.value.x1, marquee.value.x2) - viewport.value.x) / viewport.value.zoom;
-    const y1 = (Math.min(marquee.value.y1, marquee.value.y2) - viewport.value.y) / viewport.value.zoom;
-    const x2 = (Math.max(marquee.value.x1, marquee.value.x2) - viewport.value.x) / viewport.value.zoom;
-    const y2 = (Math.max(marquee.value.y1, marquee.value.y2) - viewport.value.y) / viewport.value.zoom;
-    if (x2 - x1 > 6 || y2 - y1 > 6) {
-      const next = new Set(selectedIds.value);
-      for (const n of nodes.value) {
-        const nh = n.type === 'prompt' ? 220 : n.h;
-        if (n.x + n.w >= x1 && n.x <= x2 && n.y + nh >= y1 && n.y <= y2) next.add(n.id);
+  if (drag.kind === 'marquee') {
+    if (marquee.value) {
+      const x1 = (Math.min(marquee.value.x1, marquee.value.x2) - viewport.value.x) / viewport.value.zoom;
+      const y1 = (Math.min(marquee.value.y1, marquee.value.y2) - viewport.value.y) / viewport.value.zoom;
+      const x2 = (Math.max(marquee.value.x1, marquee.value.x2) - viewport.value.x) / viewport.value.zoom;
+      const y2 = (Math.max(marquee.value.y1, marquee.value.y2) - viewport.value.y) / viewport.value.zoom;
+      if (x2 - x1 > 6 || y2 - y1 > 6) {
+        const next = new Set(selectedIds.value);
+        for (const n of nodes.value) {
+          const nh = nodeHeight(n);
+          if (n.x + n.w >= x1 && n.x <= x2 && n.y + nh >= y1 && n.y <= y2) next.add(n.id);
+        }
+        selectedIds.value = next;
       }
-      selectedIds.value = next;
+      marquee.value = null;
     }
-    marquee.value = null;
   } else if (drag.kind === 'pan') {
-    scheduleSave();
-  } else {
+    if (drag.moved) scheduleSave();
+  } else if (drag.moved) {
     commitHistory();
   }
   isPanning.value = false;
@@ -1012,6 +1122,16 @@ function onStageUp(e: PointerEvent) {
 }
 
 function onWheel(e: WheelEvent) {
+  // 光标在可滚动的文本框（备注 / 生图提示词）内时优先滚动文字，不误触发画布缩放
+  const target = e.target as HTMLElement | null;
+  if (target?.tagName === 'TEXTAREA' && !e.ctrlKey && !e.metaKey) {
+    const canScrollDown = target.scrollTop + target.clientHeight < target.scrollHeight - 1;
+    const canScrollUp = target.scrollTop > 1;
+    if ((e.deltaY > 0 && canScrollDown) || (e.deltaY < 0 && canScrollUp)) {
+      return;
+    }
+  }
+  e.preventDefault();
   const rect = stageRef.value?.getBoundingClientRect();
   if (!rect) return;
   const factor = e.deltaY < 0 ? 1.09 : 0.92;
@@ -1025,18 +1145,33 @@ function onWheel(e: WheelEvent) {
   scheduleSave();
 }
 
-function zoomBy(delta: number) {
-  viewport.value.zoom = Math.max(0.15, Math.min(3, Number((viewport.value.zoom + delta).toFixed(2))));
+function setZoomAroundCenter(targetZoom: number) {
+  const rect = stageRef.value?.getBoundingClientRect();
+  const prev = viewport.value.zoom;
+  const next = Math.max(0.15, Math.min(3, Number(targetZoom.toFixed(2))));
+  if (rect && prev > 0) {
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    viewport.value.x = cx - ((cx - viewport.value.x) / prev) * next;
+    viewport.value.y = cy - ((cy - viewport.value.y) / prev) * next;
+  }
+  viewport.value.zoom = next;
   scheduleSave();
 }
 
-function resetZoom() { viewport.value.zoom = 1; scheduleSave(); }
+function zoomBy(delta: number) {
+  setZoomAroundCenter(viewport.value.zoom + delta);
+}
+
+function resetZoom() {
+  setZoomAroundCenter(1);
+}
 
 function fitView() {
   const rect = stageRef.value?.getBoundingClientRect();
   if (!rect || !rect.width || !rect.height) return;
   const items = [
-    ...nodes.value.map((n) => ({ x1: n.x, y1: n.y, x2: n.x + n.w, y2: n.y + (n.type === 'prompt' ? 240 : n.h) })),
+    ...nodes.value.map((n) => ({ x1: n.x, y1: n.y, x2: n.x + n.w, y2: n.y + nodeHeight(n) })),
     ...groups.value.map((g) => ({ x1: g.x, y1: g.y, x2: g.x + g.w, y2: g.y + g.h })),
   ];
   if (!items.length) {
@@ -1221,8 +1356,8 @@ function addPromptNode(refNodes: CanvasNode[] = [], customPos?: { x: number; y: 
     type: 'prompt',
     x: Math.round(x),
     y: Math.round(y),
-    w: 330,
-    h: 230,
+    w: 350,
+    h: 260,
     z: maxZ() + 1,
     modelId: entry,
     size: m?.caps.sizes?.[0]?.value || '',
@@ -1264,7 +1399,7 @@ function groupSelected() {
   const minX = Math.min(...picked.map((n) => n.x)) - pad;
   const minY = Math.min(...picked.map((n) => n.y)) - pad - 24;
   const maxX = Math.max(...picked.map((n) => n.x + n.w)) + pad;
-  const maxY = Math.max(...picked.map((n) => n.y + (n.type === 'prompt' ? 240 : n.h))) + pad;
+  const maxY = Math.max(...picked.map((n) => n.y + nodeHeight(n))) + pad;
   groups.value.push({
     id: nid('grp_'),
     title: `分组 ${groups.value.length + 1}`,
@@ -1491,7 +1626,7 @@ async function switchCanvas(id: string) {
       const sx = n.x * viewport.value.zoom + viewport.value.x;
       const sy = n.y * viewport.value.zoom + viewport.value.y;
       const sw = n.w * viewport.value.zoom;
-      const sh = (n.type === 'prompt' ? 220 : n.h) * viewport.value.zoom;
+      const sh = nodeHeight(n) * viewport.value.zoom;
       return sx + sw > 40 && sx < rect.width - 40 && sy + sh > 60 && sy < rect.height - 40;
     });
     if (!anyVisible || viewport.value.zoom < 0.35) {
@@ -1510,9 +1645,17 @@ async function createNewCanvas() {
 function renameCanvas() {
   const cur = canvases.value.find((c) => c.id === activeCanvasId.value);
   if (!cur) return;
-  const next = window.prompt('输入新的画布名称', cur.name);
-  if (!next || !next.trim()) return;
-  put(`/api/canvases/${cur.id}`, { name: next.trim() }).then(loadCanvasList);
+  renameDraft.value = cur.name;
+  showRenameModal.value = true;
+}
+
+async function confirmRenameCanvas() {
+  const name = renameDraft.value.trim();
+  if (!name || !activeCanvasId.value) return;
+  await put(`/api/canvases/${activeCanvasId.value}`, { name });
+  showRenameModal.value = false;
+  await loadCanvasList();
+  msg.success('画布已重命名');
 }
 
 function deleteCurrentCanvas() {
@@ -2020,10 +2163,13 @@ onUnmounted(() => {
 }
 
 .prompt-node {
-  padding: 10px 12px;
+  width: 100%;
+  height: 100%;
+  padding: 10px 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: hidden;
 }
 
 .pn-head {
@@ -2031,17 +2177,57 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
+  flex-shrink: 0;
 }
 
 .pn-body {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
   cursor: default;
 }
 
-.pn-row { display: flex; gap: 6px; }
-.pn-refs { display: flex; gap: 6px; flex-wrap: wrap; }
+.pn-row {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pn-textarea {
+  flex: 1;
+  min-height: 64px;
+  width: 100%;
+  resize: none;
+  border-radius: 8px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  color: var(--pc-text);
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.pn-textarea:focus {
+  border-color: var(--pc-primary);
+}
+
+.pn-textarea::placeholder {
+  color: var(--pc-text-3);
+}
+
+.pn-refs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  max-height: 88px;
+  overflow-y: auto;
+}
 
 .pn-ref-mini {
   position: relative;
@@ -2073,6 +2259,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex-shrink: 0;
+  padding-right: 14px;
 }
 
 .pn-status {
@@ -2085,20 +2273,52 @@ onUnmounted(() => {
 
 .resize-handle {
   position: absolute;
-  right: 2px;
-  bottom: 2px;
+  right: 3px;
+  bottom: 3px;
   width: 16px;
   height: 16px;
   cursor: nwse-resize;
   border-right: 2.5px solid var(--pc-text-3);
   border-bottom: 2.5px solid var(--pc-text-3);
   border-radius: 0 0 6px 0;
-  opacity: 0.55;
+  opacity: 0.5;
+  z-index: 12;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+
+/* 扩大实际拖拽热区，小缩放下也容易精准点中 */
+.resize-handle::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.cv-node:hover .resize-handle,
+.cv-node.selected .resize-handle,
+.cv-group:hover .resize-handle,
+.cv-group.selected .resize-handle {
+  opacity: 0.9;
 }
 
 .resize-handle:hover {
-  opacity: 1;
+  opacity: 1 !important;
   border-color: var(--pc-primary);
+}
+
+.resize-dim-pill {
+  position: absolute;
+  right: 20px;
+  bottom: -24px;
+  z-index: 20;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--pc-primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }
 
 .marquee-box {

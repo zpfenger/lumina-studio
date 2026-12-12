@@ -169,7 +169,12 @@
       </div>
     </div>
 
-    <ImageDetailModal v-model:show="detailVisible" :image-id="detailId" />
+    <ImageDetailModal
+      v-model:show="detailVisible"
+      :image-id="detailId"
+      :items="allTaskImages"
+      @update:image-id="(id) => detailId = id"
+    />
   </div>
 </template>
 
@@ -197,6 +202,7 @@ const queueCfg = reactive({
 
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
+const allTaskImages = computed(() => filteredTasks.value.flatMap((t) => t.images || []));
 const nowTick = ref(Date.now());
 const expanded = reactive(new Set<string>());
 let timer: any = null;
@@ -487,6 +493,12 @@ onUnmounted(() => clearInterval(timer));
   object-fit: cover;
   cursor: pointer;
   border: 1px solid var(--pc-border);
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.task-thumb:hover {
+  transform: scale(1.04);
+  border-color: var(--pc-primary);
 }
 
 .task-ops {

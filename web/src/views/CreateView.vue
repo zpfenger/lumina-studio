@@ -235,7 +235,7 @@
         </div>
       </div>
 
-      <div class="results-scroll">
+      <div ref="resultsScrollRef" class="results-scroll">
         <!-- 实时任务流 -->
         <template v-if="feedTab === 'tasks' && studio.tasks.length">
           <div class="task-feed">
@@ -282,8 +282,8 @@
                   class="result-card"
                   role="button"
                   tabindex="0"
-                  @click="openDetail(img.id, allTaskImageIds)"
-                  @keydown.enter.prevent="openDetail(img.id, allTaskImageIds)"
+                  @click="openDetail(img.id, allTaskImages)"
+                  @keydown.enter.prevent="openDetail(img.id, allTaskImages)"
                 >
                   <img :src="`${img.thumb}?w=512`" loading="lazy" :alt="img.file" />
                   <div class="card-ov" @click.stop>
@@ -298,27 +298,29 @@
           </div>
         </template>
 
-        <!-- 最近本地作品墙（默认在无本次任务时也展示，页面饱满有质感） -->
+        <!-- 最近本地作品墙（最短列瀑布流，按时间从左到右排列） -->
         <template v-else>
-          <div v-if="recentImages.length" class="recent-masonry">
-            <div
-              v-for="img in recentImages"
-              :key="img.id"
-              class="recent-card"
-              :style="{ aspectRatio: img.width && img.height ? `${img.width} / ${img.height}` : '1 / 1' }"
-              role="button"
-              tabindex="0"
-              @click="openDetail(img.id, recentImages.map((x) => x.id))"
-              @keydown.enter.prevent="openDetail(img.id, recentImages.map((x) => x.id))"
-            >
-              <img :src="`${img.thumb}?w=512`" loading="lazy" decoding="async" :alt="img.file" />
-              <div class="card-ov" @click.stop>
-                <button class="ov-btn" title="用作参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
-                <button class="ov-btn" title="发送到画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
-                <a class="ov-btn" title="下载原图" :href="`${img.url}?download=1`" :download="img.file"><Download :size="14" /></a>
-              </div>
-              <div class="recent-meta">
-                <span class="line-clamp-2">{{ img.prompt || img.file }}</span>
+          <div v-if="recentImages.length" class="recent-masonry" :style="{ gridTemplateColumns: `repeat(${recentColCount}, minmax(0, 1fr))` }">
+            <div v-for="(col, ci) in recentColumns" :key="ci" class="recent-col">
+              <div
+                v-for="img in col"
+                :key="img.id"
+                class="recent-card"
+                :style="{ aspectRatio: img.width && img.height ? `${img.width} / ${img.height}` : '1 / 1' }"
+                role="button"
+                tabindex="0"
+                @click="openDetail(img.id, recentImages)"
+                @keydown.enter.prevent="openDetail(img.id, recentImages)"
+              >
+                <img :src="`${img.thumb}?w=512`" loading="lazy" decoding="async" :alt="img.file" />
+                <div class="card-ov" @click.stop>
+                  <button class="ov-btn" title="用作参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
+                  <button class="ov-btn" title="发送到画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
+                  <a class="ov-btn" title="下载原图" :href="`${img.url}?download=1`" :download="img.file"><Download :size="14" /></a>
+                </div>
+                <div class="recent-meta">
+                  <span class="line-clamp-2">{{ img.prompt || img.file }}</span>
+                </div>
               </div>
             </div>
           </div>
@@ -417,8 +419,9 @@
     <ImageDetailModal
       v-model:show="detailVisible"
       :image-id="detailId"
-      :image-ids="detailListIds"
+      :items="detailItems"
       @update:image-id="(id) => detailId = id"
+      @updated="onDetailUpdated"
     />
   </div>
 </template>
@@ -522,7 +525,27 @@ const recentImages = computed(() => recentAll.value.slice(0, recentLimit.value))
 const showPicker = ref(false);
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
-const detailListIds = ref<number[]>([]);
+const detailItems = ref<ImageItem[]>([]);
+
+const resultsScrollRef = ref<HTMLElement | null>(null);
+const resultsWidth = ref(1080);
+let resultsRO: ResizeObserver | null = null;
+const recentColCount = computed(() => Math.max(2, Math.min(5, Math.floor((resultsWidth.value + 12) / 225))));
+const recentColumns = computed(() => {
+  const n = recentColCount.value;
+  const cols: ImageItem[][] = Array.from({ length: n }, () => []);
+  const heights = new Array<number>(n).fill(0);
+  for (const item of recentImages.value) {
+    let best = 0;
+    for (let i = 1; i < n; i += 1) {
+      if (heights[i] < heights[best]) best = i;
+    }
+    cols[best].push(item);
+    const ratio = item.width && item.height ? item.height / item.width : 1;
+    heights[best] += Math.max(0.45, Math.min(2.2, ratio)) + 0.06;
+  }
+  return cols;
+});
 
 // 模板 & 预设
 const showTemplates = ref(false);
@@ -615,7 +638,7 @@ const resolvedSize = computed(() => {
   return size.value;
 });
 
-const allTaskImageIds = computed(() => studio.tasks.flatMap((t) => (t.images || []).map((i) => i.id)));
+const allTaskImages = computed(() => studio.tasks.flatMap((t) => t.images || []));
 
 watch(currentModel, (m) => {
   if (!m) return;
@@ -896,10 +919,15 @@ function reuseTask(t: TaskItem) {
   msg.success('已复用该任务参数');
 }
 
-function openDetail(id: number, list: number[]) {
+function openDetail(id: number, list: ImageItem[]) {
   detailId.value = id;
-  detailListIds.value = list;
+  detailItems.value = list;
   detailVisible.value = true;
+}
+
+function onDetailUpdated(updated: ImageItem) {
+  const idx = recentAll.value.findIndex((i) => i.id === updated.id);
+  if (idx >= 0) recentAll.value[idx] = { ...recentAll.value[idx], ...updated };
 }
 
 function loadMoreRecent() {
@@ -999,6 +1027,15 @@ onMounted(() => {
   if (studio.tasks.length) feedTab.value = 'tasks';
   loadPresets();
   loadRecent();
+  if (resultsScrollRef.value) {
+    resultsWidth.value = resultsScrollRef.value.clientWidth || 1080;
+    resultsRO = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        if (e.contentRect.width > 0) resultsWidth.value = e.contentRect.width;
+      }
+    });
+    resultsRO.observe(resultsScrollRef.value);
+  }
   offImg = studio.onImagesCreated(() => { loadRecent(); });
   clockTimer = setInterval(() => { nowTick.value = Date.now(); }, 500);
 });
@@ -1010,6 +1047,7 @@ onActivated(() => {
 onUnmounted(() => {
   clearInterval(clockTimer);
   offImg?.();
+  resultsRO?.disconnect();
   window.removeEventListener('resize', onWinResize);
 });
 </script>
@@ -1513,10 +1551,18 @@ onUnmounted(() => {
   max-height: 360px;
 }
 
-/* 最近作品瀑布流 */
+/* 最近作品瀑布流（最短列网格，按最新优先从左到右排列） */
 .recent-masonry {
-  columns: 5 210px;
-  column-gap: 12px;
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+
+.recent-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
 }
 
 .res-all-link {
@@ -1595,9 +1641,8 @@ onUnmounted(() => {
 }
 
 .recent-card {
-  break-inside: avoid;
-  margin-bottom: 12px;
   position: relative;
+  width: 100%;
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--pc-border);

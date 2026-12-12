@@ -220,6 +220,31 @@
       </div>
     </n-modal>
 
+    <!-- 批量打标签弹窗 -->
+    <n-modal v-model:show="showBatchTagModal" preset="card" :title="`为已选 ${selectedIds.size} 张图片添加标签`" style="width: 420px">
+      <div style="display:flex; flex-direction:column; gap:10px">
+        <n-input v-model:value="batchTagDraft" placeholder="输入标签名称…" @keydown.enter="confirmBatchTag" />
+        <div v-if="facets.tags.length" class="quick-tags">
+          <span class="muted-3" style="font-size: 11px">已有标签：</span>
+          <button
+            v-for="t in facets.tags.slice(0, 14)"
+            :key="t.v"
+            type="button"
+            class="quick-tag-chip"
+            @click="batchTagDraft = t.v"
+          >
+            #{{ t.v }}
+          </button>
+        </div>
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button size="small" @click="showBatchTagModal = false">取消</n-button>
+          <n-button size="small" type="primary" :disabled="!batchTagDraft.trim()" @click="confirmBatchTag">添加标签</n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- 详情大弹窗：传入完整 items 列表，支持左右箭头/键盘秒切下一张 & 胶片条 -->
     <ImageDetailModal
       v-model:show="detailVisible"
@@ -276,6 +301,8 @@ const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const showProjectModal = ref(false);
 const newProjName = ref('');
+const showBatchTagModal = ref(false);
+const batchTagDraft = ref('');
 
 const modelFilterOpts = computed(() => facets.value.models.map((f) => ({ label: `${f.v} (${f.n})`, value: f.v })));
 const providerFilterOpts = computed(() => facets.value.providers.map((f) => ({ label: `${studio.providerMap.get(f.v)?.name || f.v} (${f.n})`, value: f.v })));
@@ -496,8 +523,15 @@ async function batchAction(action: string, extra: Record<string, unknown> = {}) 
 }
 
 function promptBatchTag() {
-  const tag = window.prompt('输入要批量添加的标签名');
-  if (tag && tag.trim()) batchAction('addTag', { tag: tag.trim() });
+  batchTagDraft.value = '';
+  showBatchTagModal.value = true;
+}
+
+async function confirmBatchTag() {
+  const tag = batchTagDraft.value.trim();
+  if (!tag) return;
+  showBatchTagModal.value = false;
+  await batchAction('addTag', { tag });
 }
 
 function confirmPurge() {
@@ -850,6 +884,29 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.quick-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-tag-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.quick-tag-chip:hover {
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
 }
 
 .proj-row {

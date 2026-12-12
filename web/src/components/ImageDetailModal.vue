@@ -1,37 +1,80 @@
 <template>
   <n-modal v-model:show="visible" :mask-closable="true" transform-origin="center">
-    <div v-if="detail" class="detail-shell glass-panel">
-      <!-- 弹窗级关闭：固定在右上角，不再藏在缩放工具组里 -->
+    <div v-if="detail" class="detail-shell glass-panel" :class="{ 'info-hidden': infoCollapsed }">
+      <!-- 弹窗级关闭：固定在右上角 -->
       <button class="shell-close" title="关闭 (Esc)" @click="visible = false">
         <X :size="16" />
       </button>
+
       <!-- 左侧原图浏览舞台（支持左右切换 & 键盘方向键 & 底部缩略图条） -->
       <div class="detail-stage">
-        <div class="stage-bar">
+        <div class="stage-bar" :class="{ 'has-close-pad': infoCollapsed }">
           <div class="stage-meta mono">
             <span v-if="listIds.length > 1" class="idx-pill">{{ currentIndex + 1 }} / {{ listIds.length }}</span>
-            <span>{{ detail.width || '?' }} × {{ detail.height || '?' }}</span>
+            <span>{{ detail.width || naturalW || '?' }} × {{ detail.height || naturalH || '?' }}</span>
             <span v-if="detail.ratio">· {{ detail.ratio }}</span>
-            <span>· {{ fmtBytes(detail.bytes) }}</span>
+            <span v-if="detail.bytes">· {{ fmtBytes(detail.bytes) }}</span>
           </div>
           <div class="stage-tools">
-            <span v-if="listIds.length > 1" class="kbd-hint muted-3">← / → 切图</span>
-            <n-button size="tiny" quaternary @click="setZoom(zoom - 0.25)">-</n-button>
-            <span class="mono" style="font-size: 12px">{{ Math.round(zoom * 100) }}%</span>
-            <n-button size="tiny" quaternary @click="setZoom(zoom + 0.25)">+</n-button>
-            <n-button size="tiny" quaternary title="适应窗口" @click="fitZoom">适应窗口</n-button>
+            <span v-if="listIds.length > 1" class="kbd-hint muted-3">← / → 切图 · 滚轮缩放 · 双击放大</span>
+            <span v-else class="kbd-hint muted-3">滚轮缩放 · 双击放大</span>
+            <n-button size="tiny" quaternary title="缩小 (-)" @click="stepZoom(-0.25)">
+              <ZoomOut :size="14" />
+            </n-button>
+            <button
+              type="button"
+              class="zoom-pill mono"
+              title="点击恢复适应窗口 (0 / Space)"
+              @click="fitZoom"
+            >
+              {{ Math.round(zoom * 100) }}%
+            </button>
+            <n-button size="tiny" quaternary title="放大 (+)" @click="stepZoom(0.25)">
+              <ZoomIn :size="14" />
+            </n-button>
+            <n-button
+              v-if="actualZoomScale > 1.05"
+              size="tiny"
+              :type="isNearActual ? 'primary' : 'default'"
+              quaternary
+              title="原图 1:1 像素尺寸 (1)"
+              @click="toggleActualSize"
+            >
+              1:1
+            </n-button>
+            <n-button
+              size="tiny"
+              :type="zoom === 1 && panX === 0 && panY === 0 ? 'primary' : 'default'"
+              quaternary
+              title="适应窗口 (0 / Space)"
+              @click="fitZoom"
+            >
+              适应
+            </n-button>
+            <div class="tool-sep" />
+            <n-button
+              size="tiny"
+              quaternary
+              :title="infoCollapsed ? '展开信息栏 (I)' : '收起信息栏，全屏看图 (I)'"
+              @click="toggleInfoPanel"
+            >
+              <PanelRightOpen v-if="infoCollapsed" :size="15" />
+              <PanelRightClose v-else :size="15" />
+            </n-button>
           </div>
         </div>
 
         <div
           ref="canvasEl"
           class="stage-canvas"
-          :class="{ pannable: zoom > 1, panning: dragging }"
+          :class="{ pannable: canPan, panning: dragging }"
           @wheel.prevent="onWheel"
           @pointerdown="onPanStart"
           @pointermove="onPanMove"
           @pointerup="onPanEnd"
           @pointercancel="onPanEnd"
+          @lostpointercapture="onPanEnd"
+          @dblclick="onStageDblClick"
         >
           <!-- 左切换按钮 -->
           <button
@@ -39,20 +82,28 @@
             class="nav-arrow left"
             title="上一张 (←)"
             @pointerdown.stop
+            @dblclick.stop
             @click.stop="goPrev"
           >
             <ChevronLeft :size="24" />
           </button>
 
+          <!-- 原图加载中提示（大尺寸原图下载时避免空白） -->
+          <div v-if="imgLoading" class="stage-loading">
+            <n-spin size="medium" />
+          </div>
+
           <img
             :key="detail.id"
+            ref="imgEl"
             :src="detail.url"
             :alt="detail.file"
-            ref="imgEl"
             class="stage-img"
+            :class="{ smooth: smoothZoom, loading: imgLoading }"
             draggable="false"
-            :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
-            @dblclick.stop="toggleZoomAt"
+            :style="imgTransformStyle"
+            @load="onImgLoad"
+            @error="imgLoading = false"
           />
 
           <!-- 右切换按钮 -->
@@ -61,6 +112,7 @@
             class="nav-arrow right"
             title="下一张 (→)"
             @pointerdown.stop
+            @dblclick.stop
             @click.stop="goNext"
           >
             <ChevronRight :size="24" />
@@ -108,8 +160,8 @@
         </div>
       </div>
 
-      <!-- 右侧完整元信息 -->
-      <div class="detail-info">
+      <!-- 右侧完整元信息（支持一键收起进入沉浸看图） -->
+      <div v-if="!infoCollapsed" class="detail-info">
         <div class="info-head">
           <div class="info-file mono" :title="detail.file">{{ detail.file }}</div>
           <div class="info-badges">
@@ -209,12 +261,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
   X, ChevronLeft, ChevronRight, Heart, RotateCcw, ImagePlus,
   Infinity as InfinityIcon, Wallpaper, Download, Copy,
+  ZoomIn, ZoomOut, PanelRightClose, PanelRightOpen,
 } from 'lucide-vue-next';
 import { get, patch, fmtBytes, fmtDuration, fmtTime, cleanPrompt } from '@/api';
 import { useStudioStore } from '@/stores/studio';
@@ -243,18 +296,94 @@ const studio = useStudioStore();
 const router = useRouter();
 const msg = useMessage();
 
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 8;
+
 const activeId = ref<number | null>(null);
 const detail = ref<ImageItem | null>(null);
 const pExpanded = ref(false);
+const rExpanded = ref(false);
+const infoCollapsed = ref(false);
+const imgLoading = ref(false);
+
+const zoom = ref(1);
 const panX = ref(0);
 const panY = ref(0);
 const dragging = ref(false);
+const smoothZoom = ref(false);
+
 const canvasEl = ref<HTMLElement | null>(null);
 const imgEl = ref<HTMLImageElement | null>(null);
-const rExpanded = ref(false);
-const zoom = ref(1);
-const noteDraft = ref('');
 const stripRef = ref<HTMLElement | null>(null);
+const noteDraft = ref('');
+
+// 实时跟踪舞台和图片渲染盒尺寸，让 canPan / 1:1 / clampPan 始终精确
+const stageSize = ref({ w: 0, h: 0 });
+const imgBoxSize = ref({ w: 0, h: 0 });
+const naturalW = ref(0);
+const naturalH = ref(0);
+
+let smoothTimer: ReturnType<typeof setTimeout> | null = null;
+let stageRO: ResizeObserver | null = null;
+
+function enableSmoothBriefly() {
+  smoothZoom.value = true;
+  if (smoothTimer) clearTimeout(smoothTimer);
+  smoothTimer = setTimeout(() => {
+    smoothZoom.value = false;
+  }, 200);
+}
+
+function measureStageAndImg() {
+  if (canvasEl.value) {
+    stageSize.value = { w: canvasEl.value.clientWidth, h: canvasEl.value.clientHeight };
+  }
+  if (imgEl.value) {
+    imgBoxSize.value = { w: imgEl.value.offsetWidth, h: imgEl.value.offsetHeight };
+  }
+}
+
+function bindStageObserver() {
+  stageRO?.disconnect();
+  if (!canvasEl.value) return;
+  measureStageAndImg();
+  stageRO = new ResizeObserver(() => {
+    measureStageAndImg();
+    clampPan();
+  });
+  stageRO.observe(canvasEl.value);
+}
+
+watch(canvasEl, () => {
+  bindStageObserver();
+});
+
+const imgTransformStyle = computed(() => ({
+  transform: `translate3d(${panX.value}px, ${panY.value}px, 0) scale(${zoom.value})`,
+}));
+
+/** 原图 1:1 真实像素对应的 zoom 倍率 */
+const actualZoomScale = computed(() => {
+  const rw = imgBoxSize.value.w;
+  const nw = naturalW.value || detail.value?.width || 0;
+  if (!rw || !nw) return 1;
+  return Math.max(1, Math.min(MAX_ZOOM, nw / rw));
+});
+
+const isNearActual = computed(() => (
+  actualZoomScale.value > 1.05 && Math.abs(zoom.value - actualZoomScale.value) < 0.08
+));
+
+/** 图片放大后在任一轴超出舞台范围时即可拖拽平移 */
+const canPan = computed(() => {
+  if (zoom.value <= 1.001) return false;
+  const sw = stageSize.value.w;
+  const sh = stageSize.value.h;
+  const bw = imgBoxSize.value.w;
+  const bh = imgBoxSize.value.h;
+  if (!sw || !sh || !bw || !bh) return zoom.value > 1.001;
+  return bw * zoom.value > sw + 2 || bh * zoom.value > sh + 2;
+});
 
 const listIds = computed(() => {
   if (props.items?.length) return props.items.map((i) => i.id);
@@ -289,6 +418,22 @@ function pretty(v: unknown) {
   try { return JSON.stringify(v, null, 2); } catch { return String(v); }
 }
 
+function resetTransform(animate = false) {
+  dragging.value = false;
+  if (animate) enableSmoothBriefly();
+  else smoothZoom.value = false;
+  zoom.value = 1;
+  panX.value = 0;
+  panY.value = 0;
+}
+
+function scrollFilmstripActive() {
+  nextTick(() => {
+    const active = stripRef.value?.querySelector('.strip-item.active') as HTMLElement | null;
+    active?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  });
+}
+
 function preloadNeighbors() {
   if (!props.items?.length || currentIndex.value < 0) return;
   for (const offset of [-1, 1]) {
@@ -301,25 +446,55 @@ function preloadNeighbors() {
 }
 
 async function load(id: number) {
-  zoom.value = 1;
+  // 每次切图或打开弹窗都彻底重置缩放、平移与折叠状态，避免上一张偏移导致下一张看不见
+  resetTransform(false);
+  pExpanded.value = false;
+  rExpanded.value = false;
+  imgLoading.value = true;
+  naturalW.value = 0;
+  naturalH.value = 0;
+
   // 先用 items 里的基本信息即时展示，零白屏闪烁
   const cached = props.items?.find((i) => i.id === id);
   if (cached) {
     detail.value = { ...cached };
     noteDraft.value = cached.note || '';
+    if (cached.width) naturalW.value = cached.width;
+    if (cached.height) naturalH.value = cached.height;
   }
+  scrollFilmstripActive();
+  nextTick(() => {
+    if (imgEl.value?.complete && imgEl.value.naturalWidth > 0) {
+      onImgLoad();
+    }
+  });
   try {
     const r = await get(`/api/images/${id}`);
     if (activeId.value !== id) return; // 防止快速连续切图时旧请求回写
     detail.value = r.item;
     noteDraft.value = r.item?.note || '';
+    if (r.item?.width) naturalW.value = r.item.width;
+    if (r.item?.height) naturalH.value = r.item.height;
     preloadNeighbors();
   } catch (err: any) {
     msg.error(err.message || '读取详情失败');
   }
 }
 
+function onImgLoad() {
+  imgLoading.value = false;
+  if (imgEl.value) {
+    naturalW.value = imgEl.value.naturalWidth || naturalW.value;
+    naturalH.value = imgEl.value.naturalHeight || naturalH.value;
+  }
+  nextTick(() => {
+    measureStageAndImg();
+    clampPan();
+  });
+}
+
 function jumpTo(id: number) {
+  if (id === activeId.value) return;
   activeId.value = id;
   emit('update:imageId', id);
   load(id);
@@ -333,25 +508,33 @@ function goNext() {
   if (hasNext.value) jumpTo(listIds.value[currentIndex.value + 1]);
 }
 
+function toggleInfoPanel() {
+  infoCollapsed.value = !infoCollapsed.value;
+  nextTick(() => {
+    measureStageAndImg();
+    clampPan();
+  });
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (!visible.value) return;
-  if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return;
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); goPrev(); }
   else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); goNext(); }
   else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFav(); }
-  else if (e.key === ' ') { e.preventDefault(); setZoom(1); }
+  else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); toggleInfoPanel(); }
+  else if (e.key === ' ' || e.key === '0') { e.preventDefault(); fitZoom(); }
+  else if (e.key === '1') { e.preventDefault(); toggleActualSize(); }
+  else if (e.key === '+' || e.key === '=') { e.preventDefault(); stepZoom(0.25); }
+  else if (e.key === '-' || e.key === '_') { e.preventDefault(); stepZoom(-0.25); }
 }
 
 watch(() => props.imageId, (id) => {
   if (id && id !== activeId.value) {
     activeId.value = id;
-    // 换图时收起上次展开的提示词，避免滚动位置错乱
-    pExpanded.value = false;
-    rExpanded.value = false;
-    panX.value = 0;
-    panY.value = 0;
-    zoom.value = 1;
     if (props.show) load(id);
+    else resetTransform(false);
   }
 }, { immediate: true });
 
@@ -363,16 +546,21 @@ watch(() => props.show, (s) => {
       activeId.value = target;
       load(target);
     }
+    nextTick(bindStageObserver);
   } else {
     window.removeEventListener('keydown', onKeyDown);
+    dragging.value = false;
+    stageRO?.disconnect();
   }
 });
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown);
+  stageRO?.disconnect();
+  if (smoothTimer) clearTimeout(smoothTimer);
 });
 
-/** 以画布中心为界，把平移量夹在图片超出容器的范围内，保证永远看不到"空白边框"外的内容 */
+/** 以画布中心为界，把平移量夹在图片超出容器的范围内，确保始终在可视区域内 */
 function clampPan() {
   const canvas = canvasEl.value;
   const img = imgEl.value;
@@ -381,48 +569,84 @@ function clampPan() {
   const ch = canvas.clientHeight;
   const overflowX = Math.max(0, (img.offsetWidth * zoom.value - cw) / 2);
   const overflowY = Math.max(0, (img.offsetHeight * zoom.value - ch) / 2);
-  panX.value = Math.min(overflowX, Math.max(-overflowX, panX.value));
-  panY.value = Math.min(overflowY, Math.max(-overflowY, panY.value));
+  panX.value = overflowX > 0 ? Math.min(overflowX, Math.max(-overflowX, panX.value)) : 0;
+  panY.value = overflowY > 0 ? Math.min(overflowY, Math.max(-overflowY, panY.value)) : 0;
 }
 
-function setZoom(next: number) {
-  zoom.value = Math.max(0.25, Math.min(4, next));
-  if (zoom.value <= 1) {
+function setZoom(next: number, animate = false, anchor?: { cx: number; cy: number }) {
+  const prev = zoom.value;
+  const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(next.toFixed(3))));
+  if (animate) enableSmoothBriefly();
+  else smoothZoom.value = false;
+
+  if (clamped <= 1) {
+    zoom.value = clamped;
     panX.value = 0;
     panY.value = 0;
-  }
-  clampPan();
-}
-
-/** 适应窗口：等比缩放到刚好铺满可视区，并回到中心 */
-function fitZoom() {
-  const canvas = canvasEl.value;
-  const img = imgEl.value;
-  if (!canvas || !img || !img.naturalWidth) {
-    setZoom(1);
     return;
   }
-  const k = Math.min(canvas.clientWidth / img.offsetWidth, canvas.clientHeight / img.offsetHeight);
-  panX.value = 0;
-  panY.value = 0;
-  zoom.value = Math.max(0.25, Math.min(4, Number((k * zoom.value).toFixed(3))));
+
+  if (anchor && prev > 0) {
+    const k = clamped / prev;
+    panX.value = anchor.cx - (anchor.cx - panX.value) * k;
+    panY.value = anchor.cy - (anchor.cy - panY.value) * k;
+  } else if (prev > 0) {
+    const k = clamped / prev;
+    panX.value *= k;
+    panY.value *= k;
+  }
+  zoom.value = clamped;
+  measureStageAndImg();
   clampPan();
 }
 
-function toggleZoomAt() {
-  if (zoom.value === 1) {
-    setZoom(1.8);
+function stepZoom(delta: number) {
+  setZoom(zoom.value + delta, true);
+}
+
+/** 适应窗口：zoom = 1 时图片通过 CSS max-width/max-height 完整铺满可视舞台 */
+function fitZoom() {
+  resetTransform(true);
+}
+
+/** 切换 1:1 原图真实像素尺寸 */
+function toggleActualSize() {
+  measureStageAndImg();
+  if (isNearActual.value || actualZoomScale.value <= 1.05) {
+    fitZoom();
   } else {
-    setZoom(1);
+    setZoom(actualZoomScale.value, true);
   }
 }
 
-let panStart = { x: 0, y: 0, px: 0, py: 0 };
+/** 双击图片：已放大则一键适应窗口；适应状态则以点击位置为锚点平滑放大 */
+function onStageDblClick(e: MouseEvent) {
+  if (zoom.value > 1.05) {
+    fitZoom();
+    return;
+  }
+  measureStageAndImg();
+  const canvas = canvasEl.value;
+  const targetZoom = Math.min(MAX_ZOOM, Math.max(2, Math.min(actualZoomScale.value, 3)));
+  if (canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const cx = e.clientX - rect.left - rect.width / 2;
+    const cy = e.clientY - rect.top - rect.height / 2;
+    setZoom(targetZoom, true, { cx, cy });
+  } else {
+    setZoom(targetZoom, true);
+  }
+}
+
+let panStart = { x: 0, y: 0, px: 0, py: 0, pointerId: -1 };
 
 function onPanStart(e: PointerEvent) {
-  if (zoom.value <= 1) return;
+  if (e.button !== 0 && e.button !== 1) return;
+  if (!canPan.value) return;
+  e.preventDefault();
+  smoothZoom.value = false;
   dragging.value = true;
-  panStart = { x: e.clientX, y: e.clientY, px: panX.value, py: panY.value };
+  panStart = { x: e.clientX, y: e.clientY, px: panX.value, py: panY.value, pointerId: e.pointerId };
   (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
 }
 
@@ -436,28 +660,23 @@ function onPanMove(e: PointerEvent) {
 function onPanEnd(e: PointerEvent) {
   if (!dragging.value) return;
   dragging.value = false;
-  (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+  try {
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+  } catch { /* ignore */ }
 }
 
 function onWheel(e: WheelEvent) {
   const canvas = canvasEl.value;
-  const step = e.deltaY < 0 ? 0.15 : -0.15;
-  const next = Math.max(0.25, Math.min(4, zoom.value + step));
-  if (canvas && zoom.value > 0) {
-    // 以光标所在点为锚缩放，滚轮放大时目标位置不跑
-    const rect = canvas.getBoundingClientRect();
-    const cx = e.clientX - rect.left - rect.width / 2;
-    const cy = e.clientY - rect.top - rect.height / 2;
-    const k = next / zoom.value;
-    panX.value = cx - (cx - panX.value) * k;
-    panY.value = cy - (cy - panY.value) * k;
-  }
-  zoom.value = next;
-  if (zoom.value <= 1) {
-    panX.value = 0;
-    panY.value = 0;
-  }
-  clampPan();
+  if (!canvas) return;
+  smoothZoom.value = false;
+  // 乘法缩放比固定步长更自然（兼容鼠标滚轮与触控板精细滚动）
+  const intensity = Math.min(1, Math.max(0.25, Math.abs(e.deltaY) / 100));
+  const factor = e.deltaY < 0 ? 1 + 0.16 * intensity : 1 / (1 + 0.16 * intensity);
+  const next = zoom.value * factor;
+  const rect = canvas.getBoundingClientRect();
+  const cx = e.clientX - rect.left - rect.width / 2;
+  const cy = e.clientY - rect.top - rect.height / 2;
+  setZoom(next, false, { cx, cy });
 }
 
 async function toggleFav() {
@@ -551,18 +770,22 @@ function setAsBackground() {
 
 .detail-shell {
   position: relative;
-  width: min(1220px, 95vw);
-  height: min(860px, 92vh);
+  width: min(96vw, 1920px);
+  height: 94vh;
   display: grid;
   grid-template-columns: 1fr 360px;
   overflow: hidden;
 }
 
+.detail-shell.info-hidden {
+  grid-template-columns: 1fr;
+}
+
 .shell-close {
   position: absolute;
-  top: 10px;
+  top: 9px;
   right: 10px;
-  z-index: 4;
+  z-index: 8;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -591,12 +814,22 @@ function setAsBackground() {
   min-height: 0;
 }
 
+.detail-shell.info-hidden .detail-stage {
+  border-right: none;
+}
+
 .stage-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 9px 14px;
   border-bottom: 1px solid var(--pc-border);
+  flex-shrink: 0;
+}
+
+.stage-bar.has-close-pad {
+  padding-right: 48px;
 }
 
 .stage-meta {
@@ -605,6 +838,10 @@ function setAsBackground() {
   gap: 6px;
   font-size: 12px;
   color: var(--pc-text-2);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .idx-pill {
@@ -618,12 +855,45 @@ function setAsBackground() {
 .kbd-hint {
   font-size: 11px;
   margin-right: 6px;
+  white-space: nowrap;
+}
+
+@media (max-width: 1120px) {
+  .kbd-hint {
+    display: none;
+  }
 }
 
 .stage-tools {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+}
+
+.zoom-pill {
+  min-width: 48px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pc-text);
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.zoom-pill:hover {
+  background: var(--pc-surface-2);
+  border-color: var(--pc-border);
+}
+
+.tool-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--pc-border-strong);
+  margin: 0 2px;
 }
 
 .stage-canvas {
@@ -634,8 +904,9 @@ function setAsBackground() {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px 64px;
+  padding: 10px 14px;
   touch-action: none;
+  user-select: none;
 }
 
 .stage-canvas.pannable {
@@ -646,14 +917,35 @@ function setAsBackground() {
   cursor: grabbing;
 }
 
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
 .stage-img {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
   user-select: none;
   border-radius: 8px;
-  transition: transform 0.14s ease;
+  will-change: transform;
+  transform-origin: center center;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.14s ease;
+}
+
+.stage-img.loading {
+  opacity: 0.35;
+}
+
+/* 仅按钮/双击触发缩放时启用平滑动画，拖拽与滚轮缩放零延迟跟手 */
+.stage-img.smooth {
+  transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1), opacity 0.14s ease;
 }
 
 .nav-arrow {
@@ -661,8 +953,8 @@ function setAsBackground() {
   top: 50%;
   transform: translateY(-50%);
   z-index: 5;
-  width: 44px;
-  height: 64px;
+  width: 40px;
+  height: 60px;
   border-radius: 12px;
   border: 1px solid var(--pc-border-strong);
   background: var(--pc-surface);
@@ -672,10 +964,12 @@ function setAsBackground() {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.16s ease;
+  opacity: 0.72;
+  transition: opacity 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
 .nav-arrow:hover {
+  opacity: 1;
   background: var(--pc-primary);
   border-color: var(--pc-primary);
   color: #fff;
@@ -689,14 +983,15 @@ function setAsBackground() {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-top: 1px solid var(--pc-border);
   overflow-x: auto;
+  flex-shrink: 0;
 }
 
 .strip-item {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   flex-shrink: 0;
   padding: 0;
   border-radius: 7px;
@@ -727,8 +1022,9 @@ function setAsBackground() {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: 9px 14px;
   border-top: 1px solid var(--pc-border);
+  flex-shrink: 0;
 }
 
 .detail-info {
@@ -885,10 +1181,21 @@ function setAsBackground() {
   max-height: 220px;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   .detail-shell {
     grid-template-columns: 1fr;
-    height: 92vh;
+    grid-template-rows: minmax(52vh, 1fr) minmax(0, 40vh);
+    height: 94vh;
+  }
+  .detail-shell.info-hidden {
+    grid-template-rows: 1fr;
+  }
+  .detail-stage {
+    border-right: none;
+    border-bottom: 1px solid var(--pc-border);
+  }
+  .detail-shell.info-hidden .detail-stage {
+    border-bottom: none;
   }
 }
 </style>

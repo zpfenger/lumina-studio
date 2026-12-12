@@ -91,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
@@ -105,7 +105,10 @@ const route = useRoute();
 const router = useRouter();
 const msg = useMessage();
 
-const collapsed = ref(false);
+const collapsed = ref(localStorage.getItem('lumina.sidebar.collapsed') === '1');
+watch(collapsed, (v) => {
+  try { localStorage.setItem('lumina.sidebar.collapsed', v ? '1' : '0'); } catch { /* ignore */ }
+});
 const presetCss = computed(() => BG_PRESETS.find((p) => p.id === studio.theme.bgPreset)?.css || 'none');
 
 const navItems = [
