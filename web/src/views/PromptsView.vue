@@ -19,7 +19,7 @@
     <!-- Tab 1: 提示词模板库 -->
     <template v-if="tab === 'templates'">
       <div class="bar">
-        <n-input v-model:value="search" size="small" clearable placeholder="搜索模板名称或内容…" style="width:260px" @update:value="loadPrompts">
+        <n-input v-model:value="search" size="small" clearable placeholder="搜索模板名称或内容…" style="width:260px" @update:value="debouncedLoadPrompts">
           <template #prefix><Search :size="14" /></template>
         </n-input>
         <div class="cat-pills">
@@ -73,9 +73,15 @@
                 <n-button size="tiny" type="primary" @click="useTemplate(p)">使用</n-button>
                 <n-button size="tiny" secondary @click="openEditor(p)">编辑</n-button>
                 <n-button size="tiny" secondary @click="openVersions(p)">版本</n-button>
-                <n-button size="tiny" quaternary type="error" @click="removePrompt(p.id)">
-                  <Trash2 :size="13" />
-                </n-button>
+                <n-button size="tiny" secondary title="复制提示词内容" @click="copy(p.content)">复制</n-button>
+                <n-popconfirm @positive-click="removePrompt(p.id)">
+                  <template #trigger>
+                    <n-button size="tiny" quaternary type="error" title="删除模板">
+                      <Trash2 :size="13" />
+                    </n-button>
+                  </template>
+                  确定删除模板「{{ p.title }}」？
+                </n-popconfirm>
               </div>
             </div>
           </div>
@@ -110,7 +116,12 @@
               <span class="muted-3" style="font-size: 11px">{{ fmtTime(pr.created_at) }}</span>
               <div class="tpl-ops">
                 <n-button size="tiny" type="primary" @click="applyPreset(pr)">带入创作</n-button>
-                <n-button size="tiny" quaternary type="error" @click="removePreset(pr.id)">删除</n-button>
+                <n-popconfirm @positive-click="removePreset(pr.id)">
+                  <template #trigger>
+                    <n-button size="tiny" quaternary type="error">删除</n-button>
+                  </template>
+                  确定删除预设「{{ pr.name }}」？
+                </n-popconfirm>
               </div>
             </div>
           </div>
@@ -213,6 +224,7 @@
             </div>
             <div style="display:flex; align-items:center; gap:8px">
               <span class="muted-3" style="font-size: 11px">{{ fmtTime(v.created_at) }}</span>
+              <n-button size="tiny" secondary @click="copy(v.content)">复制</n-button>
               <n-button v-if="i > 0" size="tiny" secondary type="primary" @click="restoreVersion(v)">恢复此版本</n-button>
             </div>
           </div>
@@ -228,7 +240,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History } from 'lucide-vue-next';
-import { get, post, patch, del, fmtTime } from '@/api';
+import { get, post, patch, del, fmtTime, copyToClipboard } from '@/api';
 import EmptyState from '@/components/EmptyState.vue';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion } from '@/types';
@@ -267,6 +279,12 @@ const previewReplaced = computed(() => {
   if (!activeTpl.value) return '';
   return activeTpl.value.content.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, k) => varMap.value[k.trim()] || `{{${k.trim()}}}`);
 });
+
+let searchTimer: any = null;
+function debouncedLoadPrompts() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadPrompts, 200);
+}
 
 async function loadPrompts() {
   const qs = new URLSearchParams();
@@ -452,7 +470,7 @@ async function saveHistoryAsTemplate(h: any) {
 }
 
 function copy(text: string) {
-  navigator.clipboard.writeText(text).then(() => msg.success('已复制'));
+  copyToClipboard(text).then(() => msg.success('提示词已复制'));
 }
 
 onMounted(() => {
@@ -522,6 +540,8 @@ onMounted(() => {
 }
 
 .tpl-title-wrap {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -635,7 +655,11 @@ onMounted(() => {
   background: var(--pc-surface-2);
   border: 1px solid var(--pc-border);
   font-size: 13px;
+  line-height: 1.55;
   white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .ver-list {

@@ -177,15 +177,28 @@
                 <div class="card-foot">
                   <span class="card-meta">{{ item.model || '本地图片' }}</span>
                   <div class="card-actions" @click.stop>
-                    <button v-if="item.prompt" title="复制提示词" @click="copyPrompt(item.prompt)">
-                      <Copy :size="13" />
-                    </button>
-                    <button title="用作参考图继续编辑" @click="editWithImage(item)">
-                      <ImagePlus :size="13" />
-                    </button>
-                    <button title="发送到无限画布" @click="toCanvas(item)">
-                      <InfinityIcon :size="13" />
-                    </button>
+                    <template v-if="!filters.trash">
+                      <button v-if="item.prompt" title="复制提示词" @click="copyPrompt(item.prompt)">
+                        <Copy :size="13" />
+                      </button>
+                      <button title="用作参考图继续编辑" @click="editWithImage(item)">
+                        <ImagePlus :size="13" />
+                      </button>
+                      <button title="发送到无限画布" @click="toCanvas(item)">
+                        <InfinityIcon :size="13" />
+                      </button>
+                      <button class="danger" title="移入回收站" @click="singleImageAction(item, 'trash')">
+                        <Trash2 :size="13" />
+                      </button>
+                    </template>
+                    <template v-else>
+                      <button title="恢复到图库" @click="singleImageAction(item, 'restore')">
+                        <RotateCcw :size="13" />
+                      </button>
+                      <button class="danger" title="彻底删除" @click="confirmPurgeOne(item)">
+                        <Trash2 :size="13" />
+                      </button>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -268,6 +281,7 @@
       :items="items"
       @update:image-id="(id) => detailId = id"
       @updated="onDetailUpdated"
+      @deleted="onDetailDeleted"
     />
   </div>
 </template>
@@ -278,9 +292,9 @@ import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
   Images, CheckSquare, FolderPlus, Trash2, RefreshCw, FolderOpen, Search,
-  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon, SlidersHorizontal, ArrowUp,
+  Heart, Download, Copy, ImagePlus, Infinity as InfinityIcon, SlidersHorizontal, ArrowUp, RotateCcw,
 } from 'lucide-vue-next';
-import { get, post, patch, del, fmtBytes } from '@/api';
+import { get, post, patch, del, fmtBytes, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageFacets, ImageItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
@@ -503,6 +517,37 @@ function onDetailUpdated(updated: ImageItem) {
   if (idx >= 0) items.value[idx] = { ...items.value[idx], ...updated };
 }
 
+function onDetailDeleted({ id }: { id: number; action: 'trash' | 'restore' | 'purge' }) {
+  items.value = items.value.filter((i) => i.id !== id);
+  facets.value = studio.facets;
+  selectedIds.value.delete(id);
+}
+
+async function singleImageAction(img: ImageItem, action: 'trash' | 'restore' | 'purge') {
+  try {
+    const r = await post('/api/images/batch', { ids: [img.id], action });
+    items.value = items.value.filter((i) => i.id !== img.id);
+    selectedIds.value.delete(img.id);
+    if (r.facets) {
+      facets.value = r.facets;
+      studio.facets = r.facets;
+    }
+    msg.success(action === 'trash' ? '已移入回收站' : action === 'restore' ? '已恢复到图库' : '已彻底删除');
+  } catch (err: any) {
+    msg.error(err.message || '操作失败');
+  }
+}
+
+function confirmPurgeOne(img: ImageItem) {
+  dialog.error({
+    title: '彻底删除这张图片？',
+    content: `将永久删除磁盘文件 ${img.file}，无法恢复。`,
+    positiveText: '彻底删除',
+    negativeText: '取消',
+    onPositiveClick: () => singleImageAction(img, 'purge'),
+  });
+}
+
 async function toggleFavorite(img: ImageItem) {
   const r = await patch(`/api/images/${img.id}`, { favorite: !img.favorite });
   onDetailUpdated(r.item);
@@ -510,7 +555,7 @@ async function toggleFavorite(img: ImageItem) {
 }
 
 function copyPrompt(text: string) {
-  navigator.clipboard.writeText(text).then(() => msg.success('提示词已复制'));
+  copyToClipboard(text).then(() => msg.success('提示词已复制'));
 }
 
 function editWithImage(img: ImageItem) {
@@ -942,6 +987,10 @@ onUnmounted(() => {
 
 .card-actions button:hover {
   background: var(--pc-primary);
+}
+
+.card-actions button.danger:hover {
+  background: #ef4444;
 }
 
 .load-more-sentinel {

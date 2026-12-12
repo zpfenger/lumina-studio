@@ -118,7 +118,7 @@
 
           <div class="task-prompt" :class="{ expanded: expanded.has(t.id) }">{{ cleanPrompt(t.prompt) }}</div>
           <button
-            v-if="(t.prompt || '').length > 110"
+            v-if="isLongTaskPrompt(t.prompt)"
             class="prompt-toggle"
             @click="expanded.has(t.id) ? expanded.delete(t.id) : expanded.add(t.id)"
           >
@@ -162,8 +162,14 @@
               <n-button size="tiny" secondary>换供应商重试</n-button>
             </n-dropdown>
             <n-button v-if="t.status === 'succeeded'" size="tiny" secondary @click="retry(t.id)">再来一次</n-button>
+            <n-button v-if="t.prompt" size="tiny" secondary @click="copyTaskPrompt(t.prompt)">复制提示词</n-button>
             <n-button size="tiny" secondary @click="reuseToCreate(t)">带回创作页</n-button>
-            <n-button size="tiny" quaternary type="error" style="margin-left:auto" @click="remove(t.id)">删除记录</n-button>
+            <n-popconfirm @positive-click="remove(t.id)">
+              <template #trigger>
+                <n-button size="tiny" quaternary type="error" style="margin-left:auto">删除记录</n-button>
+              </template>
+              删除这条任务记录？已生成的图片仍保留在图库。
+            </n-popconfirm>
           </div>
         </div>
       </div>
@@ -174,6 +180,7 @@
       :image-id="detailId"
       :items="allTaskImages"
       @update:image-id="(id) => detailId = id"
+      @deleted="onTaskImageDeleted"
     />
   </div>
 </template>
@@ -183,7 +190,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { ListChecks, Play, Pause, RefreshCw } from 'lucide-vue-next';
-import { post, put, patch, del, fmtDuration, fmtTime, cleanPrompt } from '@/api';
+import { post, put, patch, del, fmtDuration, fmtTime, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { TaskItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
@@ -234,6 +241,15 @@ const clearOptions = [
   { label: '清理失败与取消', key: 'failed,canceled' },
   { label: '清理全部已结束', key: 'succeeded,failed,canceled' },
 ];
+
+function isLongTaskPrompt(text?: string | null) {
+  const s = cleanPrompt(text);
+  return s.length > 100 || s.split('\n').length > 3;
+}
+
+function copyTaskPrompt(text: string) {
+  copyToClipboard(text).then(() => msg.success('提示词已复制'));
+}
 
 function providerName(id: string) {
   return studio.providerMap.get(id)?.name || id;
@@ -317,6 +333,12 @@ function reuseToCreate(t: TaskItem) {
 function openDetail(id: number) {
   detailId.value = id;
   detailVisible.value = true;
+}
+
+function onTaskImageDeleted({ id }: { id: number }) {
+  for (const t of studio.tasks) {
+    if (t.images?.length) t.images = t.images.filter((i) => i.id !== id);
+  }
 }
 
 onMounted(() => {

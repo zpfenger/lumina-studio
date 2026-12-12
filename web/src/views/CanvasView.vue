@@ -572,6 +572,7 @@
       :image-ids="canvasImageIds"
       :items="canvasImageItems"
       @update:image-id="(id) => detailId = id"
+      @deleted="loadAssets"
     />
   </div>
 </template>

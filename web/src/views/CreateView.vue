@@ -225,37 +225,7 @@
           </button>
         </div>
       </div>
-
-      <transition name="fade">
-        <button
-          v-if="showBackTop"
-          type="button"
-          class="back-top-btn glass-panel"
-          title="回到顶部"
-          @click="scrollResultsTop"
-        >
-          <ArrowUp :size="16" />
-        </button>
-      </transition>
     </section>
-
-    <!-- 弹窗：参考图大图预览 -->
-    <n-modal v-model:show="refPreviewShow" preset="card" :title="previewRefItem?.name || `参考图 #${refPreviewIdx + 1}`" style="width: min(760px, 92vw)">
-      <div v-if="previewRefItem" class="ref-preview-stage">
-        <img :src="previewRefItem.url" :alt="previewRefItem.name || 'ref'" />
-      </div>
-      <template #footer>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
-          <span class="muted-3" style="font-size: 12px">
-            第 {{ refPreviewIdx + 1 }} / {{ refs.length }} 张参考图{{ refs.length > 1 ? '（可在顶部拖拽缩略图调整顺序）' : '' }}
-          </span>
-          <div style="display:flex; gap:8px">
-            <n-button size="small" type="error" secondary @click="removePreviewRef">移出参考图</n-button>
-            <n-button size="small" @click="refPreviewShow = false">关闭</n-button>
-          </div>
-        </div>
-      </template>
-    </n-modal>
 
     <!-- 下方大视野：实时生成流 + 最近本地作品 -->
     <section class="results-area glass-panel">
@@ -298,6 +268,7 @@
                   <span class="muted-3" style="font-size: 12px">{{ fmtDuration(liveElapsed(t)) }}</span>
                   <n-button v-if="t.status === 'running' || t.status === 'queued'" text size="tiny" type="error" @click="cancel(t.id)">取消</n-button>
                   <n-button v-if="t.status === 'failed' || t.status === 'canceled'" text size="tiny" type="warning" @click="retry(t.id)">重试</n-button>
+                  <n-button v-if="t.prompt" text size="tiny" @click="copyTaskPrompt(t.prompt)">复制</n-button>
                   <n-button text size="tiny" @click="reuseTask(t)">复用</n-button>
                   <n-popconfirm @positive-click="removeTask(t.id)">
                     <template #trigger>
@@ -337,6 +308,7 @@
                     <button class="ov-btn" title="设为参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
                     <button class="ov-btn" title="发送到无限画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
                     <a class="ov-btn" title="下载原图" :href="`${img.url}?download=1`" :download="img.file"><Download :size="14" /></a>
+                    <button class="ov-btn danger" title="移入回收站" @click="trashOneImage(img)"><Trash2 :size="14" /></button>
                   </div>
                   <span class="saved-pill">✓ 已存本地</span>
                 </div>
@@ -373,6 +345,7 @@
                   <button class="ov-btn" title="用作参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
                   <button class="ov-btn" title="发送到画布" @click="sendOneToCanvas(img)"><InfinityIcon :size="14" /></button>
                   <a class="ov-btn" title="下载原图" :href="`${img.url}?download=1`" :download="img.file"><Download :size="14" /></a>
+                  <button class="ov-btn danger" title="移入回收站" @click="trashOneImage(img)"><Trash2 :size="14" /></button>
                 </div>
                 <div class="recent-meta">
                   <span class="line-clamp-2">{{ img.prompt || img.file }}</span>
@@ -508,6 +481,7 @@
       :items="detailItems"
       @update:image-id="(id) => detailId = id"
       @updated="onDetailUpdated"
+      @deleted="onDetailDeleted"
     />
   </div>
 </template>
@@ -518,9 +492,9 @@ import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
   ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, Dices, X, ChevronDown,
-  HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp,
+  HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp, Trash2,
 } from 'lucide-vue-next';
-import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt } from '@/api';
+import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
@@ -1060,6 +1034,10 @@ function progressPct(t: TaskItem) {
 async function cancel(id: string) { await post(`/api/tasks/${id}/cancel`); }
 async function retry(id: string) { await post(`/api/tasks/${id}/retry`); }
 
+function copyTaskPrompt(text: string) {
+  copyToClipboard(text).then(() => msg.success('提示词已复制'));
+}
+
 function reuseTask(t: TaskItem) {
   applyHandoff({
     prompt: t.prompt,
@@ -1083,6 +1061,25 @@ function openDetail(id: number, list: ImageItem[]) {
 function onDetailUpdated(updated: ImageItem) {
   const idx = recentAll.value.findIndex((i) => i.id === updated.id);
   if (idx >= 0) recentAll.value[idx] = { ...recentAll.value[idx], ...updated };
+}
+
+function onDetailDeleted({ id }: { id: number; action: 'trash' | 'restore' | 'purge' }) {
+  recentAll.value = recentAll.value.filter((i) => i.id !== id);
+  detailItems.value = detailItems.value.filter((i) => i.id !== id);
+  for (const t of studio.tasks) {
+    if (t.images?.length) t.images = t.images.filter((i) => i.id !== id);
+  }
+}
+
+async function trashOneImage(img: ImageItem) {
+  try {
+    const r = await post('/api/images/batch', { ids: [img.id], action: 'trash' });
+    if (r.facets) studio.facets = r.facets;
+    onDetailDeleted({ id: img.id, action: 'trash' });
+    msg.success('已移入回收站');
+  } catch (err: any) {
+    msg.error(err.message || '删除失败');
+  }
 }
 
 function loadMoreRecent() {
@@ -1926,6 +1923,10 @@ onUnmounted(() => {
   background: var(--pc-primary);
 }
 
+.ov-btn.danger:hover {
+  background: #ef4444;
+}
+
 .saved-pill {
   position: absolute;
   bottom: 8px;
@@ -1992,6 +1993,10 @@ onUnmounted(() => {
   background: var(--pc-surface-2);
   border: 1px solid var(--pc-border);
   font-size: 13px;
+  line-height: 1.55;
   white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
 }
 </style>

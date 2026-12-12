@@ -214,6 +214,34 @@
             <template #icon><Download :size="14" /></template>
             下载原图
           </n-button>
+          <div class="foot-spacer" />
+          <template v-if="detail.deletedAt">
+            <n-button size="small" type="success" secondary :loading="deleting" @click="restoreCurrent">
+              <template #icon><RotateCcw :size="14" /></template>
+              恢复原图
+            </n-button>
+            <n-popconfirm @positive-click="purgeCurrent">
+              <template #trigger>
+                <n-button size="small" type="error" :loading="deleting">
+                  <template #icon><Trash2 :size="14" /></template>
+                  彻底删除
+                </n-button>
+              </template>
+              确定永久删除磁盘文件？此操作无法恢复。
+            </n-popconfirm>
+          </template>
+          <n-button
+            v-else
+            size="small"
+            type="error"
+            secondary
+            :loading="deleting"
+            title="移入回收站 (Delete)"
+            @click="trashCurrent"
+          >
+            <template #icon><Trash2 :size="14" /></template>
+            删除
+          </n-button>
         </div>
       </div>
 
@@ -228,7 +256,7 @@
           </div>
         </div>
 
-        <div class="info-scroll">
+        <div ref="infoScrollEl" class="info-scroll">
           <div class="block">
             <div class="block-head">
               <span>提示词</span>
@@ -237,13 +265,16 @@
               </n-button>
             </div>
             <div class="prompt-box" :class="{ expanded: pExpanded }">{{ detail.prompt ? cleanPrompt(detail.prompt) : '（历史导入图片，无记录提示词）' }}</div>
-            <button v-if="(detail.prompt || '').length > 260" class="prompt-more" @click="pExpanded = !pExpanded">
+            <button v-if="isLongPrompt(detail.prompt, 120, 6)" class="prompt-more" @click="pExpanded = !pExpanded">
               {{ pExpanded ? '收起' : '展开全文' }}
             </button>
           </div>
 
           <div v-if="detail.negativePrompt" class="block">
-            <div class="block-head"><span>负面提示词</span></div>
+            <div class="block-head">
+              <span>负面提示词</span>
+              <n-button text size="tiny" @click="copyText(detail.negativePrompt)">复制</n-button>
+            </div>
             <div class="prompt-box muted">{{ cleanPrompt(detail.negativePrompt) }}</div>
           </div>
 
@@ -253,7 +284,7 @@
               <n-button text size="tiny" @click="copyText(detail.revisedPrompt)">复制</n-button>
             </div>
             <div class="prompt-box muted" :class="{ expanded: rExpanded }">{{ cleanPrompt(detail.revisedPrompt) }}</div>
-            <button v-if="(detail.revisedPrompt || '').length > 260" class="prompt-more" @click="rExpanded = !rExpanded">
+            <button v-if="isLongPrompt(detail.revisedPrompt, 100, 4)" class="prompt-more" @click="rExpanded = !rExpanded">
               {{ rExpanded ? '收起' : '展开全文' }}
             </button>
           </div>
@@ -337,9 +368,9 @@ import { useMessage } from 'naive-ui';
 import {
   X, ChevronLeft, ChevronRight, Heart, RotateCcw, ImagePlus,
   Infinity as InfinityIcon, Wallpaper, Download, Copy,
-  ZoomIn, ZoomOut, PanelRightClose, PanelRightOpen, ArrowLeftRight,
+  ZoomIn, ZoomOut, PanelRightClose, PanelRightOpen, ArrowLeftRight, Trash2,
 } from 'lucide-vue-next';
-import { get, patch, fmtBytes, fmtDuration, fmtTime, cleanPrompt } from '@/api';
+import { get, post, patch, fmtBytes, fmtDuration, fmtTime, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem } from '@/types';
 
@@ -355,6 +386,7 @@ const emit = defineEmits<{
   (e: 'update:show', v: boolean): void;
   (e: 'update:imageId', id: number): void;
   (e: 'updated', item: ImageItem): void;
+  (e: 'deleted', payload: { id: number; action: 'trash' | 'restore' | 'purge' }): void;
 }>();
 
 const visible = computed({
@@ -375,6 +407,7 @@ const pExpanded = ref(false);
 const rExpanded = ref(false);
 const infoCollapsed = ref(false);
 const imgLoading = ref(false);
+const deleting = ref(false);
 
 // 图生图拉帘对比状态
 const compareMode = ref(false);
@@ -441,7 +474,14 @@ const smoothZoom = ref(false);
 const canvasEl = ref<HTMLElement | null>(null);
 const imgEl = ref<HTMLImageElement | null>(null);
 const stripRef = ref<HTMLElement | null>(null);
+const infoScrollEl = ref<HTMLElement | null>(null);
 const noteDraft = ref('');
+
+function isLongPrompt(text?: string | null, minChars = 120, minLines = 6) {
+  const s = cleanPrompt(text);
+  if (!s) return false;
+  return s.length > minChars || s.split('\n').length > minLines;
+}
 
 // 实时跟踪舞台和图片渲染盒尺寸，让 canPan / 1:1 / clampPan 始终精确
 const stageSize = ref({ w: 0, h: 0 });
@@ -579,6 +619,7 @@ async function load(id: number) {
   comparePos.value = 50;
   pExpanded.value = false;
   rExpanded.value = false;
+  if (infoScrollEl.value) infoScrollEl.value.scrollTop = 0;
   imgLoading.value = true;
   naturalW.value = 0;
   naturalH.value = 0;
@@ -658,6 +699,12 @@ function onKeyDown(e: KeyboardEvent) {
   else if (e.key === '1') { if (!compareMode.value) { e.preventDefault(); toggleActualSize(); } }
   else if (e.key === '+' || e.key === '=') { if (!compareMode.value) { e.preventDefault(); stepZoom(0.25); } }
   else if (e.key === '-' || e.key === '_') { if (!compareMode.value) { e.preventDefault(); stepZoom(-0.25); } }
+  else if (e.key === 'Delete') {
+    if (detail.value && !detail.value.deletedAt && !deleting.value) {
+      e.preventDefault();
+      trashCurrent();
+    }
+  }
 }
 
 watch(() => props.imageId, (id) => {
@@ -841,7 +888,7 @@ async function saveNote() {
 }
 
 function copyText(text: string) {
-  navigator.clipboard.writeText(text).then(() => msg.success('已复制'));
+  copyToClipboard(text).then(() => msg.success('已复制'));
 }
 
 function restoreAndRegen() {
@@ -887,6 +934,35 @@ function sendCanvas() {
   router.push('/canvas');
   msg.success('已发送到无限画布');
 }
+
+async function runSingleRemove(action: 'trash' | 'restore' | 'purge') {
+  if (!detail.value || deleting.value) return;
+  const id = detail.value.id;
+  // 先在父级移除该项前算好下一张图 ID，删完平滑切到下一张
+  const ids = listIds.value;
+  const idx = ids.indexOf(id);
+  const nextId = idx >= 0 ? (ids[idx + 1] ?? ids[idx - 1] ?? null) : null;
+  deleting.value = true;
+  try {
+    const r = await post('/api/images/batch', { ids: [id], action });
+    if (r.facets) studio.facets = r.facets;
+    emit('deleted', { id, action });
+    msg.success(action === 'trash' ? '已移入回收站' : action === 'restore' ? '已从回收站恢复' : '已彻底删除');
+    if (nextId && nextId !== id) {
+      jumpTo(nextId);
+    } else {
+      visible.value = false;
+    }
+  } catch (err: any) {
+    msg.error(err.message || '操作失败');
+  } finally {
+    deleting.value = false;
+  }
+}
+
+function trashCurrent() { return runSingleRemove('trash'); }
+function restoreCurrent() { return runSingleRemove('restore'); }
+function purgeCurrent() { return runSingleRemove('purge'); }
 
 function setAsBackground() {
   if (!detail.value) return;
@@ -1282,6 +1358,11 @@ function setAsBackground() {
   flex-shrink: 0;
 }
 
+.foot-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
 .detail-info {
   display: flex;
   flex-direction: column;
@@ -1345,25 +1426,22 @@ function setAsBackground() {
   border-radius: 8px;
   background: var(--pc-surface-2);
   border: 1px solid var(--pc-border);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  overflow: hidden;
+  max-height: 176px;
+  overflow-y: auto;
 }
 
 .prompt-box.expanded {
-  display: block;
-  -webkit-line-clamp: unset;
-  overflow: visible;
+  max-height: none;
+  overflow-y: visible;
 }
 
-/* 负面提示词保持短展示，不参与折叠 */
 .prompt-box.muted {
-  -webkit-line-clamp: 4;
+  max-height: 120px;
 }
 
 .prompt-box.muted.expanded {
-  -webkit-line-clamp: unset;
+  max-height: none;
+  overflow-y: visible;
 }
 
 .prompt-more {
