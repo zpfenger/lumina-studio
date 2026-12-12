@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { get, insert, run, tx, nowIso, uid } from './db.ts';
+import { all, get, insert, parseJson, run, tx, nowIso, uid } from './db.ts';
 import { getSetting, setSetting } from './settings.ts';
 import { ROOT, OUT_DIR, DATA_DIR, LEGACY_DIR } from './config.ts';
 import { syncOutDir, type LegacyMeta } from './images.ts';
@@ -292,4 +292,23 @@ export async function runMigration() {
     SET model_id = (SELECT id FROM models WHERE models.name = images.model LIMIT 1)
     WHERE model_id IS NULL AND model != ''
   `);
+
+  // 4. 补全 mengmaai / lupi 通道的账号能力标识（老库幂等升级，不覆盖用户自定义配置）
+  const provRows = all('SELECT id, base_url, options FROM providers');
+  for (const row of provRows) {
+    const opts = parseJson<Record<string, unknown>>(row.options, {});
+    const host = String(row.base_url || '').toLowerCase();
+    let changed = false;
+    if (!opts.account && (row.id === 'mengmaai' || host.includes('mengmaai.pro'))) {
+      opts.account = 'mengmaai';
+      if (!opts.quotaPath) opts.quotaPath = '/v1/usage';
+      changed = true;
+    } else if (!opts.account && (row.id === 'lupi' || host.includes('image.mlgb7.com'))) {
+      opts.account = 'lupi';
+      changed = true;
+    }
+    if (changed) {
+      run('UPDATE providers SET options = ?, updated_at = ? WHERE id = ?', JSON.stringify(opts), nowIso(), row.id);
+    }
+  }
 }

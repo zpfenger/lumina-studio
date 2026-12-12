@@ -464,10 +464,63 @@ export async function discoverModels(p: Provider): Promise<{ models: string[]; s
   }
 }
 
+function formatQuotaRaw(p: Provider, json: any): {
+  balance?: number;
+  currencyPrefix?: string;
+  unit?: string;
+  summary?: string;
+  detail?: Record<string, unknown>;
+} {
+  if (!json || typeof json !== 'object') return {};
+  const data = json.data && typeof json.data === 'object' && !Array.isArray(json.data) ? json.data : json;
+  const rawBal = data.balance ?? data.remaining_balance ?? data.points ?? data.total_available ?? data.hard_limit_usd;
+  if (rawBal !== undefined && rawBal !== null && !Number.isNaN(Number(rawBal))) {
+    const balance = Number(rawBal);
+    const isMengma = (p.options.account || '').toLowerCase() === 'mengmaai' || (p.baseUrl || '').toLowerCase().includes('mengmaai.pro');
+    const currencyPrefix = isMengma ? '¥' : (data.hard_limit_usd !== undefined || data.total_available !== undefined ? '$' : '');
+    const unit = currencyPrefix ? '' : (data.points !== undefined ? '积分' : '');
+    const balText = currencyPrefix
+      ? `${currencyPrefix}${balance.toFixed(2)}`
+      : `${Number(balance.toFixed(2))}${unit ? ` ${unit}` : ''}`;
+
+    const extras: string[] = [];
+    let recentRequests = 0;
+    let recentCost = 0;
+    if (Array.isArray(data.daily_usage) && data.daily_usage.length) {
+      for (const d of data.daily_usage) {
+        recentRequests += Number(d?.requests) || 0;
+        recentCost += Number(d?.actual_cost ?? d?.cost) || 0;
+      }
+      if (recentRequests > 0) {
+        extras.push(`近期 ${recentRequests} 次请求`);
+      }
+      if (recentCost > 0) {
+        extras.push(`消耗 ${currencyPrefix}${recentCost.toFixed(2)}`);
+      }
+    }
+    const summary = `余额 ${balText}${extras.length ? `（${extras.join(' · ')}）` : ''}`;
+    return {
+      balance: Number(balance.toFixed(4)),
+      currencyPrefix,
+      unit,
+      summary,
+      detail: recentRequests || recentCost ? { recentRequests, recentCost: Number(recentCost.toFixed(4)) } : undefined,
+    };
+  }
+  return {};
+}
+
 export async function queryQuota(p: Provider): Promise<any> {
   if (!p.options.quotaPath) return { supported: false, text: p.options.quotaText || '' };
   const resp = await upstreamFetch(absUrl(p, p.options.quotaPath), { headers: authHeaders(p), signal: AbortSignal.timeout(15000) }, { label: `${p.id} 额度`, attempts: 1, useProxy: p.useProxy });
   if (!resp.ok) throw new Error((await upstreamError(resp)).message);
   const json = await resp.json().catch(() => null);
-  return { supported: true, text: p.options.quotaText || '', raw: json, fetchedAt: new Date().toISOString() };
+  const parsed = formatQuotaRaw(p, json);
+  return {
+    supported: true,
+    text: p.options.quotaText || '',
+    ...parsed,
+    raw: json,
+    fetchedAt: new Date().toISOString(),
+  };
 }

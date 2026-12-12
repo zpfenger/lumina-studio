@@ -35,7 +35,7 @@
                 <n-tag size="tiny" :type="p.hasKey ? 'success' : 'warning'" :bordered="false">
                   {{ p.hasKey ? '已配密钥' : '未配密钥' }}
                 </n-tag>
-                <n-tag v-if="p.options.account" size="tiny" type="info" :bordered="false">账号型</n-tag>
+                <n-tag v-if="accountDriverOf(p)" size="tiny" type="info" :bordered="false">账号型</n-tag>
               </div>
               <div class="pv-url mono muted">{{ p.baseUrl }}{{ p.apiPath }}</div>
             </div>
@@ -60,29 +60,151 @@
             {{ quotaResults[p.id] }}
           </div>
 
-          <!-- PixelGate 专属账号面板 -->
-          <div v-if="p.options.account === 'pixelgate'" class="pg-box">
+          <!-- 统一账号面板（支持 PixelGate / 犸 mengmaai / Lupi 主通道：余额、每日签到、盲盒、一键建密钥） -->
+          <div v-if="accountDriverOf(p)" class="pg-box">
             <div class="pg-head">
-              <b>PixelGate 账号</b>
               <div class="pv-row pv-gap-6">
-                <n-button size="tiny" secondary @click="refreshPg(p.id)">刷新</n-button>
-                <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" type="primary" secondary @click="pgCheckin(p.id)">每日签到</n-button>
-                <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" secondary @click="pgCreateKey(p.id)">一键建密钥</n-button>
-                <n-button v-if="pgState[p.id]?.loggedIn" size="tiny" text type="error" @click="pgLogout(p.id)">退出</n-button>
+                <b>{{ p.name }} 账号</b>
+                <n-tag
+                  v-if="accState[p.id]?.loggedIn && accState[p.id]?.account?.checkedInToday"
+                  size="tiny"
+                  type="success"
+                  :bordered="false"
+                >
+                  今日已签
+                </n-tag>
+              </div>
+
+              <div v-if="accState[p.id]?.loggedIn" class="pv-row pv-gap-6">
+                <n-button size="tiny" secondary :loading="accRefreshing[p.id]" @click="refreshAccount(p)">刷新</n-button>
+                <n-button
+                  size="tiny"
+                  :type="accState[p.id]?.account?.checkedInToday ? 'success' : 'primary'"
+                  secondary
+                  :disabled="Boolean(accState[p.id]?.account?.checkedInToday)"
+                  :loading="accCheckinBusy[p.id]"
+                  @click="accountCheckin(p)"
+                >
+                  {{ accState[p.id]?.account?.checkedInToday ? '已签到' : '每日签到' }}
+                </n-button>
+                <n-button
+                  v-if="accountDriverOf(p) === 'mengmaai' && (accState[p.id]?.account?.chances || 0) > 0"
+                  size="tiny"
+                  type="warning"
+                  secondary
+                  :loading="accDrawBusy[p.id]"
+                  @click="mengmaDraw(p)"
+                >
+                  开盲盒 ({{ accState[p.id]?.account?.chances }})
+                </n-button>
+                <n-button
+                  v-if="accountDriverOf(p) === 'pixelgate' || accountDriverOf(p) === 'lupi'"
+                  size="tiny"
+                  secondary
+                  @click="accountCreateKey(p)"
+                >
+                  一键建密钥
+                </n-button>
+                <n-button size="tiny" text type="error" @click="accountLogout(p)">退出</n-button>
+              </div>
+
+              <div v-else-if="accountDriverOf(p) !== 'pixelgate'" class="pv-row pv-gap-6">
+                <n-button
+                  size="tiny"
+                  text
+                  :type="getLoginForm(p.id).mode === 'linuxdo' ? 'primary' : 'default'"
+                  @click="setLoginMode(p.id, 'linuxdo')"
+                >
+                  Linux DO
+                </n-button>
+                <span class="muted-3">·</span>
+                <n-button
+                  size="tiny"
+                  text
+                  :type="getLoginForm(p.id).mode === 'password' ? 'primary' : 'default'"
+                  @click="setLoginMode(p.id, 'password')"
+                >
+                  密码
+                </n-button>
+                <span class="muted-3">·</span>
+                <n-button
+                  size="tiny"
+                  text
+                  :type="getLoginForm(p.id).mode === 'credential' ? 'primary' : 'default'"
+                  @click="setLoginMode(p.id, 'credential')"
+                >
+                  凭据
+                </n-button>
               </div>
             </div>
 
-            <div v-if="pgState[p.id]?.loggedIn" class="pg-user">
-              <span>用户：<b>{{ pgState[p.id]?.user?.username || '-' }}</b></span>
-              <span>余额：<b class="pv-primary">{{ pgState[p.id]?.user?.balance ?? '-' }}</b> 点</span>
-              <span class="muted">赠额 {{ pgState[p.id]?.user?.balance_gift ?? 0 }} · 充值 {{ pgState[p.id]?.user?.balance_recharge ?? 0 }}</span>
+            <!-- 已登录：统一展示用户名、余额与签到/附加信息 -->
+            <div v-if="accState[p.id]?.loggedIn" class="pg-user">
+              <span>用户：<b>{{ accState[p.id]?.account?.username || accState[p.id]?.user?.username || '-' }}</b></span>
+              <span>余额：<b class="pv-primary">{{ formatAccountBalance(accState[p.id]?.account) }}</b></span>
+              <span v-if="accountDriverOf(p) === 'pixelgate'" class="muted">
+                赠额 {{ accState[p.id]?.account?.detail?.gift ?? 0 }} · 充值 {{ accState[p.id]?.account?.detail?.recharge ?? 0 }}
+              </span>
+              <span v-else-if="accountDriverOf(p) === 'mengmaai'" class="muted">
+                连签 {{ accState[p.id]?.account?.streakDays ?? 0 }} 天<template v-if="(accState[p.id]?.account?.chances || 0) > 0"> · 盲盒 {{ accState[p.id]?.account?.chances }} 次</template>
+              </span>
+              <span v-else-if="accountDriverOf(p) === 'lupi'" class="muted">
+                连签 {{ accState[p.id]?.account?.streakDays ?? 0 }} 天<template v-if="accState[p.id]?.account?.detail?.totalGenerated"> · 累计 {{ accState[p.id]?.account?.detail?.totalGenerated }} 张</template>
+              </span>
             </div>
 
-            <div v-else class="pg-login">
-              <n-input v-model:value="pgLoginForm.username" size="tiny" placeholder="用户名 / 邮箱" class="pv-field-140" />
-              <n-input v-model:value="pgLoginForm.password" size="tiny" type="password" placeholder="密码" class="pv-field-130" @keydown.enter="pgLogin(p.id)" />
-              <n-button size="tiny" type="primary" :loading="pgBusy" @click="pgLogin(p.id)">登录</n-button>
-            </div>
+            <!-- 未登录：Linux DO 一键登录 / 密码登录 / 网页会话凭据登录 -->
+            <template v-else>
+              <div v-if="getLoginForm(p.id).mode === 'linuxdo' && accountDriverOf(p) !== 'pixelgate'" class="pg-login">
+                <n-button
+                  size="tiny"
+                  type="primary"
+                  :loading="accOAuthBusy[p.id]"
+                  @click="accountLinuxDoLogin(p)"
+                >
+                  {{ accOAuthBusy[p.id] ? '等待授权窗口完成…' : '使用 Linux DO 一键登录' }}
+                </n-button>
+                <n-button
+                  v-if="accOAuthBusy[p.id]"
+                  size="tiny"
+                  quaternary
+                  type="error"
+                  @click="cancelLinuxDoLogin(p)"
+                >
+                  取消
+                </n-button>
+                <span v-else class="muted-3" style="font-size: 11px">弹出独立窗口授权后自动保存会话</span>
+              </div>
+              <div v-else-if="getLoginForm(p.id).mode === 'password'" class="pg-login">
+                <n-input
+                  v-model:value="getLoginForm(p.id).username"
+                  size="tiny"
+                  :placeholder="accountDriverOf(p) === 'mengmaai' ? '邮箱' : '用户名 / 邮箱'"
+                  class="pv-field-140"
+                />
+                <n-input
+                  v-model:value="getLoginForm(p.id).password"
+                  size="tiny"
+                  type="password"
+                  placeholder="密码"
+                  class="pv-field-130"
+                  @keydown.enter="accountLogin(p)"
+                />
+                <n-button size="tiny" type="primary" :loading="accLoginBusy[p.id]" @click="accountLogin(p)">登录</n-button>
+              </div>
+              <div v-else class="pg-login">
+                <n-input
+                  v-model:value="getLoginForm(p.id).credential"
+                  size="tiny"
+                  type="password"
+                  show-password-on="click"
+                  :placeholder="accountDriverOf(p) === 'lupi' ? '粘贴浏览器 Cookie（LinuxDO 登录用户适用）' : '粘贴网页端 access_token（LinuxDO 登录适用）'"
+                  class="pv-flex-1"
+                  @keydown.enter="accountLogin(p)"
+                />
+                <n-button size="tiny" type="primary" :loading="accLoginBusy[p.id]" @click="accountLogin(p)">验证登录</n-button>
+              </div>
+            </template>
           </div>
 
           <!-- 操作按钮 -->
@@ -193,6 +315,18 @@
             <n-input v-model:value="pvForm.probePath" placeholder="探测路径（默认 /v1/models）" />
             <n-input v-model:value="pvForm.quotaPath" placeholder="额度路径（可选如 /v1/usage）" />
           </div>
+        </n-form-item>
+        <n-form-item label="账号能力">
+          <n-select
+            v-model:value="pvForm.account"
+            clearable
+            placeholder="无（仅 API Key）"
+            :options="[
+              { label: 'PixelGate（登录 / 余额 / 签到 / 建密钥）', value: 'pixelgate' },
+              { label: 'MengMa AI（登录 / 余额 / 签到 / 盲盒）', value: 'mengmaai' },
+              { label: 'Lupi（登录 / 积分 / 签到 / 建密钥）', value: 'lupi' },
+            ]"
+          />
         </n-form-item>
         <n-form-item label="备注">
           <n-input v-model:value="pvForm.note" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
@@ -323,10 +457,45 @@ const testResults = reactive<Record<string, any>>({});
 const discovering = reactive<Record<string, boolean>>({});
 const quotaResults = reactive<Record<string, string>>({});
 
-// PixelGate 账号状态
-const pgState = reactive<Record<string, any>>({});
-const pgLoginForm = reactive({ username: '', password: '' });
-const pgBusy = ref(false);
+// 统一账号型通道状态（PixelGate / MengMa AI / Lupi）
+const accState = reactive<Record<string, any>>({});
+const accForms = reactive<Record<string, { mode: 'linuxdo' | 'password' | 'credential'; username: string; password: string; credential: string }>>({});
+const accLoginBusy = reactive<Record<string, boolean>>({});
+const accOAuthBusy = reactive<Record<string, boolean>>({});
+const accRefreshing = reactive<Record<string, boolean>>({});
+const accCheckinBusy = reactive<Record<string, boolean>>({});
+const accDrawBusy = reactive<Record<string, boolean>>({});
+
+function accountDriverOf(p: Provider): 'pixelgate' | 'mengmaai' | 'lupi' | null {
+  const acc = (p.options?.account || '').toLowerCase();
+  if (acc === 'pixelgate' || acc === 'mengmaai' || acc === 'lupi') return acc;
+  const host = (p.baseUrl || '').toLowerCase();
+  if (host.includes('mengmaai.pro')) return 'mengmaai';
+  if (host.includes('image.mlgb7.com')) return 'lupi';
+  return null;
+}
+
+function getLoginForm(pid: string) {
+  if (!accForms[pid]) {
+    const prov = studio.providers.find((x) => x.id === pid);
+    const driver = prov ? accountDriverOf(prov) : null;
+    // MengMa AI 和 Lupi 默认展示「Linux DO 一键登录」，PixelGate 默认密码登录
+    accForms[pid] = { mode: driver === 'pixelgate' ? 'password' : 'linuxdo', username: '', password: '', credential: '' };
+  }
+  return accForms[pid];
+}
+
+function setLoginMode(pid: string, mode: 'linuxdo' | 'password' | 'credential') {
+  getLoginForm(pid).mode = mode;
+}
+
+function formatAccountBalance(acc: any): string {
+  if (!acc || acc.balance === undefined || acc.balance === null) return '-';
+  const num = Number(acc.balance);
+  if (Number.isNaN(num)) return '-';
+  if (acc.currencyPrefix) return `${acc.currencyPrefix}${num.toFixed(2)}`;
+  return `${Number.isInteger(num) ? num : Number(num.toFixed(2))} ${acc.unit || ''}`.trim();
+}
 
 // 代理设置
 const showProxyModal = ref(false);
@@ -347,6 +516,7 @@ const pvForm = reactive({
   sizeStyle: 'pixel' as 'pixel' | 'ratio',
   probePath: '',
   quotaPath: '',
+  account: null as string | null,
   note: '',
 });
 
@@ -398,13 +568,14 @@ function openProviderEditor(p?: Provider) {
       sizeStyle: p.options.sizeStyle || 'pixel',
       probePath: p.options.probePath || '',
       quotaPath: p.options.quotaPath || '',
+      account: p.options.account || null,
       note: p.note || '',
     });
   } else {
     Object.assign(pvForm, {
       isNew: true, id: '', name: '', baseUrl: '', apiPath: '/v1', apiKey: '',
       concurrency: 2, useProxy: true, editMode: 'multipart', sizeStyle: 'pixel',
-      probePath: '', quotaPath: '', note: '',
+      probePath: '', quotaPath: '', account: null, note: '',
     });
   }
   pvModal.value = true;
@@ -425,6 +596,7 @@ async function saveProvider() {
       sizeStyle: pvForm.sizeStyle,
       probePath: pvForm.probePath.trim() || undefined,
       quotaPath: pvForm.quotaPath.trim() || undefined,
+      account: pvForm.account || undefined,
     },
   };
   if (pvForm.isNew) await post('/api/providers', payload);
@@ -484,65 +656,132 @@ async function importDiscovered() {
   msg.success(`新建 ${r.created} 个模型，新增 ${r.bound} 条入口绑定`);
 }
 
-async function runQuota(p: Provider) {
+function formatQuotaPayload(r: any): string {
+  if (r.account && r.balance !== undefined) {
+    const bal = formatAccountBalance(r);
+    if (r.driver === 'pixelgate') {
+      return `余额 ${bal}（充值 ${r.detail?.recharge ?? 0} / 赠额 ${r.detail?.gift ?? 0}）`;
+    }
+    const parts: string[] = [];
+    if (r.checkedInToday !== undefined) parts.push(r.checkedInToday ? '今日已签到' : '今日未签到');
+    if (r.streakDays) parts.push(`连签 ${r.streakDays} 天`);
+    if (r.chances) parts.push(`盲盒 ${r.chances} 次`);
+    return `余额 ${bal}${parts.length ? `（${parts.join(' · ')}）` : ''}`;
+  }
+  if (r.summary) return r.summary;
+  if (r.balance !== undefined) {
+    const bal = formatAccountBalance(r);
+    return `余额 ${bal}`;
+  }
+  if (r.text) return r.text;
+  return '该供应商未提供额度查询接口';
+}
+
+async function runQuota(p: Provider, silent = false) {
   try {
     const r = await get(`/api/providers/${p.id}/quota`);
-    if (r.account && r.balance !== undefined) {
-      quotaResults[p.id] = `余额 ${r.balance} ${r.unit || ''}（充值 ${r.detail?.recharge || 0} / 赠额 ${r.detail?.gift || 0}）`;
-    } else if (r.supported && r.raw) {
-      quotaResults[p.id] = `${r.text ? `${r.text} · ` : ''}${JSON.stringify(r.raw).slice(0, 180)}`;
-    } else {
-      quotaResults[p.id] = r.text || '该供应商未提供额度查询接口';
-    }
+    quotaResults[p.id] = formatQuotaPayload(r);
   } catch (err: any) {
-    quotaResults[p.id] = `查询失败：${err.message}`;
+    if (!silent) quotaResults[p.id] = `查询失败：${err.message}`;
   }
 }
 
-/* PixelGate 账号操作 */
-async function refreshPg(pid: string) {
+/* 统一账号型通道操作（PixelGate / MengMa AI / Lupi） */
+async function refreshAccount(p: Provider) {
+  accRefreshing[p.id] = true;
   try {
-    pgState[pid] = await get(`/api/providers/${pid}/account/session`);
-    if (pgState[pid]?.loggedIn) {
-      const acc = await get(`/api/providers/${pid}/account/account`).catch(() => null);
-      if (acc?.user) pgState[pid].user = acc.user;
+    const session = await get(`/api/providers/${p.id}/account/session`);
+    accState[p.id] = session;
+    if (session?.loggedIn) {
+      const acc = await get(`/api/providers/${p.id}/account/account`).catch(() => null);
+      if (acc) {
+        accState[p.id].account = acc;
+        if (acc.user) accState[p.id].user = acc.user;
+        quotaResults[p.id] = formatQuotaPayload({ ...acc, account: true });
+      }
+    } else if (p.options.quotaPath && p.hasKey) {
+      // 未登录账号但配置了 API Key 余额接口（如 mengmaai /v1/usage）时，自动展示格式化余额
+      await runQuota(p, true);
     }
-  } catch { /* ignore */ }
+  } catch { /* ignore */ } finally {
+    accRefreshing[p.id] = false;
+  }
 }
 
-async function pgLogin(pid: string) {
-  pgBusy.value = true;
+async function accountLogin(p: Provider) {
+  const form = getLoginForm(p.id);
+  accLoginBusy[p.id] = true;
   try {
-    await post(`/api/providers/${pid}/account/login`, pgLoginForm);
-    pgLoginForm.password = '';
-    await refreshPg(pid);
-    msg.success('PixelGate 登录成功');
+    const payload = form.mode === 'credential'
+      ? { credential: form.credential }
+      : { username: form.username, email: form.username, password: form.password };
+    await post(`/api/providers/${p.id}/account/login`, payload);
+    form.password = '';
+    form.credential = '';
+    await refreshAccount(p);
+    msg.success(`${p.name} 登录成功`);
   } catch (err: any) {
     msg.error(err.message || '登录失败');
   } finally {
-    pgBusy.value = false;
+    accLoginBusy[p.id] = false;
   }
 }
 
-async function pgLogout(pid: string) {
-  await post(`/api/providers/${pid}/account/logout`);
-  await refreshPg(pid);
-  msg.info('已退出账号');
+async function accountLinuxDoLogin(p: Provider) {
+  accOAuthBusy[p.id] = true;
+  try {
+    await post(`/api/providers/${p.id}/account/oauth-linuxdo`);
+    await refreshAccount(p);
+    msg.success(`${p.name} Linux DO 登录成功`);
+  } catch (err: any) {
+    const text = err?.message || 'Linux DO 登录未完成';
+    if (text.includes('取消') || text.includes('已关闭')) msg.info(text);
+    else msg.error(text);
+  } finally {
+    accOAuthBusy[p.id] = false;
+  }
 }
 
-async function pgCheckin(pid: string) {
+async function cancelLinuxDoLogin(p: Provider) {
+  await post(`/api/providers/${p.id}/account/oauth-cancel`).catch(() => null);
+}
+
+async function accountLogout(p: Provider) {
+  await post(`/api/providers/${p.id}/account/logout`);
+  delete quotaResults[p.id];
+  await refreshAccount(p);
+  msg.info(`已退出 ${p.name} 账号`);
+}
+
+async function accountCheckin(p: Provider) {
+  accCheckinBusy[p.id] = true;
   try {
-    const r = await post(`/api/providers/${pid}/account/checkin`);
-    msg.success(r.message || `签到成功！获得 ${r.amount || ''} 点赠额`);
-    await refreshPg(pid);
+    const r = await post(`/api/providers/${p.id}/account/checkin`);
+    msg.success(r.message || '签到成功');
+    await refreshAccount(p);
   } catch (err: any) {
     msg.warning(err.message || '签到失败');
+  } finally {
+    accCheckinBusy[p.id] = false;
   }
 }
 
-async function pgCreateKey(pid: string) {
+async function mengmaDraw(p: Provider) {
+  accDrawBusy[p.id] = true;
   try {
-    const r = await post(`/api/providers/${pid}/account/keys`, { name: 'pixelcraft' });
+    const r = await post(`/api/providers/${p.id}/account/draw`);
+    msg.success(r.message || '盲盒已开启');
+    await refreshAccount(p);
+  } catch (err: any) {
+    msg.warning(err.message || '开盒失败');
+  } finally {
+    accDrawBusy[p.id] = false;
+  }
+}
+
+async function accountCreateKey(p: Provider) {
+  try {
+    const r = await post(`/api/providers/${p.id}/account/keys`, { name: 'lumina-studio' });
     await studio.refreshProviders();
     msg.success(`已新建并启用密钥（尾号 ${r.keyTail}）`);
   } catch (err: any) {
@@ -679,7 +918,7 @@ onMounted(() => {
   proxyForm.url = studio.proxy.url;
   proxyForm.enabled = studio.proxy.enabled;
   for (const p of studio.providers) {
-    if (p.options.account === 'pixelgate') refreshPg(p.id);
+    if (accountDriverOf(p)) refreshAccount(p);
   }
 });
 </script>
@@ -741,6 +980,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .pv-feedback.ok { background: rgba(16, 185, 129, 0.14); color: #34d399; }

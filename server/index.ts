@@ -14,7 +14,7 @@ import {
   listProviders, getProvider, publicProvider, listModels, getModel,
   testProvider, discoverModels, queryQuota, type ModelCaps,
 } from './providers.ts';
-import { accountAction, HttpError } from './account.ts';
+import { accountAction, resolveAccountDriver, HttpError } from './account.ts';
 import {
   queryImages, getImage, facets, syncOutDir, trashImages, restoreImages, purgeImages,
   thumbnailFor, saveRef,
@@ -195,12 +195,33 @@ app.post('/api/providers/:id/discover', wrap(async (req, res) => {
 app.get('/api/providers/:id/quota', wrap(async (req, res) => {
   const p = getProvider(String(req.params.id));
   if (!p) throw new HttpError(404, '供应商不存在');
-  if (p.options.account === 'pixelgate') {
+  const driver = resolveAccountDriver(p);
+  if (driver) {
     try {
       const acc = await accountAction(p.id, 'account', 'GET', null);
-      return res.json({ supported: true, account: true, balance: acc.balance, unit: '点', detail: acc.detail, user: acc.user, text: p.options.quotaText || '' });
+      return res.json({
+        supported: true,
+        account: true,
+        driver,
+        balance: acc.balance,
+        unit: acc.unit || '',
+        currencyPrefix: acc.currencyPrefix || '',
+        checkedInToday: acc.checkedInToday,
+        streakDays: acc.streakDays,
+        chances: acc.chances,
+        detail: acc.detail,
+        user: acc.user,
+        username: acc.username,
+        text: p.options.quotaText || '',
+      });
     } catch (e: any) {
-      return res.json({ supported: false, text: e.message || '未登录' });
+      // 若该通道同时配置了 API Key 级别的额度接口（如 mengmaai 的 /v1/usage），未登录时优雅回退查询余额
+      if (p.options.quotaPath && p.apiKey) {
+        try {
+          return res.json(await queryQuota(p));
+        } catch { /* fall through */ }
+      }
+      return res.json({ supported: false, text: e.message || '未登录账号' });
     }
   }
   res.json(await queryQuota(p));
@@ -771,7 +792,11 @@ if (fs.existsSync(WEB_DIST)) {
       if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
     },
   }));
-  app.get(/^\/(?!api\/|files\/).*/, (_req, res) => {
+  // 缺失的构建产物（如重建前的旧 hash chunk）必须返回 404，不能回退成 index.html 导致 MIME 报错
+  app.get(/^\/assets\//, (_req, res) => {
+    res.status(404).type('text/plain').send('Asset not found (stale build chunk)');
+  });
+  app.get(/^\/(?!api\/|files\/|assets\/).*/, (_req, res) => {
     res.sendFile(path.join(WEB_DIST, 'index.html'), {
       headers: { 'Cache-Control': 'no-cache' },
     });

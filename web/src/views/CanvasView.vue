@@ -277,7 +277,13 @@
                     <b>生图节点</b>
                     <span v-if="node.refNodeIds?.length" class="pill-tag">{{ node.refNodeIds.length }} 参考图</span>
                   </div>
-                  <button class="g-del" @pointerdown.stop @click="deleteNodes([node.id])">×</button>
+                  <div class="pn-head-ops" @pointerdown.stop>
+                    <button type="button" class="pn-tpl-btn" title="从提示词模板填入" @click="openTemplatePicker(node)">
+                      <BookMarked :size="12" />
+                      <span>模板</span>
+                    </button>
+                    <button class="g-del" @click="deleteNodes([node.id])">×</button>
+                  </div>
                 </div>
                 <div class="pn-body" @pointerdown.stop="bringToFront(node)">
                   <div class="pn-row">
@@ -469,6 +475,76 @@
         </template>
       </n-modal>
 
+      <!-- 弹窗：选择提示词模板填入生图节点 -->
+      <n-modal v-model:show="showTemplates" preset="card" title="选择提示词模板" style="width: min(740px, 92vw)">
+        <div class="tpl-modal-body">
+          <div class="tpl-toolbar">
+            <n-input v-model:value="tplSearch" placeholder="搜索模板标题、分类或内容…" size="small" clearable style="flex: 1" />
+            <n-checkbox v-if="tplTargetNode?.prompt?.trim()" v-model:checked="tplAppendMode" size="small">
+              追加到末尾
+            </n-checkbox>
+          </div>
+          <div v-if="tplCategories.length > 1" class="tpl-cats">
+            <button
+              type="button"
+              class="tpl-cat-pill"
+              :class="{ active: !tplCategory }"
+              @click="tplCategory = ''"
+            >
+              全部 ({{ templates.length }})
+            </button>
+            <button
+              v-for="cat in tplCategories"
+              :key="cat.name"
+              type="button"
+              class="tpl-cat-pill"
+              :class="{ active: tplCategory === cat.name }"
+              @click="tplCategory = cat.name"
+            >
+              {{ cat.name }} ({{ cat.count }})
+            </button>
+          </div>
+          <div v-if="!filteredTemplates.length" class="tpl-empty muted-3">
+            {{ templates.length ? '没有匹配的提示词模板' : '暂无提示词模板，可在「提示词」页面新建' }}
+          </div>
+          <div v-else class="tpl-list">
+            <div v-for="tpl in filteredTemplates" :key="tpl.id" class="tpl-card" @click="pickTemplate(tpl)">
+              <div class="tpl-head">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0">
+                  <b class="tpl-title">{{ tpl.title }}</b>
+                  <n-tag v-if="tpl.favorite" size="tiny" type="warning" :bordered="false">收藏</n-tag>
+                  <n-tag v-if="extractVars(tpl.content).length" size="tiny" type="info" :bordered="false">
+                    {{ extractVars(tpl.content).length }} 变量
+                  </n-tag>
+                </div>
+                <n-tag size="tiny" :bordered="false">{{ tpl.category || '默认' }}</n-tag>
+              </div>
+              <div class="muted line-clamp-2" style="font-size: 12px">{{ tpl.content }}</div>
+            </div>
+          </div>
+        </div>
+      </n-modal>
+
+      <!-- 弹窗：模板变量替换 -->
+      <n-modal v-model:show="showVarModal" preset="card" :title="`填充变量 · ${activeTpl?.title || ''}`" style="width: 520px">
+        <div style="display:flex; flex-direction:column; gap:10px">
+          <div v-for="v in tplVars" :key="v">
+            <div style="font-size: 12px; font-weight:600; margin-bottom:4px">{{ v }}</div>
+            <n-input v-model:value="varValues[v]" :placeholder="`输入 ${v}`" @keydown.enter="applyTemplate" />
+          </div>
+          <div>
+            <div class="muted" style="font-size: 12px; margin-bottom:4px">预览效果</div>
+            <div class="tpl-preview-box">{{ renderedTemplate }}</div>
+          </div>
+        </div>
+        <template #footer>
+          <div style="display:flex; justify-content:flex-end; gap:8px">
+            <n-button size="small" @click="showVarModal = false">取消</n-button>
+            <n-button size="small" type="primary" @click="applyTemplate">填入节点</n-button>
+          </div>
+        </template>
+      </n-modal>
+
       <!-- 快捷键帮助弹窗 -->
       <n-modal v-model:show="showHelp" preset="card" title="无限画布操作与快捷键" style="width: 460px">
         <div class="help-grid">
@@ -508,11 +584,11 @@ import {
   Plus, Pencil, Trash2, Images, Upload, Sparkles, StickyNote, FolderKanban,
   MousePointer2, Hand, ZoomIn, ZoomOut, Maximize2, Eye, X, Wand2, LayoutGrid, Copy,
   PanelLeftClose, PanelLeftOpen, Heart, Undo2, Redo2, Grid, Map as MapIcon,
-  HelpCircle, MoreHorizontal, Lock,
+  HelpCircle, MoreHorizontal, Lock, BookMarked,
 } from 'lucide-vue-next';
-import { get, post, put, del, fileToDataUrl } from '@/api';
+import { get, post, put, patch, del, fileToDataUrl } from '@/api';
 import { useStudioStore } from '@/stores/studio';
-import type { CanvasData, CanvasEdge, CanvasGroup, CanvasNode, CanvasRecord, ImageItem, RefItem, TaskItem } from '@/types';
+import type { CanvasData, CanvasEdge, CanvasGroup, CanvasNode, CanvasRecord, ImageItem, PromptTemplate, RefItem, TaskItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 
 defineOptions({ name: 'CanvasView' });
@@ -565,6 +641,94 @@ const showMinimap = ref(true);
 const showHelp = ref(false);
 const showRenameModal = ref(false);
 const renameDraft = ref('');
+const showTemplates = ref(false);
+const templates = ref<PromptTemplate[]>([]);
+const tplSearch = ref('');
+const tplCategory = ref('');
+const tplAppendMode = ref(false);
+const tplTargetNodeId = ref<string | null>(null);
+const showVarModal = ref(false);
+const activeTpl = ref<PromptTemplate | null>(null);
+const tplVars = ref<string[]>([]);
+const varValues = ref<Record<string, string>>({});
+
+const tplTargetNode = computed(() => (tplTargetNodeId.value ? nodeById(tplTargetNodeId.value) : undefined));
+
+const tplCategories = computed(() => {
+  const counts = new Map<string, number>();
+  for (const t of templates.value) {
+    const c = t.category || '默认';
+    counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  return [...counts.entries()].map(([name, count]) => ({ name, count }));
+});
+
+const filteredTemplates = computed(() => {
+  const kw = tplSearch.value.trim().toLowerCase();
+  return templates.value
+    .filter((t) => {
+      if (tplCategory.value && (t.category || '默认') !== tplCategory.value) return false;
+      if (kw && !t.title.toLowerCase().includes(kw) && !t.content.toLowerCase().includes(kw) && !(t.category || '').toLowerCase().includes(kw)) return false;
+      return true;
+    })
+    .sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
+});
+
+function extractVars(text: string): string[] {
+  const set = new Set<string>();
+  for (const m of text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) set.add(m[1].trim());
+  return [...set];
+}
+
+const renderedTemplate = computed(() => {
+  if (!activeTpl.value) return '';
+  return activeTpl.value.content.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, k) => varValues.value[k.trim()] || `{{${k.trim()}}}`);
+});
+
+async function openTemplatePicker(node: CanvasNode) {
+  tplTargetNodeId.value = node.id;
+  tplSearch.value = '';
+  tplCategory.value = '';
+  tplAppendMode.value = false;
+  try {
+    const r = await get('/api/prompts');
+    templates.value = r.items || [];
+  } catch (err: any) {
+    msg.error(err.message || '加载提示词模板失败');
+    return;
+  }
+  showTemplates.value = true;
+}
+
+function writePromptToNode(text: string, tpl?: PromptTemplate) {
+  const target = tplTargetNode.value;
+  if (!target) return;
+  const cur = (target.prompt || '').trim();
+  target.prompt = tplAppendMode.value && cur ? `${cur}\n${text}` : text;
+  if (tpl?.negative) target.negativePrompt = tpl.negative;
+  commitHistory();
+  if (tpl?.id) patch(`/api/prompts/${tpl.id}`, { bumpUse: true }).catch(() => {});
+  msg.success(tpl ? `已填入模板「${tpl.title}」` : '已填入提示词');
+}
+
+function pickTemplate(tpl: PromptTemplate) {
+  showTemplates.value = false;
+  const vars = extractVars(tpl.content);
+  if (vars.length) {
+    activeTpl.value = tpl;
+    tplVars.value = vars;
+    varValues.value = Object.fromEntries(vars.map((v) => [v, '']));
+    showVarModal.value = true;
+  } else {
+    writePromptToNode(tpl.content, tpl);
+  }
+}
+
+function applyTemplate() {
+  if (!activeTpl.value) return;
+  writePromptToNode(renderedTemplate.value, activeTpl.value);
+  showVarModal.value = false;
+}
 const spaceHeld = ref(false);
 const isPanning = ref(false);
 const resizingNodeId = ref<string | null>(null);
@@ -794,6 +958,9 @@ const ctxMenuOptions = computed(() => {
     opts.push({ label: '以此图创建生图节点', key: 'prompt-from-node' });
     opts.push({ label: '还原原始比例', key: 'restore-ratio' });
     opts.push({ type: 'divider', key: 'd-img' });
+  } else if (node.type === 'prompt') {
+    opts.push({ label: '选择提示词模板', key: 'pick-template' });
+    opts.push({ type: 'divider', key: 'd-pmt' });
   }
   opts.push(
     { label: '复制节点', key: 'duplicate-node' },
@@ -867,6 +1034,7 @@ function onCtxMenuSelect(key: string) {
   else if (key === 'reset-zoom') resetZoom();
   else if (node) {
     if (key === 'view-detail' && node.imageId) openNodeDetail(node.imageId);
+    else if (key === 'pick-template') openTemplatePicker(node);
     else if (key === 'prompt-from-node') addPromptNode([node]);
     else if (key === 'restore-ratio') restoreImageNodeRatio(node);
     else if (key === 'duplicate-node') duplicateSelected();
@@ -1787,6 +1955,7 @@ async function generateFromNode(node: CanvasNode) {
       modelId: m.id,
       providerId: pid || null,
       prompt: node.prompt.trim(),
+      negativePrompt: m.caps.negativePrompt && node.negativePrompt ? node.negativePrompt.trim() : '',
       params: { size: node.size || undefined, n: nodeBatchCount(node) },
       refs,
       source: 'canvas',
@@ -2559,8 +2728,38 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 13px;
   flex-shrink: 0;
+}
+
+.pn-head-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pn-tpl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.pn-tpl-btn:hover {
+  border-color: var(--pc-primary);
+  color: var(--pc-primary);
+  background: rgba(var(--pc-primary-rgb), 0.1);
 }
 
 .pn-body {
@@ -2758,5 +2957,98 @@ onUnmounted(() => {
   grid-template-columns: auto 1fr;
   gap: 8px 16px;
   font-size: 13px;
+}
+
+.tpl-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tpl-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tpl-cats {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tpl-cat-pill {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  color: var(--pc-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.tpl-cat-pill.active,
+.tpl-cat-pill:hover {
+  border-color: var(--pc-primary);
+  background: rgba(var(--pc-primary-rgb), 0.14);
+  color: var(--pc-primary);
+}
+
+.tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tpl-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-2);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease;
+}
+
+.tpl-card:hover {
+  border-color: var(--pc-primary);
+}
+
+.tpl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.tpl-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tpl-empty {
+  padding: 36px 0;
+  text-align: center;
+  font-size: 13px;
+}
+
+.tpl-preview-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-border);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
 }
 </style>
