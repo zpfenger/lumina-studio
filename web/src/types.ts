@@ -34,6 +34,7 @@ export interface ProviderOptions {
   maxN?: number;
   account?: string;
   quotaText?: string;
+  maxRefBytes?: number;
   extraBody?: Record<string, unknown>;
 }
 
