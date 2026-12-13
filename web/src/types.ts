@@ -270,6 +270,13 @@ export interface CanvasGroup {
   color: string;
 }
 
+export type CanvasEdgeStyle = 'bezier' | 'step' | 'straight';
+
+export interface CanvasEdgeMeta {
+  bend?: { x: number; y: number };
+  style?: CanvasEdgeStyle;
+}
+
 export interface CanvasEdge {
   id: string;
   from: string;
@@ -281,6 +288,7 @@ export interface CanvasData {
   nodes: CanvasNode[];
   groups: CanvasGroup[];
   edges?: CanvasEdge[];
+  edgeMeta?: Record<string, CanvasEdgeMeta>;
 }
 
 export interface CanvasRecord {

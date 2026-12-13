@@ -75,7 +75,7 @@
           <n-button size="small" type="primary" secondary @click="addPromptNode()">
             <template #icon><Sparkles :size="14" /></template>生图节点
           </n-button>
-          <n-button size="small" secondary @click="uploadRef?.click()">
+          <n-button size="small" secondary @click="pendingWireUpload = null; uploadRef?.click()">
             <template #icon><Upload :size="14" /></template>上传图
           </n-button>
           <input ref="uploadRef" type="file" accept="image/*" multiple hidden @change="onUploadLocal" />
@@ -123,29 +123,39 @@
           class="canvas-world"
           :style="{ transform: `translate(${Math.round(viewport.x)}px, ${Math.round(viewport.y)}px) scale(${viewport.zoom})` }"
         >
-          <!-- 连线层（支持点击断开 & 选中高亮上下游 & 生图流动动效 & 拖拽实时预览线） -->
+          <!-- 连线层（支持点击选中、右键菜单、悬停高亮、生图流动动效、实时拖拽预览线） -->
           <svg class="edges-svg">
-            <g v-for="e in computedEdges" :key="e.id" class="edge-group" @click.stop="removeEdge(e)">
-              <path :d="e.d" fill="none" stroke="transparent" stroke-width="14" style="cursor:pointer; pointer-events:stroke" />
+            <defs>
+              <marker id="cv-arrow-default" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="var(--pc-primary)" />
+              </marker>
+              <marker id="cv-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="var(--pc-accent)" />
+              </marker>
+            </defs>
+            <g
+              v-for="e in visibleEdges"
+              :key="e.id"
+              class="edge-group"
+              :class="{ selected: selectedEdgeId === e.id, hovered: hoveredEdgeId === e.id }"
+              @pointerenter="hoveredEdgeId = e.id"
+              @pointerleave="hoveredEdgeId === e.id && (hoveredEdgeId = null)"
+              @pointerdown.stop="onEdgePointerDown(e, $event)"
+              @contextmenu.stop.prevent="onEdgeContextMenu(e, $event)"
+            >
+              <title>点击选中连线（可改接端点、拖中点调弧度或按 Delete 删除）</title>
+              <path :d="e.d" fill="none" stroke="transparent" stroke-width="16" style="cursor:pointer; pointer-events:stroke" />
               <path
                 :d="e.d"
                 fill="none"
                 :class="{ 'edge-flowing': e.flowing }"
-                :stroke="e.flowing || e.highlighted ? 'var(--pc-accent)' : 'var(--pc-primary)'"
-                :stroke-width="e.flowing ? 3 : e.highlighted ? 3 : 2"
+                :stroke="e.flowing || e.highlighted || selectedEdgeId === e.id || hoveredEdgeId === e.id ? 'var(--pc-accent)' : 'var(--pc-primary)'"
+                :stroke-width="selectedEdgeId === e.id ? 3.2 : hoveredEdgeId === e.id ? 3 : e.flowing || e.highlighted ? 2.8 : 2"
                 :stroke-dasharray="e.flowing ? '8 6' : e.isRef ? '6 4' : 'none'"
-                :opacity="e.flowing ? 0.96 : selectedIds.size ? (e.highlighted ? 1 : 0.28) : 0.72"
+                :marker-end="e.flowing || e.highlighted || selectedEdgeId === e.id || hoveredEdgeId === e.id ? 'url(#cv-arrow-accent)' : 'url(#cv-arrow-default)'"
+                :opacity="e.flowing || selectedEdgeId === e.id || hoveredEdgeId === e.id ? 0.98 : selectedIds.size ? (e.highlighted ? 1 : 0.28) : 0.78"
               />
             </g>
-            <!-- 正在拖拽建立的连线预览 -->
-            <path
-              v-if="wiringPreviewPath"
-              :d="wiringPreviewPath"
-              fill="none"
-              stroke="var(--pc-accent)"
-              stroke-width="2.5"
-              stroke-dasharray="5 4"
-            />
           </svg>
 
           <!-- 分组框层 -->
@@ -178,13 +188,15 @@
           <div
             v-for="node in sortedNodes"
             :key="node.id"
+            :data-node-id="node.id"
             class="cv-node"
             :class="[
               `type-${node.type}`,
               {
                 selected: selectedIds.has(node.id),
                 related: !selectedIds.has(node.id) && relatedNodeIds.has(node.id),
-                'wire-target': wiring && node.type === 'prompt',
+                'wire-target': isWireCandidateNode(node),
+                'wire-target-hover': wiring?.hoverNodeId === node.id,
                 locked: node.locked,
                 'is-generating': node.type === 'prompt' && isNodeGenerating(node),
               },
@@ -233,10 +245,16 @@
                   {{ selectedImageOrder(node.id) }}
                 </span>
               </div>
-              <!-- 右侧输出连线端口：拖到任意生图节点即可设为参考图 -->
+              <!-- 左侧输入连线端口 -->
+              <div
+                class="port port-in port-subtle"
+                title="接收连线"
+                @pointerdown.stop
+              />
+              <!-- 右侧输出连线端口：拖到目标节点连线，或松开在空白处选择新建节点 -->
               <div
                 class="port port-out"
-                title="拖拽连线到「生图节点」作为参考图"
+                title="拖拽连线到节点，或在空白处松开新建节点"
                 @pointerdown.stop="startWire(node, $event)"
               />
               <span v-if="resizingNodeId === node.id" class="resize-dim-pill mono">{{ node.w }} × {{ nodeHeight(node) }}</span>
@@ -245,6 +263,16 @@
 
             <!-- 备注/文本节点 -->
             <template v-else-if="node.type === 'note'">
+              <div
+                class="port port-in port-subtle"
+                title="接收连线"
+                @pointerdown.stop
+              />
+              <div
+                class="port port-out port-subtle"
+                title="拖拽连线到节点，或在空白处松开新建节点"
+                @pointerdown.stop="startWire(node, $event)"
+              />
               <div class="note-node" :style="{ background: noteBg(node.color) }">
                 <div class="note-head">
                   <span>文本备注</span>
@@ -267,10 +295,15 @@
 
             <!-- 提示词生图节点 -->
             <template v-else-if="node.type === 'prompt'">
-              <!-- 左侧输入端口（接收参考图连线） -->
-              <div class="port port-in" title="接收参考图连线" @pointerup.stop="finishWireOn(node)" />
-              <div class="port-gen-out" title="生成结果自动落在此侧" />
-              <div class="prompt-node" @pointerup="wiring && finishWireOn(node)">
+              <!-- 左侧输入端口（接收参考图/备注连线） -->
+              <div class="port port-in" title="接收参考图或备注连线" @pointerdown.stop />
+              <!-- 右侧输出端口（可拉出连线新建下游节点，生成结果也自动落在此侧） -->
+              <div
+                class="port port-out port-gen-out"
+                title="拖拽连线到其他节点，或在空白处松开新建节点"
+                @pointerdown.stop="startWire(node, $event)"
+              />
+              <div class="prompt-node">
                 <div class="pn-head">
                   <div style="display:flex; align-items:center; gap:6px; min-width:0">
                     <Sparkles :size="14" style="color:var(--pc-primary); flex-shrink:0" />
@@ -348,6 +381,76 @@
             </template>
           </div>
 
+          <!-- 高层连线交互覆盖层：选中连线的端点改接手柄、中点调弧手柄、拖拽中/菜单锚定预览线 -->
+          <svg v-if="selectedEdge || wiringPreviewPath" class="edges-overlay-svg">
+            <template v-if="selectedEdge && !isEdgeHiddenByWiring(selectedEdge.id)">
+              <path
+                :d="selectedEdge.d"
+                fill="none"
+                stroke="var(--pc-accent)"
+                stroke-width="3.2"
+                :stroke-dasharray="selectedEdge.isRef ? '6 4' : 'none'"
+                opacity="0.95"
+                class="edge-selected-glow"
+              />
+              <!-- 起点改接手柄 -->
+              <g
+                class="edge-handle edge-end-handle"
+                :transform="`translate(${selectedEdge.x1}, ${selectedEdge.y1}) scale(${edgeHandleScale})`"
+                @pointerdown.stop="startReconnectEdge(selectedEdge, 'from', $event)"
+              >
+                <title>拖动改接起点节点</title>
+                <circle r="13" fill="transparent" />
+                <circle r="6.5" class="edge-handle-ring from" />
+                <circle r="2.4" class="edge-handle-core" />
+              </g>
+              <!-- 终点改接手柄 -->
+              <g
+                class="edge-handle edge-end-handle"
+                :transform="`translate(${selectedEdge.x2}, ${selectedEdge.y2}) scale(${edgeHandleScale})`"
+                @pointerdown.stop="startReconnectEdge(selectedEdge, 'to', $event)"
+              >
+                <title>拖动改接目标节点（拖到空白处可新建或断开）</title>
+                <circle r="13" fill="transparent" />
+                <circle r="6.5" class="edge-handle-ring to" />
+                <circle r="2.4" class="edge-handle-core" />
+              </g>
+              <!-- 中点弧度调节手柄 -->
+              <g
+                class="edge-handle edge-bend-handle"
+                :class="{ bent: selectedEdge.hasBend }"
+                :transform="`translate(${selectedEdge.midX}, ${selectedEdge.midY}) scale(${edgeHandleScale})`"
+                @pointerdown.stop="startBendEdge(selectedEdge, $event)"
+                @dblclick.stop="resetEdgeBend(selectedEdge.id)"
+              >
+                <title>拖动调节连线弧度（双击重置为默认）</title>
+                <circle r="14" fill="transparent" />
+                <rect x="-5.5" y="-5.5" width="11" height="11" rx="3" transform="rotate(45)" class="edge-bend-diamond" />
+              </g>
+            </template>
+
+            <!-- 正在拖拽建立/改接的连线预览（含松开弹出节点选择器时的锚定虚线） -->
+            <template v-if="wiringPreviewPath">
+              <path
+                :d="wiringPreviewPath"
+                fill="none"
+                stroke="var(--pc-accent)"
+                stroke-width="2.6"
+                stroke-dasharray="6 4"
+                class="edge-flowing"
+              />
+              <circle
+                v-if="wiringPreviewEnd"
+                :cx="wiringPreviewEnd.x"
+                :cy="wiringPreviewEnd.y"
+                :r="5.5 * edgeHandleScale"
+                fill="var(--pc-accent)"
+                stroke="var(--pc-bg-elevated)"
+                :stroke-width="2 * edgeHandleScale"
+              />
+            </template>
+          </svg>
+
           <!-- 拖拽对齐吸附辅助线 -->
           <svg v-if="snapGuides.length" class="guides-svg">
             <line
@@ -376,6 +479,101 @@
             height: `${Math.abs(marquee.y2 - marquee.y1)}px`,
           }"
         />
+
+        <!-- 选中连线的浮空快捷调节条（屏幕坐标，任意缩放都保持清晰可点） -->
+        <div
+          v-if="selectedEdgeFloatingStyle && selectedEdge && !wiring && !wireDropMenu.show"
+          class="edge-floating-bar glass-panel"
+          :style="selectedEdgeFloatingStyle"
+          @pointerdown.stop
+        >
+          <button
+            type="button"
+            class="efb-btn"
+            :class="{ active: selectedEdge.style === 'bezier' }"
+            title="贝塞尔曲线"
+            @click="setEdgeStyle(selectedEdge.id, 'bezier')"
+          >曲线</button>
+          <button
+            type="button"
+            class="efb-btn"
+            :class="{ active: selectedEdge.style === 'step' }"
+            title="直角折线"
+            @click="setEdgeStyle(selectedEdge.id, 'step')"
+          >折线</button>
+          <button
+            type="button"
+            class="efb-btn"
+            :class="{ active: selectedEdge.style === 'straight' }"
+            title="直线"
+            @click="setEdgeStyle(selectedEdge.id, 'straight')"
+          >直线</button>
+          <div class="efb-sep" />
+          <button
+            v-if="selectedEdge.hasBend"
+            type="button"
+            class="efb-btn icon-only"
+            title="重置连线弧度"
+            @click="resetEdgeBend(selectedEdge.id)"
+          ><RotateCcw :size="12" /></button>
+          <button
+            type="button"
+            class="efb-btn danger icon-only"
+            title="删除连线 (Delete)"
+            @click="removeEdge(selectedEdge)"
+          ><Trash2 :size="12" /></button>
+        </div>
+
+        <!-- 拖线松开在空白处时的新建节点选择弹窗 -->
+        <transition name="fade">
+          <div
+            v-if="wireDropMenu.show"
+            class="wire-drop-menu glass-panel"
+            :style="wireDropMenuStyle"
+            @pointerdown.stop
+            @wheel.stop
+          >
+            <div class="wdm-head">
+              <div class="wdm-title">
+                <Sparkles :size="13" style="color:var(--pc-accent); flex-shrink:0" />
+                <span>{{ wireDropMenu.reconnectEdge ? '改接连线到新节点' : `从「${nodeShortLabel(wireDropMenu.fromId)}」新建节点` }}</span>
+              </div>
+              <button type="button" class="wdm-close" title="取消 (Esc)" @click="closeWireDropMenu">
+                <X :size="13" />
+              </button>
+            </div>
+            <div class="wdm-list">
+              <button
+                v-for="(opt, idx) in wireDropOptions"
+                :key="opt.key"
+                type="button"
+                class="wdm-item"
+                :class="[`tone-${opt.tone}`, { active: wireDropMenu.activeIdx === idx }]"
+                @pointerenter="wireDropMenu.activeIdx = idx"
+                @click="selectWireDropOption(opt.key)"
+              >
+                <span class="wdm-icon" :class="`tone-${opt.tone}`">
+                  <Sparkles v-if="opt.icon === 'sparkles'" :size="14" />
+                  <BookMarked v-else-if="opt.icon === 'template'" :size="14" />
+                  <Wand2 v-else-if="opt.icon === 'iterate'" :size="14" />
+                  <StickyNote v-else-if="opt.icon === 'note'" :size="14" />
+                  <Upload v-else-if="opt.icon === 'upload'" :size="14" />
+                  <Unlink v-else :size="14" />
+                </span>
+                <span class="wdm-copy">
+                  <span class="wdm-label-row">
+                    <b>{{ opt.label }}</b>
+                    <span v-if="opt.badge" class="wdm-badge">{{ opt.badge }}</span>
+                  </span>
+                  <span class="wdm-desc">{{ opt.desc }}</span>
+                </span>
+              </button>
+            </div>
+            <div class="wdm-foot muted-3">
+              <span>↑↓ 选择 · Enter 确认 · Esc 取消</span>
+            </div>
+          </div>
+        </transition>
       </div>
 
       <!-- 可交互小地图（Mini-map，支持点击与连续拖拽平移） -->
@@ -424,7 +622,7 @@
         </svg>
       </div>
 
-      <!-- 底部选中浮动操作栏 -->
+      <!-- 底部选中浮动操作栏（节点 / 连线） -->
       <transition name="fade">
         <div v-if="selectedIds.size > 0" class="selection-dock glass-panel">
           <span class="sel-count">已选 {{ selectedIds.size }} 项</span>
@@ -448,6 +646,36 @@
           </n-button>
           <n-button size="small" secondary type="error" @click="deleteNodes([...selectedIds])">
             <template #icon><Trash2 :size="14" /></template>删除
+          </n-button>
+        </div>
+        <div v-else-if="selectedEdge && !wiring && !wireDropMenu.show" class="selection-dock glass-panel">
+          <span class="sel-count">{{ selectedEdge.isRef ? '参考图连线' : '关联连线' }}</span>
+          <span class="edge-dock-route">{{ nodeShortLabel(selectedEdge.from) }} → {{ nodeShortLabel(selectedEdge.to) }}</span>
+          <span class="muted-3 edge-dock-tip">拖两端圆点可改接 · 拖中点可调弧度</span>
+          <div class="tb-sep" />
+          <n-button
+            size="small"
+            :type="selectedEdge.style === 'bezier' ? 'primary' : 'default'"
+            secondary
+            @click="setEdgeStyle(selectedEdge.id, 'bezier')"
+          >曲线</n-button>
+          <n-button
+            size="small"
+            :type="selectedEdge.style === 'step' ? 'primary' : 'default'"
+            secondary
+            @click="setEdgeStyle(selectedEdge.id, 'step')"
+          >折线</n-button>
+          <n-button
+            size="small"
+            :type="selectedEdge.style === 'straight' ? 'primary' : 'default'"
+            secondary
+            @click="setEdgeStyle(selectedEdge.id, 'straight')"
+          >直线</n-button>
+          <n-button v-if="selectedEdge.hasBend" size="small" secondary @click="resetEdgeBend(selectedEdge.id)">
+            <template #icon><RotateCcw :size="13" /></template>重置弧度
+          </n-button>
+          <n-button size="small" secondary type="error" @click="removeEdge(selectedEdge)">
+            <template #icon><Trash2 :size="14" /></template>删除连线
           </n-button>
         </div>
       </transition>
@@ -554,14 +782,14 @@
           <b>拖动节点</b><span>自动显示对齐吸附线（按住 Alt 暂时关闭吸附）</span>
           <b>空白处拖拽</b><span>框选多个节点</span>
           <b>节点右下角</b><span>拖拽调整大小（图片默认锁定比例，按住 Shift 自由调整）</span>
-          <b>拖拽图片右侧圆点</b><span>连线到「生图节点」设为参考图</span>
-          <b>点击连线</b><span>断开连接</span>
+          <b>拖拽节点右侧圆点</b><span>连线到其他节点，或松开在空白处弹出新建节点菜单</span>
+          <b>点击 / 右键连线</b><span>选中连线，可拖动两端改接节点、拖动中点调节弧度、切换线型或删除</span>
           <b>双击图片节点</b><span>全屏查看大图并左右切换</span>
           <b>Ctrl + Z / Ctrl + Shift + Z</b><span>撤销 / 重做</span>
           <b>Ctrl + A</b><span>全选节点</span>
           <b>Ctrl + C / Ctrl + V</b><span>复制粘贴节点 / 粘贴剪贴板图片</span>
           <b>F</b><span>缩放并居中适应全部内容</span>
-          <b>Delete / Backspace</b><span>删除选中节点或分组</span>
+          <b>Delete / Backspace</b><span>删除选中节点、连线或分组</span>
         </div>
       </n-modal>
     </div>
@@ -585,11 +813,14 @@ import {
   Plus, Pencil, Trash2, Images, Upload, Sparkles, StickyNote, FolderKanban,
   MousePointer2, Hand, ZoomIn, ZoomOut, Maximize2, Eye, X, Wand2, LayoutGrid, Copy,
   PanelLeftClose, PanelLeftOpen, Heart, Undo2, Redo2, Grid, Map as MapIcon,
-  HelpCircle, MoreHorizontal, Lock, BookMarked,
+  HelpCircle, MoreHorizontal, Lock, BookMarked, RotateCcw, Unlink,
 } from 'lucide-vue-next';
 import { get, post, put, patch, del, fileToDataUrl } from '@/api';
 import { useStudioStore } from '@/stores/studio';
-import type { CanvasData, CanvasEdge, CanvasGroup, CanvasNode, CanvasRecord, ImageItem, PromptTemplate, RefItem, TaskItem } from '@/types';
+import type {
+  CanvasData, CanvasEdge, CanvasEdgeMeta, CanvasEdgeStyle, CanvasGroup, CanvasNode,
+  CanvasRecord, ImageItem, PromptTemplate, RefItem, TaskItem,
+} from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 
 defineOptions({ name: 'CanvasView' });
@@ -634,8 +865,11 @@ const viewport = ref({ x: 80, y: 80, zoom: 1 });
 const nodes = ref<CanvasNode[]>([]);
 const groups = ref<CanvasGroup[]>([]);
 const edges = ref<CanvasEdge[]>([]);
+const edgeMeta = ref<Record<string, CanvasEdgeMeta>>({});
 const selectedIds = ref<Set<string>>(new Set());
 const selectedGroupId = ref<string | null>(null);
+const selectedEdgeId = ref<string | null>(null);
+const hoveredEdgeId = ref<string | null>(null);
 const toolMode = ref<'select' | 'pan'>('select');
 const bgMode = ref<'dots' | 'grid' | 'blank'>('dots');
 const showMinimap = ref(true);
@@ -734,12 +968,13 @@ const spaceHeld = ref(false);
 const isPanning = ref(false);
 const resizingNodeId = ref<string | null>(null);
 const snapGuides = ref<{ orientation: 'v' | 'h'; pos: number; start: number; end: number }[]>([]);
-const ctxMenu = ref<{ show: boolean; x: number; y: number; worldPos: { x: number; y: number }; nodeId: string | null }>({
+const ctxMenu = ref<{ show: boolean; x: number; y: number; worldPos: { x: number; y: number }; nodeId: string | null; edgeId: string | null }>({
   show: false,
   x: 0,
   y: 0,
   worldPos: { x: 0, y: 0 },
   nodeId: null,
+  edgeId: null,
 });
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
@@ -752,7 +987,7 @@ const canUndo = computed(() => historyIdx.value > 0);
 const canRedo = computed(() => historyIdx.value >= 0 && historyIdx.value < history.value.length - 1);
 
 function snapshot(): string {
-  return JSON.stringify({ nodes: nodes.value, groups: groups.value, edges: edges.value });
+  return JSON.stringify({ nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value });
 }
 
 function resetHistory() {
@@ -779,7 +1014,10 @@ function restoreSnapshot(snap: string) {
     nodes.value = parsed.nodes || [];
     groups.value = parsed.groups || [];
     edges.value = parsed.edges || [];
+    edgeMeta.value = parsed.edgeMeta && typeof parsed.edgeMeta === 'object' ? parsed.edgeMeta : {};
     selectedIds.value = new Set();
+    selectedEdgeId.value = null;
+    closeWireDropMenu();
     scheduleSave();
   } catch { /* ignore */ }
 }
@@ -820,7 +1058,10 @@ function onCanvasMore(key: string) {
         nodes.value = [];
         groups.value = [];
         edges.value = [];
+        edgeMeta.value = {};
         selectedIds.value = new Set();
+        selectedEdgeId.value = null;
+        closeWireDropMenu();
         commitHistory();
       },
     });
@@ -829,7 +1070,7 @@ function onCanvasMore(key: string) {
 
 function exportJson() {
   const cur = canvases.value.find((c) => c.id === activeCanvasId.value);
-  const blob = new Blob([JSON.stringify({ name: cur?.name || 'canvas', viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ name: cur?.name || 'canvas', viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value }, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -846,7 +1087,10 @@ async function onImportJson(e: Event) {
     if (Array.isArray(parsed.nodes)) nodes.value = parsed.nodes;
     if (Array.isArray(parsed.groups)) groups.value = parsed.groups;
     if (Array.isArray(parsed.edges)) edges.value = parsed.edges;
+    edgeMeta.value = parsed.edgeMeta && typeof parsed.edgeMeta === 'object' ? parsed.edgeMeta : {};
     if (parsed.viewport) viewport.value = parsed.viewport;
+    selectedEdgeId.value = null;
+    closeWireDropMenu();
     commitHistory();
     msg.success('画布导入成功');
   } catch {
@@ -939,6 +1183,25 @@ function restoreImageNodeRatio(node: CanvasNode) {
 }
 
 const ctxMenuOptions = computed(() => {
+  const eidTarget = ctxMenu.value.edgeId;
+  if (eidTarget) {
+    const edge = computedEdges.value.find((x) => x.id === eidTarget);
+    if (!edge) return [];
+    const opts: any[] = [
+      { label: `${edge.style === 'bezier' ? '✓ ' : ''}线型：贝塞尔曲线`, key: 'edge-style-bezier' },
+      { label: `${edge.style === 'step' ? '✓ ' : ''}线型：直角折线`, key: 'edge-style-step' },
+      { label: `${edge.style === 'straight' ? '✓ ' : ''}线型：直线`, key: 'edge-style-straight' },
+    ];
+    if (edge.hasBend) opts.push({ label: '重置连线弧度', key: 'edge-reset-bend' });
+    opts.push(
+      { type: 'divider', key: 'd-edge-nav' },
+      { label: `选中上游：${nodeShortLabel(edge.from)}`, key: 'edge-select-from' },
+      { label: `选中下游：${nodeShortLabel(edge.to)}`, key: 'edge-select-to' },
+      { type: 'divider', key: 'd-edge-del' },
+      { label: '删除连线', key: 'edge-delete' },
+    );
+    return opts;
+  }
   const nidTarget = ctxMenu.value.nodeId;
   if (!nidTarget) {
     return [
@@ -975,16 +1238,20 @@ const ctxMenuOptions = computed(() => {
 });
 
 function onStageContextMenu(e: MouseEvent) {
+  closeWireDropMenu();
   ctxMenu.value = {
     show: true,
     x: e.clientX,
     y: e.clientY,
     worldPos: screenToWorld(e.clientX, e.clientY),
     nodeId: null,
+    edgeId: null,
   };
 }
 
 function onNodeContextMenu(node: CanvasNode, e: MouseEvent) {
+  closeWireDropMenu();
+  selectedEdgeId.value = null;
   if (!selectedIds.value.has(node.id)) {
     selectedIds.value = new Set([node.id]);
   }
@@ -994,12 +1261,40 @@ function onNodeContextMenu(node: CanvasNode, e: MouseEvent) {
     y: e.clientY,
     worldPos: screenToWorld(e.clientX, e.clientY),
     nodeId: node.id,
+    edgeId: null,
+  };
+}
+
+function onEdgeContextMenu(edge: ComputedEdgeItem, e: MouseEvent) {
+  closeWireDropMenu();
+  selectedIds.value = new Set();
+  selectedGroupId.value = null;
+  selectedEdgeId.value = edge.id;
+  ctxMenu.value = {
+    show: true,
+    x: e.clientX,
+    y: e.clientY,
+    worldPos: screenToWorld(e.clientX, e.clientY),
+    nodeId: null,
+    edgeId: edge.id,
   };
 }
 
 function onCtxMenuSelect(key: string) {
-  const { worldPos, nodeId } = ctxMenu.value;
+  const { worldPos, nodeId, edgeId } = ctxMenu.value;
   ctxMenu.value.show = false;
+  if (edgeId) {
+    const edge = computedEdges.value.find((x) => x.id === edgeId);
+    if (!edge) return;
+    if (key === 'edge-style-bezier') setEdgeStyle(edge.id, 'bezier');
+    else if (key === 'edge-style-step') setEdgeStyle(edge.id, 'step');
+    else if (key === 'edge-style-straight') setEdgeStyle(edge.id, 'straight');
+    else if (key === 'edge-reset-bend') resetEdgeBend(edge.id);
+    else if (key === 'edge-select-from') { selectedEdgeId.value = null; selectedIds.value = new Set([edge.from]); }
+    else if (key === 'edge-select-to') { selectedEdgeId.value = null; selectedIds.value = new Set([edge.to]); }
+    else if (key === 'edge-delete') removeEdge(edge);
+    return;
+  }
   const node = nodeId ? nodeById(nodeId) : undefined;
   if (key === 'add-prompt') addPromptNode([], { x: worldPos.x - 175, y: worldPos.y - 130 });
   else if (key === 'add-note') addNoteNode(worldPos);
@@ -1118,7 +1413,167 @@ function nodeById(id: string) { return nodes.value.find((n) => n.id === id); }
 function maxZ() { return nodes.value.reduce((m, n) => Math.max(m, n.z || 1), 1); }
 function nid(prefix = 'n_') { return prefix + Math.random().toString(36).slice(2, 10); }
 
-/* 连线与上下游高亮 */
+function nodeShortLabel(id: string) {
+  const n = nodeById(id);
+  if (!n) return '节点';
+  if (n.type === 'prompt') return n.prompt?.trim() ? `生图·${n.prompt.trim().slice(0, 10)}` : '生图节点';
+  if (n.type === 'note') return n.text?.trim() ? `备注·${n.text.trim().slice(0, 10)}` : '文本备注';
+  return (n.title || n.file || '参考图').slice(0, 12);
+}
+
+function focusCanvasRoot() {
+  (stageRef.value?.parentElement as HTMLElement | null)?.focus?.();
+}
+
+function focusNodeTextarea(nodeId: string) {
+  nextTick(() => {
+    const el = stageRef.value?.querySelector(`[data-node-id="${nodeId}"] textarea`) as HTMLTextAreaElement | null;
+    el?.focus();
+  });
+}
+
+/* 连线、弧度几何、选中与上下游高亮 */
+interface ComputedEdgeItem {
+  id: string;
+  from: string;
+  to: string;
+  isRef: boolean;
+  style: CanvasEdgeStyle;
+  bend: { x: number; y: number };
+  hasBend: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  midX: number;
+  midY: number;
+  d: string;
+  highlighted: boolean;
+  flowing: boolean;
+}
+
+interface ReconnectEdgeBackup {
+  id: string;
+  from: string;
+  to: string;
+  isRef: boolean;
+  meta?: CanvasEdgeMeta;
+}
+
+interface WiringState {
+  mode: 'new' | 'reconnect-to' | 'reconnect-from';
+  fromId: string;
+  toId: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  startClientX: number;
+  startClientY: number;
+  hoverNodeId: string | null;
+  originalEdge?: ReconnectEdgeBackup;
+}
+
+interface WireDropOption {
+  key: string;
+  label: string;
+  desc: string;
+  badge?: string;
+  tone: 'primary' | 'accent' | 'amber' | 'emerald' | 'danger';
+  icon: 'sparkles' | 'template' | 'iterate' | 'note' | 'upload' | 'unlink';
+}
+
+function roundedPolylinePath(pts: { x: number; y: number }[], radius = 12): string {
+  if (pts.length < 2) return '';
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 1 || len2 < 1) {
+      d += ` L ${curr.x} ${curr.y}`;
+      continue;
+    }
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    const p1x = curr.x - (v1x / len1) * r;
+    const p1y = curr.y - (v1y / len1) * r;
+    const p2x = curr.x + (v2x / len2) * r;
+    const p2y = curr.y + (v2y / len2) * r;
+    d += ` L ${p1x} ${p1y} Q ${curr.x} ${curr.y} ${p2x} ${p2y}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${last.x} ${last.y}`;
+  return d;
+}
+
+function buildEdgeGeometry(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  style: CanvasEdgeStyle = 'bezier',
+  bend?: { x: number; y: number },
+) {
+  const bx = bend?.x || 0;
+  const by = bend?.y || 0;
+  const hasBend = Math.abs(bx) > 0.5 || Math.abs(by) > 0.5;
+  const mid0X = (x1 + x2) / 2;
+  const mid0Y = (y1 + y2) / 2;
+
+  if (style === 'straight') {
+    const midX = mid0X + bx;
+    const midY = mid0Y + by;
+    const d = hasBend
+      ? roundedPolylinePath([{ x: x1, y: y1 }, { x: midX, y: midY }, { x: x2, y: y2 }], 14)
+      : `M ${x1} ${y1} L ${x2} ${y2}`;
+    return { d, midX, midY, hasBend };
+  }
+
+  if (style === 'step') {
+    if (x2 >= x1 + 36 && Math.abs(by) <= 16) {
+      const mx = mid0X + bx;
+      const pts = [
+        { x: x1, y: y1 },
+        { x: mx, y: y1 },
+        { x: mx, y: y2 },
+        { x: x2, y: y2 },
+      ];
+      return { d: roundedPolylinePath(pts, 12), midX: mx, midY: mid0Y, hasBend };
+    }
+    const stub = 28;
+    const my = mid0Y + by;
+    const pts = [
+      { x: x1, y: y1 },
+      { x: x1 + stub, y: y1 },
+      { x: x1 + stub, y: my },
+      { x: x2 - stub, y: my },
+      { x: x2 - stub, y: y2 },
+      { x: x2, y: y2 },
+    ];
+    return { d: roundedPolylinePath(pts, 12), midX: mid0X, midY: my, hasBend };
+  }
+
+  // 默认贝塞尔曲线：使用 4/3 偏移使 t=0.5 精确穿过可拖动的中点手柄
+  const dx = Math.max(60, Math.abs(x2 - x1) * 0.45);
+  const k = 4 / 3;
+  const c1x = x1 + dx + bx * k;
+  const c1y = y1 + by * k;
+  const c2x = x2 - dx + bx * k;
+  const c2y = y2 + by * k;
+  return {
+    d: `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`,
+    midX: mid0X + bx,
+    midY: mid0Y + by,
+    hasBend,
+  };
+}
+
 const rawAllEdges = computed(() => {
   const list: { id: string; from: string; to: string; isRef: boolean }[] = edges.value.map((e) => ({ ...e, isRef: false }));
   for (const n of nodes.value) {
@@ -1141,8 +1596,8 @@ const relatedNodeIds = computed(() => {
   return rel;
 });
 
-const computedEdges = computed(() => {
-  const out: { id: string; from: string; to: string; isRef: boolean; d: string; highlighted: boolean; flowing: boolean }[] = [];
+const computedEdges = computed<ComputedEdgeItem[]>(() => {
+  const out: ComputedEdgeItem[] = [];
   for (const e of rawAllEdges.value) {
     const a = nodeById(e.from);
     const b = nodeById(e.to);
@@ -1153,52 +1608,583 @@ const computedEdges = computed(() => {
     const y1 = a.y + ah / 2;
     const x2 = b.x;
     const y2 = b.y + bh / 2;
-    const dx = Math.max(60, Math.abs(x2 - x1) * 0.45);
+    const meta = edgeMeta.value[e.id];
+    const style: CanvasEdgeStyle = meta?.style || 'bezier';
+    const bend = meta?.bend ? { x: meta.bend.x, y: meta.bend.y } : { x: 0, y: 0 };
+    const geom = buildEdgeGeometry(x1, y1, x2, y2, style, bend);
     const highlighted = selectedIds.value.has(e.from) || selectedIds.value.has(e.to);
     const flowing = (b.type === 'prompt' && isNodeGenerating(b)) || (a.type === 'prompt' && isNodeGenerating(a));
-    out.push({ ...e, d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`, highlighted, flowing });
+    out.push({
+      ...e,
+      style,
+      bend,
+      hasBend: geom.hasBend,
+      x1,
+      y1,
+      x2,
+      y2,
+      midX: geom.midX,
+      midY: geom.midY,
+      d: geom.d,
+      highlighted,
+      flowing,
+    });
   }
   return out;
 });
 
-function removeEdge(e: { id: string; from: string; to: string; isRef: boolean }) {
+const wiring = ref<WiringState | null>(null);
+const wireDropMenu = ref<{
+  show: boolean;
+  worldPos: { x: number; y: number };
+  fromId: string;
+  activeIdx: number;
+  reconnectEdge: ReconnectEdgeBackup | null;
+}>({
+  show: false,
+  worldPos: { x: 0, y: 0 },
+  fromId: '',
+  activeIdx: 0,
+  reconnectEdge: null,
+});
+const pendingWireUpload = ref<{
+  fromId: string;
+  worldPos: { x: number; y: number };
+  reconnectEdge: ReconnectEdgeBackup | null;
+} | null>(null);
+
+function isEdgeHiddenByWiring(edgeId: string) {
+  if (wiring.value?.originalEdge?.id === edgeId) return true;
+  if (wireDropMenu.value.show && wireDropMenu.value.reconnectEdge?.id === edgeId) return true;
+  return false;
+}
+
+const visibleEdges = computed(() => computedEdges.value.filter((e) => !isEdgeHiddenByWiring(e.id)));
+
+const selectedEdge = computed<ComputedEdgeItem | null>(() => {
+  if (!selectedEdgeId.value) return null;
+  return computedEdges.value.find((e) => e.id === selectedEdgeId.value) || null;
+});
+
+const edgeHandleScale = computed(() => 1 / Math.max(0.45, Math.min(1.6, viewport.value.zoom)));
+
+const selectedEdgeFloatingStyle = computed(() => {
+  const e = selectedEdge.value;
+  if (!e || isEdgeHiddenByWiring(e.id)) return null;
+  const sx = e.midX * viewport.value.zoom + viewport.value.x;
+  const sy = e.midY * viewport.value.zoom + viewport.value.y - 34;
+  const sw = stageRef.value?.clientWidth || 1000;
+  const sh = stageRef.value?.clientHeight || 700;
+  const left = Math.max(96, Math.min(sw - 96, sx));
+  const top = Math.max(66, Math.min(sh - 80, sy));
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+});
+
+function pruneEdgeMeta() {
+  const valid = new Set(rawAllEdges.value.map((e) => e.id));
+  const next: Record<string, CanvasEdgeMeta> = {};
+  for (const [k, v] of Object.entries(edgeMeta.value)) {
+    if (valid.has(k)) next[k] = v;
+  }
+  edgeMeta.value = next;
+}
+
+function setEdgeMeta(edgeId: string, patchMeta: Partial<CanvasEdgeMeta>, commit = true) {
+  const cur = edgeMeta.value[edgeId] || {};
+  const next: CanvasEdgeMeta = { ...cur, ...patchMeta };
+  if (next.bend && Math.abs(next.bend.x) < 0.5 && Math.abs(next.bend.y) < 0.5) {
+    delete next.bend;
+  }
+  if (next.style === 'bezier') {
+    delete next.style;
+  }
+  if (!next.bend && !next.style) {
+    const copy = { ...edgeMeta.value };
+    delete copy[edgeId];
+    edgeMeta.value = copy;
+  } else {
+    edgeMeta.value = { ...edgeMeta.value, [edgeId]: next };
+  }
+  if (commit) commitHistory();
+}
+
+function setEdgeStyle(edgeId: string, style: CanvasEdgeStyle) {
+  setEdgeMeta(edgeId, { style }, true);
+}
+
+function resetEdgeBend(edgeId: string) {
+  setEdgeMeta(edgeId, { bend: { x: 0, y: 0 } }, true);
+  msg.info('已重置连线弧度');
+}
+
+function removeEdgeRaw(e: { id: string; from: string; to: string; isRef: boolean }) {
   if (e.isRef) {
     const target = nodeById(e.to);
     if (target?.refNodeIds) target.refNodeIds = target.refNodeIds.filter((id) => id !== e.from);
   } else {
     edges.value = edges.value.filter((x) => x.id !== e.id);
   }
-  commitHistory();
-  msg.info('已断开连线');
+  if (edgeMeta.value[e.id]) {
+    const copy = { ...edgeMeta.value };
+    delete copy[e.id];
+    edgeMeta.value = copy;
+  }
+  if (selectedEdgeId.value === e.id) selectedEdgeId.value = null;
+  if (hoveredEdgeId.value === e.id) hoveredEdgeId.value = null;
 }
 
-/* 拖拽端口连线 */
-const wiring = ref<{ fromId: string; x1: number; y1: number; x2: number; y2: number } | null>(null);
+function removeEdge(e: { id: string; from: string; to: string; isRef: boolean }) {
+  removeEdgeRaw(e);
+  commitHistory();
+  msg.info('已删除连线');
+}
 
-const wiringPreviewPath = computed(() => {
-  if (!wiring.value) return '';
-  const { x1, y1, x2, y2 } = wiring.value;
-  const dx = Math.max(50, Math.abs(x2 - x1) * 0.45);
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+function onEdgePointerDown(e: ComputedEdgeItem, ev: PointerEvent) {
+  ctxMenu.value.show = false;
+  closeWireDropMenu();
+  if (ev.button === 1 || toolMode.value === 'pan' || spaceHeld.value) return onStageDown(ev);
+  if (ev.button !== 0) return;
+  focusCanvasRoot();
+  selectedIds.value = new Set();
+  selectedGroupId.value = null;
+  selectedEdgeId.value = e.id;
+}
+
+function connectNodes(fromId: string, toId: string, opts?: { silent?: boolean; style?: CanvasEdgeStyle; commit?: boolean }): string | null {
+  if (!fromId || !toId || fromId === toId) return null;
+  const fromNode = nodeById(fromId);
+  const toNode = nodeById(toId);
+  if (!fromNode || !toNode) return null;
+  const shouldCommit = opts?.commit !== false;
+
+  if (fromNode.type === 'image' && toNode.type === 'prompt') {
+    const list = toNode.refNodeIds || [];
+    const refEdgeId = `ref_${fromId}_${toId}`;
+    if (list.includes(fromId)) {
+      if (!opts?.silent) msg.info('该图片已作为参考图连接');
+      return refEdgeId;
+    }
+    if (list.length >= 6) {
+      msg.warning('单个生图节点最多关联 6 张参考图');
+      return null;
+    }
+    toNode.refNodeIds = [...list, fromId];
+    if (opts?.style && opts.style !== 'bezier') setEdgeMeta(refEdgeId, { style: opts.style }, false);
+    if (shouldCommit) commitHistory();
+    if (!opts?.silent) msg.success('已连线为参考图');
+    return refEdgeId;
+  }
+
+  const existing = edges.value.find((x) => x.from === fromId && x.to === toId);
+  if (existing) {
+    if (!opts?.silent) msg.info('两个节点之间已存在连线');
+    return existing.id;
+  }
+  const newEdge: CanvasEdge = { id: nid('e_'), from: fromId, to: toId };
+  edges.value.push(newEdge);
+  if (opts?.style && opts.style !== 'bezier') setEdgeMeta(newEdge.id, { style: opts.style }, false);
+  if (shouldCommit) commitHistory();
+  if (!opts?.silent) msg.success('已建立节点连线');
+  return newEdge.id;
+}
+
+function reconnectEdgeTarget(orig: ReconnectEdgeBackup, newToId: string) {
+  if (newToId === orig.from) {
+    msg.warning('连线不能指向源节点自身');
+    return;
+  }
+  if (newToId === orig.to) {
+    selectedEdgeId.value = orig.id;
+    return;
+  }
+  const fromNode = nodeById(orig.from);
+  const newTo = nodeById(newToId);
+  if (!fromNode || !newTo) return;
+  if (fromNode.type === 'image' && newTo.type === 'prompt') {
+    const list = newTo.refNodeIds || [];
+    if (list.includes(orig.from)) {
+      msg.info('目标生图节点已连接该参考图');
+      return;
+    }
+    if (list.length >= 6) {
+      msg.warning('目标生图节点最多关联 6 张参考图');
+      return;
+    }
+  } else if (edges.value.some((x) => x.id !== orig.id && x.from === orig.from && x.to === newToId)) {
+    msg.info('目标节点已存在相同连线');
+    return;
+  }
+
+  removeEdgeRaw(orig);
+  const newId = connectNodes(orig.from, newToId, { silent: true, style: orig.meta?.style, commit: false });
+  if (newId) selectedEdgeId.value = newId;
+  commitHistory();
+  msg.success('已调整连线目标节点');
+}
+
+function reconnectEdgeSource(orig: ReconnectEdgeBackup, newFromId: string) {
+  if (newFromId === orig.to) {
+    msg.warning('连线不能指向目标节点自身');
+    return;
+  }
+  if (newFromId === orig.from) {
+    selectedEdgeId.value = orig.id;
+    return;
+  }
+  const newFrom = nodeById(newFromId);
+  const toNode = nodeById(orig.to);
+  if (!newFrom || !toNode) return;
+  if (newFrom.type === 'image' && toNode.type === 'prompt') {
+    const list = toNode.refNodeIds || [];
+    if (list.includes(newFromId)) {
+      msg.info('该参考图已连接到此生图节点');
+      return;
+    }
+    if (!orig.isRef && list.length >= 6) {
+      msg.warning('目标生图节点最多关联 6 张参考图');
+      return;
+    }
+  } else if (edges.value.some((x) => x.id !== orig.id && x.from === newFromId && x.to === orig.to)) {
+    msg.info('已存在相同连线');
+    return;
+  }
+
+  removeEdgeRaw(orig);
+  const newId = connectNodes(newFromId, orig.to, { silent: true, style: orig.meta?.style, commit: false });
+  if (newId) selectedEdgeId.value = newId;
+  commitHistory();
+  msg.success('已调整连线起点节点');
+}
+
+/* 拖拽端口连线 & 改接端点 & 拖线松开新建节点选择 */
+const wiringPreviewPoints = computed<{ x1: number; y1: number; x2: number; y2: number; style: CanvasEdgeStyle } | null>(() => {
+  if (wiring.value) {
+    return {
+      x1: wiring.value.x1,
+      y1: wiring.value.y1,
+      x2: wiring.value.x2,
+      y2: wiring.value.y2,
+      style: wiring.value.originalEdge?.meta?.style || 'bezier',
+    };
+  }
+  if (wireDropMenu.value.show) {
+    const src = nodeById(wireDropMenu.value.fromId);
+    if (!src) return null;
+    return {
+      x1: src.x + src.w,
+      y1: src.y + nodeHeight(src) / 2,
+      x2: wireDropMenu.value.worldPos.x,
+      y2: wireDropMenu.value.worldPos.y,
+      style: wireDropMenu.value.reconnectEdge?.meta?.style || 'bezier',
+    };
+  }
+  return null;
 });
 
-function startWire(node: CanvasNode, e: PointerEvent) {
-  const x1 = node.x + node.w;
-  const y1 = node.y + node.h / 2;
-  const pt = screenToWorld(e.clientX, e.clientY);
-  wiring.value = { fromId: node.id, x1, y1, x2: pt.x, y2: pt.y };
-  stageRef.value?.setPointerCapture(e.pointerId);
+const wiringPreviewPath = computed(() => {
+  const p = wiringPreviewPoints.value;
+  if (!p) return '';
+  return buildEdgeGeometry(p.x1, p.y1, p.x2, p.y2, p.style).d;
+});
+
+const wiringPreviewEnd = computed(() => {
+  const p = wiringPreviewPoints.value;
+  if (!p) return null;
+  if (wiring.value?.mode === 'reconnect-from') return { x: p.x1, y: p.y1 };
+  return { x: p.x2, y: p.y2 };
+});
+
+function isWireCandidateNode(node: CanvasNode) {
+  if (!wiring.value) return false;
+  if (wiring.value.mode === 'reconnect-from') return node.id !== wiring.value.toId;
+  return node.id !== wiring.value.fromId;
 }
 
-function finishWireOn(target: CanvasNode) {
-  if (!wiring.value || target.type !== 'prompt') return;
-  const list = target.refNodeIds || [];
-  if (!list.includes(wiring.value.fromId)) {
-    target.refNodeIds = [...list, wiring.value.fromId].slice(0, 6);
-    commitHistory();
-    msg.success('已连线为参考图');
+function findHitNodeForWire(pt: { x: number; y: number }, w: WiringState): CanvasNode | null {
+  const excludeId = w.mode === 'reconnect-from' ? w.toId : w.fromId;
+  let best: CanvasNode | null = null;
+  for (const n of nodes.value) {
+    if (n.id === excludeId) continue;
+    const nh = nodeHeight(n);
+    const hit = pt.x >= n.x - 24 && pt.x <= n.x + n.w + 24 && pt.y >= n.y - 16 && pt.y <= n.y + nh + 16;
+    if (hit && (!best || (n.z || 0) >= (best.z || 0))) best = n;
   }
-  wiring.value = null;
+  return best;
+}
+
+function startWire(node: CanvasNode, e: PointerEvent) {
+  if (e.button !== 0) return;
+  ctxMenu.value.show = false;
+  closeWireDropMenu();
+  selectedEdgeId.value = null;
+  const x1 = node.x + node.w;
+  const y1 = node.y + nodeHeight(node) / 2;
+  const pt = screenToWorld(e.clientX, e.clientY);
+  wiring.value = {
+    mode: 'new',
+    fromId: node.id,
+    toId: '',
+    x1,
+    y1,
+    x2: pt.x,
+    y2: pt.y,
+    startClientX: e.clientX,
+    startClientY: e.clientY,
+    hoverNodeId: null,
+  };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
+}
+
+function startReconnectEdge(edge: ComputedEdgeItem, end: 'from' | 'to', e: PointerEvent) {
+  if (e.button !== 0) return;
+  ctxMenu.value.show = false;
+  closeWireDropMenu();
+  const backup: ReconnectEdgeBackup = {
+    id: edge.id,
+    from: edge.from,
+    to: edge.to,
+    isRef: edge.isRef,
+    meta: edgeMeta.value[edge.id] ? JSON.parse(JSON.stringify(edgeMeta.value[edge.id])) : undefined,
+  };
+  const pt = screenToWorld(e.clientX, e.clientY);
+  wiring.value = {
+    mode: end === 'to' ? 'reconnect-to' : 'reconnect-from',
+    fromId: edge.from,
+    toId: edge.to,
+    x1: end === 'from' ? pt.x : edge.x1,
+    y1: end === 'from' ? pt.y : edge.y1,
+    x2: end === 'to' ? pt.x : edge.x2,
+    y2: end === 'to' ? pt.y : edge.y2,
+    startClientX: e.clientX,
+    startClientY: e.clientY,
+    hoverNodeId: null,
+    originalEdge: backup,
+  };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
+}
+
+function startBendEdge(edge: ComputedEdgeItem, e: PointerEvent) {
+  if (e.button !== 0) return;
+  ctxMenu.value.show = false;
+  closeWireDropMenu();
+  selectedEdgeId.value = edge.id;
+  drag = {
+    kind: 'bend-edge',
+    edgeId: edge.id,
+    sx: e.clientX,
+    sy: e.clientY,
+    startBend: { x: edge.bend.x, y: edge.bend.y },
+    moved: false,
+  };
+  stageRef.value?.setPointerCapture?.(e.pointerId);
+}
+
+function openWireDropMenu(fromId: string, worldPos: { x: number; y: number }, reconnectEdge: ReconnectEdgeBackup | null = null) {
+  pendingWireUpload.value = null;
+  wireDropMenu.value = {
+    show: true,
+    worldPos: { x: Math.round(worldPos.x), y: Math.round(worldPos.y) },
+    fromId,
+    activeIdx: 0,
+    reconnectEdge,
+  };
+  focusCanvasRoot();
+}
+
+function closeWireDropMenu() {
+  if (wireDropMenu.value.show) {
+    wireDropMenu.value.show = false;
+    wireDropMenu.value.reconnectEdge = null;
+  }
+}
+
+const wireDropOptions = computed<WireDropOption[]>(() => {
+  const src = nodeById(wireDropMenu.value.fromId);
+  const opts: WireDropOption[] = [];
+  if (src?.type === 'image') {
+    opts.push({
+      key: 'prompt-ref',
+      label: '生图节点',
+      desc: '以此图作为参考图生成新作品',
+      badge: '推荐',
+      tone: 'primary',
+      icon: 'sparkles',
+    });
+    if (src.prompt?.trim()) {
+      opts.push({
+        key: 'prompt-iterate',
+        label: '复刻 / 迭代生图',
+        desc: '带入此图参考与原提示词继续微调',
+        tone: 'accent',
+        icon: 'iterate',
+      });
+    }
+    opts.push({
+      key: 'prompt-template',
+      label: '从模板创建生图节点',
+      desc: '关联此图并从提示词模板库填入',
+      tone: 'accent',
+      icon: 'template',
+    });
+    opts.push({
+      key: 'note-link',
+      label: '文本备注',
+      desc: '新建备注卡片并与此图连线记录想法',
+      tone: 'amber',
+      icon: 'note',
+    });
+    opts.push({
+      key: 'upload-link',
+      label: '上传新图并连线',
+      desc: '选择本地图片放到此处并与当前图关联',
+      tone: 'emerald',
+      icon: 'upload',
+    });
+  } else if (src?.type === 'note') {
+    opts.push({
+      key: 'prompt-from-note',
+      label: '生图节点（带入备注）',
+      desc: '新建生图节点并填入当前备注为提示词',
+      badge: '推荐',
+      tone: 'primary',
+      icon: 'sparkles',
+    });
+    opts.push({
+      key: 'note-link',
+      label: '文本备注',
+      desc: '新建后续备注卡片延续构思',
+      tone: 'amber',
+      icon: 'note',
+    });
+    opts.push({
+      key: 'upload-link',
+      label: '上传图片并连线',
+      desc: '上传本地图片并与当前备注关联',
+      tone: 'emerald',
+      icon: 'upload',
+    });
+  } else {
+    opts.push({
+      key: 'prompt-chain',
+      label: '下游生图节点',
+      desc: '延续当前提示词创建新分支生图节点',
+      badge: '推荐',
+      tone: 'primary',
+      icon: 'sparkles',
+    });
+    opts.push({
+      key: 'note-link',
+      label: '文本备注',
+      desc: '新建备注卡片记录参数或修改方向',
+      tone: 'amber',
+      icon: 'note',
+    });
+    opts.push({
+      key: 'upload-link',
+      label: '上传图片并连线',
+      desc: '上传本地图片放到此处并与当前节点关联',
+      tone: 'emerald',
+      icon: 'upload',
+    });
+  }
+  if (wireDropMenu.value.reconnectEdge) {
+    opts.push({
+      key: 'disconnect-edge',
+      label: '断开此连线',
+      desc: '直接删除当前正在调整的连接',
+      tone: 'danger',
+      icon: 'unlink',
+    });
+  }
+  return opts;
+});
+
+const wireDropMenuStyle = computed(() => {
+  const { worldPos } = wireDropMenu.value;
+  const sx = worldPos.x * viewport.value.zoom + viewport.value.x + 12;
+  const sy = worldPos.y * viewport.value.zoom + viewport.value.y - 24;
+  const sw = stageRef.value?.clientWidth || 1000;
+  const sh = stageRef.value?.clientHeight || 700;
+  const menuW = 268;
+  const menuH = Math.min(360, 74 + wireDropOptions.value.length * 54);
+  const left = Math.max(12, Math.min(sw - menuW - 12, sx));
+  const top = Math.max(60, Math.min(sh - menuH - 12, sy));
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+});
+
+function matchModelEntryByName(modelName?: string) {
+  if (!modelName) return '';
+  const kw = modelName.trim().toLowerCase();
+  const found = studio.models.find((m) => m.enabled && (m.name.toLowerCase() === kw || m.id.toLowerCase() === kw));
+  if (!found) return '';
+  const ep = found.endpoints.find((e) => e.enabled && studio.providers.some((p) => p.id === e.providerId && p.enabled));
+  return ep ? `${found.id}::${ep.providerId}` : '';
+}
+
+function selectWireDropOption(key: string) {
+  const { fromId, worldPos, reconnectEdge } = wireDropMenu.value;
+  const src = nodeById(fromId);
+  closeWireDropMenu();
+  if (!src) return;
+
+  if (key === 'disconnect-edge' && reconnectEdge) {
+    removeEdge(reconnectEdge);
+    return;
+  }
+
+  if (key === 'upload-link') {
+    pendingWireUpload.value = { fromId, worldPos, reconnectEdge };
+    uploadRef.value?.click();
+    return;
+  }
+
+  const preserveStyle = reconnectEdge?.meta?.style;
+  if (reconnectEdge) removeEdgeRaw(reconnectEdge);
+
+  if (key === 'prompt-ref' || key === 'prompt-iterate' || key === 'prompt-template' || key === 'prompt-from-note' || key === 'prompt-chain') {
+    const refNodes = src.type === 'image' ? [src] : [];
+    const created = addPromptNode(refNodes, { x: Math.round(worldPos.x), y: Math.round(worldPos.y - 130) }, false);
+    if (key === 'prompt-iterate') {
+      created.prompt = src.prompt || '';
+      const matched = matchModelEntryByName(src.model);
+      if (matched) {
+        created.modelId = matched;
+        const m = modelFromEntry(matched);
+        if (m?.caps.sizes?.length) created.size = m.caps.sizes[0].value;
+      }
+    } else if (key === 'prompt-from-note') {
+      created.prompt = src.text || '';
+    } else if (key === 'prompt-chain') {
+      created.prompt = src.prompt || '';
+      if (src.modelId) created.modelId = src.modelId;
+      if (src.size) created.size = src.size;
+    }
+
+    if (src.type === 'image') {
+      if (preserveStyle && preserveStyle !== 'bezier') setEdgeMeta(`ref_${src.id}_${created.id}`, { style: preserveStyle }, false);
+    } else {
+      connectNodes(src.id, created.id, { silent: true, style: preserveStyle, commit: false });
+    }
+    selectedEdgeId.value = null;
+    commitHistory();
+
+    if (key === 'prompt-template') {
+      openTemplatePicker(created);
+    } else {
+      focusNodeTextarea(created.id);
+    }
+    msg.success(src.type === 'image' ? '已新建生图节点并关联参考图' : '已新建并连接生图节点');
+    return;
+  }
+
+  if (key === 'note-link') {
+    const created = addNoteNode({ x: Math.round(worldPos.x + 120), y: Math.round(worldPos.y - 5) }, '', false);
+    connectNodes(src.id, created.id, { silent: true, style: preserveStyle, commit: false });
+    selectedEdgeId.value = null;
+    commitHistory();
+    focusNodeTextarea(created.id);
+    msg.success('已新建并连接文本备注');
+  }
 }
 
 /* 小地图坐标计算 */
@@ -1311,14 +2297,16 @@ type DragState =
   | { kind: 'move-nodes'; sx: number; sy: number; starts: Map<string, { x: number; y: number }>; moved: boolean }
   | { kind: 'resize-node'; node: CanvasNode; sx: number; sy: number; sw: number; sh: number; keepRatio: boolean; moved: boolean }
   | { kind: 'move-group'; group: CanvasGroup; sx: number; sy: number; gx: number; gy: number; childStarts: Map<string, { x: number; y: number }>; moved: boolean }
-  | { kind: 'resize-group'; group: CanvasGroup; sx: number; sy: number; sw: number; sh: number; moved: boolean };
+  | { kind: 'resize-group'; group: CanvasGroup; sx: number; sy: number; sw: number; sh: number; moved: boolean }
+  | { kind: 'bend-edge'; edgeId: string; sx: number; sy: number; startBend: { x: number; y: number }; moved: boolean };
 
 let drag: DragState = null;
 const marquee = ref<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
 function onStageDown(e: PointerEvent) {
   ctxMenu.value.show = false;
-  stageRef.value?.focus();
+  closeWireDropMenu();
+  focusCanvasRoot();
   if (e.button === 1 || toolMode.value === 'pan' || spaceHeld.value) {
     isPanning.value = true;
     drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: viewport.value.x, vy: viewport.value.y, moved: false };
@@ -1327,6 +2315,7 @@ function onStageDown(e: PointerEvent) {
   }
   if (e.button !== 0) return;
   selectedGroupId.value = null;
+  selectedEdgeId.value = null;
   if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedIds.value = new Set();
   const rect = stageRef.value!.getBoundingClientRect();
   const x = e.clientX - rect.left;
@@ -1338,9 +2327,12 @@ function onStageDown(e: PointerEvent) {
 
 function onNodeDown(node: CanvasNode, e: PointerEvent) {
   ctxMenu.value.show = false;
+  closeWireDropMenu();
   if (e.button === 1 || toolMode.value === 'pan' || spaceHeld.value) return onStageDown(e);
   if (e.button !== 0) return;
+  focusCanvasRoot();
   selectedGroupId.value = null;
+  selectedEdgeId.value = null;
   node.z = maxZ() + 1;
   if (e.shiftKey || e.ctrlKey || e.metaKey) {
     const next = new Set(selectedIds.value);
@@ -1366,6 +2358,8 @@ function onNodeDblClick(node: CanvasNode) {
 
 function onNodeResizeDown(node: CanvasNode, e: PointerEvent) {
   if (e.button !== 0 || node.locked) return;
+  closeWireDropMenu();
+  selectedEdgeId.value = null;
   node.z = maxZ() + 1;
   if (!selectedIds.value.has(node.id)) {
     selectedIds.value = new Set([node.id]);
@@ -1387,8 +2381,10 @@ function onNodeResizeDown(node: CanvasNode, e: PointerEvent) {
 }
 
 function onGroupDown(group: CanvasGroup, e: PointerEvent) {
+  closeWireDropMenu();
   if (e.button === 1 || toolMode.value === 'pan' || spaceHeld.value) return onStageDown(e);
   selectedGroupId.value = group.id;
+  selectedEdgeId.value = null;
   selectedIds.value = new Set();
   const childStarts = new Map<string, { x: number; y: number }>();
   for (const n of nodes.value) {
@@ -1404,6 +2400,8 @@ function onGroupDown(group: CanvasGroup, e: PointerEvent) {
 }
 
 function onGroupResizeDown(group: CanvasGroup, e: PointerEvent) {
+  closeWireDropMenu();
+  selectedEdgeId.value = null;
   drag = { kind: 'resize-group', group, sx: e.clientX, sy: e.clientY, sw: group.w, sh: group.h, moved: false };
   stageRef.value?.setPointerCapture?.(e.pointerId);
 }
@@ -1411,8 +2409,23 @@ function onGroupResizeDown(group: CanvasGroup, e: PointerEvent) {
 function onStageMove(e: PointerEvent) {
   if (wiring.value) {
     const pt = screenToWorld(e.clientX, e.clientY);
-    wiring.value.x2 = pt.x;
-    wiring.value.y2 = pt.y;
+    const hit = findHitNodeForWire(pt, wiring.value);
+    wiring.value.hoverNodeId = hit?.id || null;
+    if (wiring.value.mode === 'reconnect-from') {
+      if (hit) {
+        wiring.value.x1 = hit.x + hit.w;
+        wiring.value.y1 = hit.y + nodeHeight(hit) / 2;
+      } else {
+        wiring.value.x1 = pt.x;
+        wiring.value.y1 = pt.y;
+      }
+    } else if (hit) {
+      wiring.value.x2 = hit.x;
+      wiring.value.y2 = hit.y + nodeHeight(hit) / 2;
+    } else {
+      wiring.value.x2 = pt.x;
+      wiring.value.y2 = pt.y;
+    }
     return;
   }
   if (!drag) return;
@@ -1423,6 +2436,18 @@ function onStageMove(e: PointerEvent) {
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) drag.moved = true;
     viewport.value.x = drag.vx + dx;
     viewport.value.y = drag.vy + dy;
+  } else if (drag.kind === 'bend-edge') {
+    const dx = (e.clientX - drag.sx) / z;
+    const dy = (e.clientY - drag.sy) / z;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
+    let nx = Math.round(drag.startBend.x + dx);
+    let ny = Math.round(drag.startBend.y + dy);
+    // 靠近默认中点时磁吸回零，方便快速拉直
+    if (Math.hypot(nx, ny) < 8) {
+      nx = 0;
+      ny = 0;
+    }
+    setEdgeMeta(drag.edgeId, { bend: { x: nx, y: ny } }, false);
   } else if (drag.kind === 'marquee' && marquee.value) {
     const rect = stageRef.value!.getBoundingClientRect();
     marquee.value.x2 = e.clientX - rect.left;
@@ -1553,15 +2578,32 @@ function onStageUp(e: PointerEvent) {
   snapGuides.value = [];
 
   if (wiring.value) {
-    // 检测松手位置是否命中某个提示词生图节点
+    const w = wiring.value;
+    wiring.value = null;
     const pt = screenToWorld(e.clientX, e.clientY);
-    const hit = nodes.value.find((n) => (
-      n.type === 'prompt'
-      && pt.x >= n.x - 20 && pt.x <= n.x + n.w + 20
-      && pt.y >= n.y - 20 && pt.y <= n.y + nodeHeight(n) + 20
-    ));
-    if (hit) finishWireOn(hit);
-    else wiring.value = null;
+    const hit = findHitNodeForWire(pt, w);
+    const dist = Math.hypot(e.clientX - w.startClientX, e.clientY - w.startClientY);
+
+    if (w.mode === 'new') {
+      if (hit) {
+        connectNodes(w.fromId, hit.id);
+      } else {
+        const dropPos = dist <= 8 ? { x: w.x1 + 76, y: w.y1 } : pt;
+        openWireDropMenu(w.fromId, dropPos, null);
+      }
+    } else if (w.mode === 'reconnect-to' && w.originalEdge) {
+      if (hit) {
+        reconnectEdgeTarget(w.originalEdge, hit.id);
+      } else if (dist > 16) {
+        openWireDropMenu(w.fromId, pt, w.originalEdge);
+      }
+    } else if (w.mode === 'reconnect-from' && w.originalEdge) {
+      if (hit) {
+        reconnectEdgeSource(w.originalEdge, hit.id);
+      } else if (dist > 28) {
+        msg.info('已取消改接起点（拖到任意节点上可改接，或按 Delete 删除连线）');
+      }
+    }
     return;
   }
   if (!drag) return;
@@ -1663,18 +2705,48 @@ function fitView() {
 }
 
 function onKeyDown(e: KeyboardEvent) {
+  if (wireDropMenu.value.show) {
+    const count = wireDropOptions.value.length;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeWireDropMenu();
+      return;
+    }
+    if (e.key === 'ArrowDown' && count > 0) {
+      e.preventDefault();
+      wireDropMenu.value.activeIdx = (wireDropMenu.value.activeIdx + 1) % count;
+      return;
+    }
+    if (e.key === 'ArrowUp' && count > 0) {
+      e.preventDefault();
+      wireDropMenu.value.activeIdx = (wireDropMenu.value.activeIdx - 1 + count) % count;
+      return;
+    }
+    if (e.key === 'Enter' && count > 0) {
+      e.preventDefault();
+      const opt = wireDropOptions.value[wireDropMenu.value.activeIdx];
+      if (opt) selectWireDropOption(opt.key);
+      return;
+    }
+  }
   if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
   const mod = e.ctrlKey || e.metaKey;
-  if (e.code === 'Space') { spaceHeld.value = true; e.preventDefault(); }
+  if (e.key === 'Escape') {
+    if (wiring.value) wiring.value = null;
+    else if (selectedEdgeId.value) selectedEdgeId.value = null;
+    else if (ctxMenu.value.show) ctxMenu.value.show = false;
+  }
+  else if (e.code === 'Space') { spaceHeld.value = true; e.preventDefault(); }
   else if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
   else if (mod && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')) { e.preventDefault(); redo(); }
-  else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); selectedIds.value = new Set(nodes.value.map((n) => n.id)); }
+  else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); selectedEdgeId.value = null; selectedIds.value = new Set(nodes.value.map((n) => n.id)); }
   else if (mod && e.key.toLowerCase() === 'c' && selectedIds.value.size) {
     clipboardNodes.value = JSON.parse(JSON.stringify(nodes.value.filter((n) => selectedIds.value.has(n.id))));
     msg.info(`已复制 ${clipboardNodes.value.length} 个节点`);
   }
   else if (e.key === 'Delete' || e.key === 'Backspace') {
     if (selectedIds.value.size) deleteNodes([...selectedIds.value]);
+    else if (selectedEdge.value) removeEdge(selectedEdge.value);
     else if (selectedGroupId.value) removeGroup(selectedGroupId.value);
   }
   else if (e.key === 'v' || e.key === 'V') { if (!mod) toolMode.value = 'select'; }
@@ -1722,19 +2794,25 @@ function addImageNodes(imgs: ImageItem[], basePos?: { x: number; y: number }, se
   commitHistory();
 }
 
-async function uploadLocalImages(files: FileList | File[], dropPos?: { x: number; y: number }) {
-  const c = dropPos || centerWorld();
-  let added = 0;
+async function uploadLocalImages(
+  files: FileList | File[],
+  dropPos?: { x: number; y: number },
+  wireConnect?: { fromId: string; worldPos: { x: number; y: number }; reconnectEdge: ReconnectEdgeBackup | null } | null,
+) {
+  const c = wireConnect ? wireConnect.worldPos : (dropPos || centerWorld());
+  const addedIds: string[] = [];
   for (const file of Array.from(files)) {
     if (!file.type.startsWith('image/')) continue;
     try {
       const data = await fileToDataUrl(file);
       const r = await post('/api/refs', { data, name: file.name });
+      const id = nid('ref_');
+      const idx = addedIds.length;
       nodes.value.push({
-        id: nid('ref_'),
+        id,
         type: 'image',
-        x: Math.round(c.x + added * 36 - 120),
-        y: Math.round(c.y + added * 24 - 120),
+        x: wireConnect ? Math.round(c.x + idx * 36) : Math.round(c.x + idx * 36 - 120),
+        y: wireConnect ? Math.round(c.y - 115 + idx * 24) : Math.round(c.y + idx * 24 - 120),
         w: 230,
         h: 230,
         z: maxZ() + 1,
@@ -1744,20 +2822,31 @@ async function uploadLocalImages(files: FileList | File[], dropPos?: { x: number
         refKind: 'ref',
         title: file.name,
       });
-      added += 1;
+      addedIds.push(id);
     } catch (err: any) {
       msg.error(err.message || '图片上传失败');
     }
   }
-  if (added) {
+  if (addedIds.length) {
+    if (wireConnect) {
+      const style = wireConnect.reconnectEdge?.meta?.style;
+      if (wireConnect.reconnectEdge) removeEdgeRaw(wireConnect.reconnectEdge);
+      for (const nidNew of addedIds) {
+        connectNodes(wireConnect.fromId, nidNew, { silent: true, style, commit: false });
+      }
+      selectedEdgeId.value = null;
+      selectedIds.value = new Set(addedIds);
+    }
     commitHistory();
-    msg.success(`已添加 ${added} 张本地图片`);
+    msg.success(wireConnect ? `已上传 ${addedIds.length} 张图片并建立连线` : `已添加 ${addedIds.length} 张本地图片`);
   }
 }
 
 function onUploadLocal(e: Event) {
   const files = (e.target as HTMLInputElement).files;
-  if (files?.length) uploadLocalImages(files);
+  const wireConnect = pendingWireUpload.value;
+  pendingWireUpload.value = null;
+  if (files?.length) uploadLocalImages(files, undefined, wireConnect);
   if (uploadRef.value) uploadRef.value.value = '';
 }
 
@@ -1781,11 +2870,10 @@ function onPaste(e: ClipboardEvent) {
   }
 }
 
-function addNoteNode(pos?: { x: number; y: number }, text = '') {
+function addNoteNode(pos?: { x: number; y: number }, text = '', commit = true) {
   const c = pos || centerWorld();
-  const id = nid('note_');
-  nodes.value.push({
-    id,
+  const node: CanvasNode = {
+    id: nid('note_'),
     type: 'note',
     x: Math.round(c.x - 120),
     y: Math.round(c.y - 80),
@@ -1794,9 +2882,12 @@ function addNoteNode(pos?: { x: number; y: number }, text = '') {
     z: maxZ() + 1,
     text,
     color: 'amber',
-  });
-  selectedIds.value = new Set([id]);
-  commitHistory();
+  };
+  nodes.value.push(node);
+  selectedEdgeId.value = null;
+  selectedIds.value = new Set([node.id]);
+  if (commit) commitHistory();
+  return node;
 }
 
 function addEmptyGroup() {
@@ -1813,7 +2904,7 @@ function addEmptyGroup() {
   commitHistory();
 }
 
-function addPromptNode(refNodes: CanvasNode[] = [], customPos?: { x: number; y: number }) {
+function addPromptNode(refNodes: CanvasNode[] = [], customPos?: { x: number; y: number }, commit = true) {
   const entry = defaultModelEntry();
   const m = modelFromEntry(entry);
   let x = customPos ? customPos.x : centerWorld().x - 165;
@@ -1836,13 +2927,21 @@ function addPromptNode(refNodes: CanvasNode[] = [], customPos?: { x: number; y: 
     refNodeIds: refNodes.map((n) => n.id),
   };
   nodes.value.push(node);
+  selectedEdgeId.value = null;
   selectedIds.value = new Set([node.id]);
-  commitHistory();
+  if (commit) commitHistory();
   return node;
 }
 
 function unlinkRef(node: CanvasNode, rid: string) {
+  const edgeId = `ref_${rid}_${node.id}`;
   node.refNodeIds = (node.refNodeIds || []).filter((id) => id !== rid);
+  if (edgeMeta.value[edgeId]) {
+    const copy = { ...edgeMeta.value };
+    delete copy[edgeId];
+    edgeMeta.value = copy;
+  }
+  if (selectedEdgeId.value === edgeId) selectedEdgeId.value = null;
   commitHistory();
 }
 
@@ -1914,7 +3013,12 @@ function deleteNodes(ids: string[]) {
   for (const n of nodes.value) {
     if (n.refNodeIds?.length) n.refNodeIds = n.refNodeIds.filter((rid) => !set.has(rid));
   }
+  pruneEdgeMeta();
+  if (selectedEdgeId.value && !rawAllEdges.value.some((e) => e.id === selectedEdgeId.value)) {
+    selectedEdgeId.value = null;
+  }
   selectedIds.value = new Set();
+  closeWireDropMenu();
   commitHistory();
 }
 
@@ -2027,7 +3131,7 @@ function seedStarterBoard(force = false) {
     addPromptNode(createdImgs.slice(0, 2), { x: maxRight + 110, y: 120 });
     addNoteNode(
       { x: maxRight + 230, y: 450 },
-      '画布玩法：\n• 拖图片右侧圆点 → 连到生图节点即可作参考图\n• 框选多张图 → 底部一键参考生图或编组\n• 滚轮缩放 / 空格拖拽平移 / 双击看大图',
+      '画布玩法：\n• 拖图片右侧圆点 → 连到节点，或松开在空白处新建节点\n• 点击连线 → 拖两端改接节点、拖中点调弧度、切换线型或删除\n• 框选多张图 → 底部一键参考生图或编组\n• 滚轮缩放 / 空格拖拽平移 / 双击看大图',
     );
   }
   selectedIds.value = new Set();
@@ -2046,7 +3150,7 @@ function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     try {
-      const data: CanvasData = { viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value };
+      const data: CanvasData = { viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value };
       await put(`/api/canvases/${activeCanvasId.value}`, { data });
     } catch { /* ignore */ } finally {
       saving.value = false;
@@ -2076,13 +3180,16 @@ async function loadCanvasList() {
 async function switchCanvas(id: string) {
   activeCanvasId.value = id;
   const r = await get(`/api/canvases/${id}`);
-  const d: CanvasData = r.item?.data || { viewport: { x: 80, y: 80, zoom: 1 }, nodes: [], groups: [], edges: [] };
+  const d: CanvasData = r.item?.data || { viewport: { x: 80, y: 80, zoom: 1 }, nodes: [], groups: [], edges: [], edgeMeta: {} };
   viewport.value = d.viewport || { x: 80, y: 80, zoom: 1 };
   nodes.value = d.nodes || [];
   groups.value = d.groups || [];
   edges.value = d.edges || [];
+  edgeMeta.value = d.edgeMeta && typeof d.edgeMeta === 'object' ? d.edgeMeta : {};
   selectedIds.value = new Set();
   selectedGroupId.value = null;
+  selectedEdgeId.value = null;
+  closeWireDropMenu();
   resetHistory();
 
   if (id === 'canvas_default' && !nodes.value.length && !groups.value.length) {
@@ -2411,6 +3518,17 @@ onUnmounted(() => {
   z-index: 2;
 }
 
+.edges-overlay-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 9990;
+}
+
 .guides-svg {
   position: absolute;
   top: 0;
@@ -2433,9 +3551,66 @@ onUnmounted(() => {
   filter: drop-shadow(0 0 4px rgba(6, 182, 212, 0.55));
 }
 
+.edge-selected-glow {
+  filter: drop-shadow(0 0 6px rgba(6, 182, 212, 0.55));
+}
+
 .edge-group:hover path:last-child {
-  stroke: #fb7185;
-  stroke-width: 3.5;
+  filter: drop-shadow(0 0 4px rgba(6, 182, 212, 0.45));
+}
+
+.edge-handle {
+  pointer-events: all;
+  cursor: grab;
+}
+
+.edge-handle:active {
+  cursor: grabbing;
+}
+
+.edge-handle-ring {
+  fill: var(--pc-bg-elevated);
+  stroke: var(--pc-accent);
+  stroke-width: 2.5;
+  transition: transform 0.12s ease, fill 0.12s ease;
+}
+
+.edge-handle-ring.from {
+  stroke: var(--pc-primary);
+}
+
+.edge-handle-core {
+  fill: var(--pc-accent);
+  pointer-events: none;
+}
+
+.edge-end-handle:hover .edge-handle-ring {
+  fill: var(--pc-accent);
+}
+
+.edge-end-handle:hover .edge-handle-ring.from {
+  fill: var(--pc-primary);
+}
+
+.edge-end-handle:hover .edge-handle-core {
+  fill: #fff;
+}
+
+.edge-bend-handle {
+  cursor: move;
+}
+
+.edge-bend-diamond {
+  fill: var(--pc-bg-elevated);
+  stroke: var(--pc-accent);
+  stroke-width: 2.2;
+  transition: fill 0.12s ease, stroke 0.12s ease;
+}
+
+.edge-bend-handle.bent .edge-bend-diamond,
+.edge-bend-handle:hover .edge-bend-diamond {
+  fill: var(--pc-accent);
+  stroke: #fff;
 }
 
 .cv-group {
@@ -2537,18 +3712,7 @@ onUnmounted(() => {
 }
 
 .port-gen-out {
-  position: absolute;
-  top: 50%;
-  right: -5px;
-  transform: translateY(-50%);
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: var(--pc-primary);
-  border: 2px solid var(--pc-bg-elevated);
-  pointer-events: none;
-  z-index: 10;
-  opacity: 0.75;
+  opacity: 0.82;
 }
 
 .cv-node.is-generating .port-gen-out {
@@ -2569,9 +3733,16 @@ onUnmounted(() => {
 }
 
 .cv-node.wire-target {
-  outline: 2.5px dashed var(--pc-accent);
+  outline: 2px dashed rgba(6, 182, 212, 0.65);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+
+.cv-node.wire-target-hover {
+  outline: 2.5px solid var(--pc-accent);
   outline-offset: 4px;
   border-radius: 12px;
+  box-shadow: 0 0 0 5px rgba(6, 182, 212, 0.22);
 }
 
 /* 连线端口圆点 */
@@ -2586,12 +3757,24 @@ onUnmounted(() => {
   border: 2.5px solid var(--pc-bg-elevated);
   cursor: crosshair;
   z-index: 10;
-  transition: transform 0.14s ease, background 0.14s ease;
+  transition: transform 0.14s ease, background 0.14s ease, opacity 0.14s ease;
+}
+
+.port-subtle {
+  opacity: 0.35;
+}
+
+.cv-node:hover .port-subtle,
+.cv-node.selected .port-subtle,
+.cv-node.wire-target .port-subtle,
+.cv-node.wire-target-hover .port-subtle {
+  opacity: 1;
 }
 
 .port:hover {
   transform: translateY(-50%) scale(1.35);
   background: var(--pc-accent);
+  opacity: 1;
 }
 
 .port-out { right: -7px; }
@@ -2951,6 +4134,243 @@ onUnmounted(() => {
   font-weight: 700;
   color: var(--pc-primary);
   padding-right: 4px;
+}
+
+.edge-dock-route {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pc-text);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-dock-tip {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 选中连线的浮空快捷条 */
+.edge-floating-bar {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.efb-btn {
+  border: none;
+  background: transparent;
+  color: var(--pc-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.efb-btn.icon-only {
+  width: 24px;
+  padding: 0;
+}
+
+.efb-btn:hover {
+  background: var(--pc-surface-2);
+  color: var(--pc-text);
+}
+
+.efb-btn.active {
+  background: rgba(var(--pc-primary-rgb), 0.18);
+  color: var(--pc-primary);
+}
+
+.efb-btn.danger:hover {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+}
+
+.efb-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--pc-border-strong);
+  margin: 0 2px;
+}
+
+/* 拖线松开的新建节点选择弹窗 */
+.wire-drop-menu {
+  position: absolute;
+  z-index: 36;
+  width: 268px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: 13px;
+  border-color: var(--pc-border-strong);
+}
+
+.wdm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 4px;
+  border-bottom: 1px solid var(--pc-border);
+}
+
+.wdm-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--pc-text);
+  min-width: 0;
+}
+
+.wdm-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wdm-close {
+  border: none;
+  background: transparent;
+  color: var(--pc-text-3);
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wdm-close:hover {
+  background: var(--pc-surface-2);
+  color: var(--pc-text);
+}
+
+.wdm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wdm-item {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pc-text);
+  border-radius: 9px;
+  padding: 7px 8px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.wdm-item.active,
+.wdm-item:hover {
+  background: var(--pc-surface-2);
+  border-color: var(--pc-border-strong);
+}
+
+.wdm-item.tone-danger.active,
+.wdm-item.tone-danger:hover {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.wdm-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wdm-icon.tone-primary {
+  background: rgba(var(--pc-primary-rgb), 0.16);
+  color: var(--pc-primary);
+}
+
+.wdm-icon.tone-accent {
+  background: rgba(6, 182, 212, 0.16);
+  color: var(--pc-accent);
+}
+
+.wdm-icon.tone-amber {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
+.wdm-icon.tone-emerald {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}
+
+.wdm-icon.tone-danger {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+}
+
+.wdm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wdm-label-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+
+.wdm-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(var(--pc-primary-rgb), 0.18);
+  color: var(--pc-primary);
+}
+
+.wdm-desc {
+  font-size: 11px;
+  color: var(--pc-text-3);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wdm-foot {
+  font-size: 10.5px;
+  padding: 2px 4px 0;
+  border-top: 1px solid var(--pc-border);
+  text-align: center;
 }
 
 .help-grid {
