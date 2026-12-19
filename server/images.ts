@@ -41,9 +41,16 @@ export const refUrl = (ref: RefItem) => {
   return ref.url || '';
 };
 
+const IMAGE_LIST_COLS = `
+  id, file, project_id, task_id, prompt, negative_prompt, revised_prompt,
+  model, model_id, provider, mode, size, width, height, ratio, bytes,
+  favorite, elapsed, note, created_at, deleted_at
+`.trim();
+
 function tagMap(ids?: number[]): Map<number, string[]> {
+  if (ids && !ids.length) return new Map();
   const rows = ids && ids.length <= 500
-    ? all<{ image_id: number; tag: string }>(`SELECT image_id, tag FROM image_tags WHERE image_id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ...ids)
+    ? all<{ image_id: number; tag: string }>(`SELECT image_id, tag FROM image_tags WHERE image_id IN (${ids.map(() => '?').join(',')})`, ...ids)
     : all<{ image_id: number; tag: string }>('SELECT image_id, tag FROM image_tags');
   const map = new Map<number, string[]>();
   for (const r of rows) {
@@ -98,8 +105,13 @@ export function getImage(id: number) {
 
 export function imagesByIds(ids: number[]): ImageRow[] {
   if (!ids.length) return [];
-  const rows = all(`SELECT * FROM images WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
-  const tags = tagMap(ids);
+  const unique = [...new Set(ids)];
+  const rows: any[] = [];
+  for (let i = 0; i < unique.length; i += 400) {
+    const chunk = unique.slice(i, i + 400);
+    rows.push(...all(`SELECT ${IMAGE_LIST_COLS} FROM images WHERE id IN (${chunk.map(() => '?').join(',')})`, ...chunk));
+  }
+  const tags = tagMap(unique);
   return rows.map((r) => rowToImage(r, tags.get(r.id) || []));
 }
 
@@ -112,12 +124,15 @@ export interface ImageQuery {
   tag?: string;
   favorite?: boolean;
   trash?: boolean;
+  hasPrompt?: boolean;
   from?: string;
   to?: string;
   sort?: string;
+  limit?: number;
+  offset?: number;
 }
 
-export function queryImages(f: ImageQuery): ImageRow[] {
+export function queryImagesPage(f: ImageQuery): { items: ImageRow[]; total: number; hasMore: boolean } {
   const where: string[] = [f.trash ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL'];
   const params: unknown[] = [];
   if (f.q) {
@@ -131,26 +146,56 @@ export function queryImages(f: ImageQuery): ImageRow[] {
   else if (f.project) { where.push('project_id = ?'); params.push(f.project); }
   if (f.ratio) { where.push('ratio = ?'); params.push(f.ratio); }
   if (f.favorite) where.push('favorite = 1');
+  if (f.hasPrompt) where.push("prompt != ''");
   if (f.tag) { where.push('id IN (SELECT image_id FROM image_tags WHERE tag = ?)'); params.push(f.tag); }
   if (f.from) { where.push('created_at >= ?'); params.push(f.from); }
   if (f.to) { where.push('created_at <= ?'); params.push(f.to); }
+  const whereSql = where.join(' AND ');
   const order = f.sort === 'oldest' ? 'created_at ASC' : f.sort === 'largest' ? 'bytes DESC' : 'created_at DESC';
-  const rows = all(`SELECT * FROM images WHERE ${where.join(' AND ')} ORDER BY ${order}, id DESC`, ...params);
-  const tags = tagMap();
-  return rows.map((r) => rowToImage(r, tags.get(r.id) || []));
+
+  const hasLimit = typeof f.limit === 'number' && Number.isFinite(f.limit) && f.limit > 0;
+  const limit = hasLimit ? Math.min(500, Math.max(1, Math.floor(f.limit!))) : 0;
+  const offset = typeof f.offset === 'number' && Number.isFinite(f.offset) && f.offset > 0 ? Math.floor(f.offset) : 0;
+
+  let total = 0;
+  let rows: any[];
+  if (hasLimit) {
+    total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM images WHERE ${whereSql}`, ...params)?.n || 0;
+    rows = all(`SELECT ${IMAGE_LIST_COLS} FROM images WHERE ${whereSql} ORDER BY ${order}, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
+  } else {
+    rows = all(`SELECT ${IMAGE_LIST_COLS} FROM images WHERE ${whereSql} ORDER BY ${order}, id DESC`, ...params);
+    total = rows.length;
+  }
+
+  const ids = rows.map((r) => r.id as number);
+  const tags = tagMap(ids);
+  const items = rows.map((r) => rowToImage(r, tags.get(r.id) || []));
+  return { items, total, hasMore: offset + items.length < total };
+}
+
+export function queryImages(f: ImageQuery): ImageRow[] {
+  return queryImagesPage(f).items;
 }
 
 export function facets() {
   const count = (col: string) => all<{ v: string; n: number }>(`SELECT ${col} AS v, COUNT(*) AS n FROM images WHERE deleted_at IS NULL AND ${col} != '' GROUP BY ${col} ORDER BY n DESC`);
+  const agg = get<{ total: number; favorites: number; trash: number; totalBytes: number }>(`
+    SELECT
+      SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) AS total,
+      SUM(CASE WHEN deleted_at IS NULL AND favorite = 1 THEN 1 ELSE 0 END) AS favorites,
+      SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS trash,
+      COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN bytes ELSE 0 END), 0) AS totalBytes
+    FROM images
+  `);
   return {
     models: count('model'),
     providers: count('provider'),
     ratios: count('ratio'),
     tags: all<{ v: string; n: number }>('SELECT t.tag AS v, COUNT(*) AS n FROM image_tags t JOIN images i ON i.id = t.image_id WHERE i.deleted_at IS NULL GROUP BY t.tag ORDER BY n DESC'),
-    total: get<{ n: number }>('SELECT COUNT(*) AS n FROM images WHERE deleted_at IS NULL')?.n || 0,
-    favorites: get<{ n: number }>('SELECT COUNT(*) AS n FROM images WHERE deleted_at IS NULL AND favorite = 1')?.n || 0,
-    trash: get<{ n: number }>('SELECT COUNT(*) AS n FROM images WHERE deleted_at IS NOT NULL')?.n || 0,
-    totalBytes: get<{ n: number }>('SELECT COALESCE(SUM(bytes),0) AS n FROM images WHERE deleted_at IS NULL')?.n || 0,
+    total: agg?.total || 0,
+    favorites: agg?.favorites || 0,
+    trash: agg?.trash || 0,
+    totalBytes: agg?.totalBytes || 0,
   };
 }
 
@@ -158,7 +203,7 @@ export function facets() {
  * 保存生成结果
  * ------------------------------------------------------------------ */
 export interface SaveMeta {
-  taskId: string;
+  taskId: string | null;
   projectId: string | null;
   prompt: string;
   negativePrompt: string;
@@ -177,6 +222,7 @@ export function saveGenerated(images: GenImage[], meta: SaveMeta): number[] {
   const stamp = timeStamp();
   const tag = String(meta.size || 'img').replace(/[*×]/g, 'x').replace(/[^0-9a-zA-Z]/g, '') || 'img';
   const ids: number[] = [];
+  const savedFiles: string[] = [];
   images.forEach((img, i) => {
     const ext = extFromMime(img.type);
     const base = `${stamp}_${tag}_${i + 1}`;
@@ -184,6 +230,7 @@ export function saveGenerated(images: GenImage[], meta: SaveMeta): number[] {
     let n = 1;
     while (fs.existsSync(path.join(OUT_DIR, name))) name = `${base}-${++n}.${ext}`;
     fs.writeFileSync(path.join(OUT_DIR, name), img.buf);
+    savedFiles.push(name);
     const dims = imageDimensions(img.buf.subarray(0, 262144));
     const res = insert('images', {
       file: name,
@@ -210,6 +257,11 @@ export function saveGenerated(images: GenImage[], meta: SaveMeta): number[] {
     });
     ids.push(Number(res.lastInsertRowid));
   });
+  // 后台异步预热常用缩略图，图库和画布首屏直接命中缓存
+  for (const name of savedFiles) {
+    thumbnailFor(name, 512).catch(() => {});
+    thumbnailFor(name, 256).catch(() => {});
+  }
   return ids;
 }
 
@@ -360,6 +412,28 @@ async function loadSharp() {
 }
 
 const pendingThumbs = new Map<string, Promise<string | null>>();
+const MAX_THUMB_CONCURRENCY = 4;
+let activeThumbs = 0;
+const thumbWaiters: (() => void)[] = [];
+
+function acquireThumbSlot(): Promise<void> {
+  if (activeThumbs < MAX_THUMB_CONCURRENCY) {
+    activeThumbs += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    thumbWaiters.push(() => {
+      activeThumbs += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseThumbSlot() {
+  activeThumbs = Math.max(0, activeThumbs - 1);
+  const next = thumbWaiters.shift();
+  if (next) next();
+}
 
 export async function thumbnailFor(name: string, width: number): Promise<string | null> {
   const src = path.join(OUT_DIR, name);
@@ -369,15 +443,27 @@ export async function thumbnailFor(name: string, width: number): Promise<string 
   const k = out;
   if (pendingThumbs.has(k)) return pendingThumbs.get(k)!;
   const job = (async () => {
-    const sharp = await loadSharp();
-    if (!sharp || !fs.existsSync(src)) return null;
+    await acquireThumbSlot();
     try {
-      await sharp(src, { failOn: 'none' }).rotate().resize({ width: w, withoutEnlargement: true }).webp({ quality: 80 }).toFile(out);
-      return out;
-    } catch (err: any) {
-      console.warn(`  [thumb] ${name} 生成失败：${err.message}`);
-      return null;
+      if (fs.existsSync(out)) return out;
+      const sharp = await loadSharp();
+      if (!sharp || !fs.existsSync(src)) return null;
+      const tmp = `${out}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        await sharp(src, { failOn: 'none', sequentialRead: true })
+          .rotate()
+          .resize({ width: w, withoutEnlargement: true })
+          .webp({ quality: 80, effort: 4 })
+          .toFile(tmp);
+        fs.renameSync(tmp, out);
+        return out;
+      } catch (err: any) {
+        fs.rmSync(tmp, { force: true });
+        console.warn(`  [thumb] ${name} 生成失败：${err.message}`);
+        return null;
+      }
     } finally {
+      releaseThumbSlot();
       pendingThumbs.delete(k);
     }
   })();

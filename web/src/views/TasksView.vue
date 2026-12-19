@@ -9,6 +9,9 @@
       </div>
 
       <div style="display:flex; gap:8px; flex-wrap:wrap">
+        <n-button size="small" type="primary" secondary @click="openManualPull(null)">
+          <template #icon><Download :size="14" /></template>手动拉取链接
+        </n-button>
         <n-button size="small" :type="queueCfg.paused ? 'success' : 'warning'" secondary @click="togglePauseQueue">
           <template #icon>
             <Play v-if="queueCfg.paused" :size="14" />
@@ -71,6 +74,11 @@
             @update:value="(v: number | null) => v && updateProviderConc(p.id, v)"
           />
         </div>
+        <div v-if="visibleTasks.length < filteredTasks.length" style="text-align:center; padding: 12px 0">
+          <n-button size="small" secondary @click="taskRenderLimit += 40">
+            加载更多任务（{{ visibleTasks.length }} / {{ filteredTasks.length }}）
+          </n-button>
+        </div>
       </div>
     </div>
 
@@ -101,7 +109,7 @@
         </EmptyState>
       </div>
       <div v-else class="task-list">
-        <div v-for="t in filteredTasks" :key="t.id" class="task-card glass-subtle">
+        <div v-for="t in visibleTasks" :key="t.id" class="task-card glass-subtle">
           <div class="task-top">
             <div class="task-badges">
               <n-tag size="small" :type="statusType(t.status)" :bordered="false">{{ statusText(t.status) }}</n-tag>
@@ -137,12 +145,29 @@
 
           <div v-if="t.error" class="task-err">{{ t.error }}</div>
 
+          <div v-if="t.status !== 'succeeded' && t.pullUrls?.length" class="task-pull-bar">
+            <span class="muted" style="font-size: 12px">
+              检测到 {{ t.pullUrls.length }} 张上游已生成的结果图，可直接拉取到本地图库
+            </span>
+            <n-button
+              size="tiny"
+              type="primary"
+              :loading="pullingTaskIds.has(t.id)"
+              @click="quickPullTask(t)"
+            >
+              <template #icon><Download :size="12" /></template>
+              一键拉取 ({{ t.pullUrls.length }})
+            </n-button>
+          </div>
+
           <!-- 结果缩略图 -->
           <div v-if="t.images?.length" class="task-imgs">
             <img
               v-for="img in t.images"
               :key="img.id"
               :src="`${img.thumb}?w=256`"
+              loading="lazy"
+              decoding="async"
               class="task-thumb"
               @click="openDetail(img.id)"
             />
@@ -152,6 +177,25 @@
             <n-button v-if="t.status === 'queued'" size="tiny" secondary @click="pause(t.id)">暂停</n-button>
             <n-button v-if="t.status === 'paused'" size="tiny" type="primary" secondary @click="resume(t.id)">恢复</n-button>
             <n-button v-if="t.status === 'running' || t.status === 'queued' || t.status === 'paused'" size="tiny" type="error" secondary @click="cancel(t.id)">取消</n-button>
+            <n-button
+              v-if="t.status === 'failed' || t.status === 'canceled'"
+              size="tiny"
+              :type="t.pullUrls?.length ? 'primary' : 'default'"
+              secondary
+              :loading="pullingTaskIds.has(t.id)"
+              @click="t.pullUrls?.length ? quickPullTask(t) : openManualPull(t)"
+            >
+              <template #icon><Download :size="12" /></template>
+              {{ t.pullUrls?.length ? `拉取结果图 (${t.pullUrls.length})` : '手动拉取链接' }}
+            </n-button>
+            <n-button
+              v-if="(t.status === 'failed' || t.status === 'canceled') && t.pullUrls?.length"
+              size="tiny"
+              secondary
+              @click="openManualPull(t)"
+            >
+              编辑链接拉取
+            </n-button>
             <n-button v-if="t.status === 'failed' || t.status === 'canceled'" size="tiny" type="warning" secondary @click="retry(t.id)">失败重试</n-button>
             <n-dropdown
               v-if="(t.status === 'failed' || t.status === 'canceled') && altProvidersFor(t).length > 1"
@@ -172,6 +216,11 @@
             </n-popconfirm>
           </div>
         </div>
+        <div v-if="visibleTasks.length < filteredTasks.length" style="text-align:center; padding: 12px 0">
+          <n-button size="small" secondary @click="taskRenderLimit += 40">
+            加载更多任务（{{ visibleTasks.length }} / {{ filteredTasks.length }}）
+          </n-button>
+        </div>
       </div>
     </div>
 
@@ -182,6 +231,12 @@
       @update:image-id="(id) => detailId = id"
       @deleted="onTaskImageDeleted"
     />
+
+    <PullImageModal
+      v-model:show="pullModalVisible"
+      :task="pullModalTask"
+      @pulled="onPulled"
+    />
   </div>
 </template>
 
@@ -189,11 +244,12 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
-import { ListChecks, Play, Pause, RefreshCw } from 'lucide-vue-next';
+import { ListChecks, Play, Pause, RefreshCw, Download } from 'lucide-vue-next';
 import { post, put, patch, del, fmtDuration, fmtTime, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { TaskItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import PullImageModal from '@/components/PullImageModal.vue';
 import EmptyState from '@/components/EmptyState.vue';
 
 const studio = useStudioStore();
@@ -201,6 +257,7 @@ const router = useRouter();
 const msg = useMessage();
 
 const activeTab = ref('all');
+const taskRenderLimit = ref(40);
 const queueCfg = reactive({
   maxConcurrency: studio.queue.maxConcurrency || 4,
   paused: studio.queue.paused || false,
@@ -209,6 +266,9 @@ const queueCfg = reactive({
 
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
+const pullModalVisible = ref(false);
+const pullModalTask = ref<TaskItem | null>(null);
+const pullingTaskIds = reactive(new Set<string>());
 const allTaskImages = computed(() => filteredTasks.value.flatMap((t) => t.images || []));
 const nowTick = ref(Date.now());
 const expanded = reactive(new Set<string>());
@@ -235,6 +295,8 @@ const filteredTasks = computed(() => {
   if (activeTab.value === 'succeeded') return studio.tasks.filter((t) => t.status === 'succeeded');
   return studio.tasks.filter((t) => ['failed', 'canceled'].includes(t.status));
 });
+
+const visibleTasks = computed(() => filteredTasks.value.slice(0, taskRenderLimit.value));
 
 const clearOptions = [
   { label: '清理已完成', key: 'succeeded' },
@@ -309,6 +371,36 @@ async function retry(id: string, providerId?: string) {
   await post(`/api/tasks/${id}/retry`, providerId ? { providerId } : {});
   msg.success('已重新加入队列');
 }
+
+async function quickPullTask(t: TaskItem) {
+  if (pullingTaskIds.has(t.id)) return;
+  pullingTaskIds.add(t.id);
+  try {
+    const r = await post(`/api/tasks/${t.id}/pull`);
+    if (r.facets) studio.facets = r.facets;
+    const count = r.images?.length || 0;
+    if (r.failed?.length) {
+      msg.warning(`已拉取 ${count} 张，另有 ${r.failed.length} 张失败`);
+    } else {
+      msg.success(`已成功拉取 ${count} 张结果图到本地图库`);
+    }
+    await studio.refreshTasks();
+  } catch (err: any) {
+    msg.error(err?.message || '拉取失败');
+  } finally {
+    pullingTaskIds.delete(t.id);
+  }
+}
+
+function openManualPull(t: TaskItem | null) {
+  pullModalTask.value = t;
+  pullModalVisible.value = true;
+}
+
+function onPulled() {
+  studio.refreshTasks();
+}
+
 async function remove(id: string) { await del(`/api/tasks/${id}`); }
 
 async function onClear(key: string) {
@@ -344,7 +436,9 @@ function onTaskImageDeleted({ id }: { id: number }) {
 onMounted(() => {
   Object.assign(queueCfg, studio.queue);
   studio.refreshTasks();
-  timer = setInterval(() => { nowTick.value = Date.now(); }, 500);
+  timer = setInterval(() => {
+    if (studio.stats.running > 0) nowTick.value = Date.now();
+  }, 1000);
 });
 
 onUnmounted(() => clearInterval(timer));
@@ -437,6 +531,8 @@ onUnmounted(() => clearInterval(timer));
   display: flex;
   flex-direction: column;
   gap: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: 100% 160px;
 }
 
 .task-top {
@@ -500,6 +596,18 @@ onUnmounted(() => clearInterval(timer));
   background: rgba(244, 63, 94, 0.12);
   color: #fb7185;
   font-size: 12px;
+}
+
+.task-pull-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(var(--pc-primary-rgb), 0.1);
+  border: 1px solid rgba(var(--pc-primary-rgb), 0.25);
 }
 
 .task-imgs {

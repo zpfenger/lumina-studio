@@ -1,8 +1,12 @@
 import { all, get, run, insert, update, parseJson, nowIso, uid } from './db.ts';
 import { queueSettings } from './settings.ts';
 import { broadcast } from './events.ts';
-import { getModel, getProvider, listProviders, runGeneration, GenError, type GenParams, type RefItem, type Model, type Endpoint, type Provider, type GenImage } from './providers.ts';
-import { saveGenerated, imagesByIds, refUrl } from './images.ts';
+import {
+  getModel, getProvider, listProviders, runGeneration, GenError,
+  resolveImageUrl, downloadRemoteImage,
+  type GenParams, type RefItem, type Model, type Endpoint, type Provider, type GenImage,
+} from './providers.ts';
+import { saveGenerated, imagesByIds, refUrl, type ImageRow } from './images.ts';
 
 export type TaskStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceled';
 
@@ -20,8 +24,80 @@ export interface CreateTaskInput {
 
 const running = new Map<string, { controller: AbortController; providerId: string; canceled: boolean }>();
 
-export function rowToTask(r: any, withImages = true) {
+export interface PullCandidate {
+  url: string;
+  rawUrl: string;
+  revisedPrompt?: string;
+}
+
+function resolveTaskBaseUrl(
+  r: any,
+  resp: any,
+  providerMap?: Map<string, Provider>,
+): { provider: Provider | null; baseUrl: string | null } {
+  const pid = r.provider_id || r.forced_provider;
+  const provider = pid ? (providerMap ? providerMap.get(pid) || null : getProvider(pid)) : null;
+  if (provider?.baseUrl) return { provider, baseUrl: provider.baseUrl };
+  const ep = resp?.request?.endpoint;
+  if (typeof ep === 'string' && /^https?:\/\//i.test(ep)) {
+    try { return { provider, baseUrl: new URL(ep).origin }; } catch { /* ignore */ }
+  }
+  return { provider, baseUrl: null };
+}
+
+/** 从任务存档的上游响应中提取可拉取的结果图链接（包含相对路径补全） */
+export function extractTaskPullCandidates(
+  r: any,
+  parsedResp?: any,
+  providerMap?: Map<string, Provider>,
+): PullCandidate[] {
+  const resp = parsedResp !== undefined ? parsedResp : parseJson<any>(r.response, {});
+  const { baseUrl } = resolveTaskBaseUrl(r, resp, providerMap);
+  const lists: any[] = [];
+  if (Array.isArray(resp?.response?.data)) lists.push(...resp.response.data);
+  if (Array.isArray(resp?.response?.results)) lists.push(...resp.response.results);
+  if (Array.isArray(resp?.data)) lists.push(...resp.data);
+
+  const seen = new Set<string>();
+  const out: PullCandidate[] = [];
+  for (const item of lists) {
+    const raw = typeof item === 'string' ? item : item?.url;
+    if (typeof raw !== 'string') continue;
+    const rawUrl = raw.trim();
+    if (!rawUrl || rawUrl.startsWith('data:')) continue;
+    const url = resolveImageUrl(rawUrl, baseUrl);
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      url,
+      rawUrl,
+      revisedPrompt: typeof item?.revised_prompt === 'string' ? item.revised_prompt : '',
+    });
+  }
+  return out;
+}
+
+export function rowToTask(
+  r: any,
+  withImages = true,
+  opts?: {
+    imageMap?: Map<number, ImageRow>;
+    providerMap?: Map<string, Provider>;
+    includeResponse?: boolean;
+  },
+) {
   const imageIds = parseJson<number[]>(r.image_ids, []);
+  const needResp = opts?.includeResponse !== false || r.status !== 'succeeded';
+  const parsedResp = needResp ? parseJson<any>(r.response, {}) : {};
+  const pullCandidates = r.status !== 'succeeded' ? extractTaskPullCandidates(r, parsedResp, opts?.providerMap) : [];
+  let images: ImageRow[] = [];
+  if (withImages && imageIds.length) {
+    if (opts?.imageMap) {
+      images = imageIds.map((id) => opts.imageMap!.get(id)).filter((x): x is ImageRow => Boolean(x));
+    } else {
+      images = imagesByIds(imageIds);
+    }
+  }
   return {
     id: r.id,
     status: r.status as TaskStatus,
@@ -39,8 +115,9 @@ export function rowToTask(r: any, withImages = true) {
     error: r.error,
     attempts: r.attempts,
     imageIds,
-    images: withImages ? imagesByIds(imageIds) : [],
-    response: parseJson<unknown>(r.response, {}),
+    images,
+    response: opts?.includeResponse === false ? {} : parsedResp,
+    pullUrls: pullCandidates.map((c) => c.url),
     estimateMs: r.estimate_ms,
     elapsed: r.elapsed,
     createdAt: r.created_at,
@@ -55,15 +132,23 @@ export function getTask(id: string) {
 }
 
 function emit(id: string) {
-  const t = getTask(id);
-  if (t) broadcast('task', t);
+  const r = get('SELECT * FROM tasks WHERE id = ?', id);
+  if (r) broadcast('task', rowToTask(r, true, { includeResponse: false }));
 }
 
 export function listTasks(statuses: string[] | null, limit = 300) {
   const rows = statuses?.length
     ? all(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT ?`, ...statuses, limit)
     : all('SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?', limit);
-  return rows.map((r) => rowToTask(r));
+  if (!rows.length) return [];
+  const allImgIds: number[] = [];
+  for (const r of rows) {
+    const ids = parseJson<number[]>(r.image_ids, []);
+    for (const id of ids) allImgIds.push(id);
+  }
+  const imageMap = new Map<number, ImageRow>(imagesByIds(allImgIds).map((img) => [img.id, img]));
+  const providerMap = new Map<string, Provider>(listProviders().map((p) => [p.id, p]));
+  return rows.map((r) => rowToTask(r, true, { imageMap, providerMap, includeResponse: false }));
 }
 
 export function taskStats() {
@@ -311,6 +396,118 @@ export function retryTask(id: string, providerId?: string | null) {
   emit(id);
   setImmediate(tick);
   return getTask(id);
+}
+
+export async function pullTaskImages(id: string, customUrls?: string[]) {
+  const r = get('SELECT * FROM tasks WHERE id = ?', id);
+  if (!r) throw new Error('任务不存在');
+  if (running.has(id)) throw new Error('任务正在执行中，无法手动拉取');
+
+  const respObj = parseJson<any>(r.response, {});
+  const { provider, baseUrl } = resolveTaskBaseUrl(r, respObj);
+  const extracted = extractTaskPullCandidates(r);
+
+  const manualList = (Array.isArray(customUrls) ? customUrls : [])
+    .map((u) => String(u || '').trim())
+    .filter(Boolean);
+
+  const targets: PullCandidate[] = manualList.length
+    ? manualList.map((raw) => {
+      const url = resolveImageUrl(raw, baseUrl);
+      const matched = extracted.find((c) => c.url === url || c.rawUrl === raw);
+      return { url, rawUrl: raw, revisedPrompt: matched?.revisedPrompt || '' };
+    })
+    : extracted;
+
+  // 去重
+  const deduped: PullCandidate[] = [];
+  const seen = new Set<string>();
+  for (const t of targets) {
+    if (!t.url || seen.has(t.url)) continue;
+    seen.add(t.url);
+    deduped.push(t);
+  }
+  if (!deduped.length) {
+    throw new Error('该任务没有可拉取的结果图链接，请手动粘贴完整图片 URL');
+  }
+
+  const images: GenImage[] = [];
+  const failed: { url: string; error: string }[] = [];
+  for (const item of deduped) {
+    try {
+      const { buf, type, resolvedUrl } = await downloadRemoteImage(item.url, {
+        provider,
+        baseUrl,
+        label: '手动拉取结果图',
+      });
+      images.push({
+        buf,
+        type,
+        revisedPrompt: item.revisedPrompt || '',
+        sourceUrl: resolvedUrl,
+      });
+    } catch (err: any) {
+      failed.push({ url: item.url, error: err?.message || '下载失败' });
+    }
+  }
+
+  if (!images.length) {
+    const detail = failed.map((f) => `${f.error}`).join('；');
+    throw new Error(`拉取失败：${detail || '无法获取任何图片'}`);
+  }
+
+  const params = parseJson<GenParams>(r.params, {});
+  const refs = parseJson<RefItem[]>(r.refs, []);
+  const model = r.model_id ? getModel(r.model_id) : null;
+  const existingIds = parseJson<number[]>(r.image_ids, []);
+
+  const newIds = saveGenerated(images, {
+    taskId: r.id,
+    projectId: r.project_id,
+    prompt: r.prompt,
+    negativePrompt: r.negative_prompt,
+    model: r.model_name || model?.name || '',
+    modelId: r.model_id || model?.id || null,
+    provider: r.provider_id || provider?.id || '',
+    mode: refs.length ? 'edit' : 'generate',
+    size: String(params.size || ''),
+    params: {
+      ...params,
+      model: r.model_name || model?.name || '',
+      provider: r.provider_id || provider?.id || '',
+      providerName: provider?.name || '',
+      request: respObj?.request,
+      pulledManually: true,
+    },
+    response: {
+      ...(respObj?.response && typeof respObj.response === 'object' ? respObj.response : {}),
+      pulledManually: true,
+      pulledUrls: images.map((img) => img.sourceUrl).filter(Boolean),
+    },
+    refs,
+    elapsed: r.elapsed || 0,
+  });
+
+  const mergedIds = [...new Set([...existingIds, ...newIds])];
+  const warningError = failed.length
+    ? `已手动拉取 ${newIds.length} 张，另有 ${failed.length} 张拉取失败（${failed[0].error}）`
+    : '';
+
+  update('tasks', id, {
+    status: 'succeeded',
+    error: warningError,
+    image_ids: mergedIds,
+    finished_at: r.finished_at || nowIso(),
+  });
+
+  emit(id);
+  broadcast('images', { taskId: id, ids: newIds, meta: parseJson(r.meta, {}) });
+  return {
+    task: getTask(id)!,
+    imageIds: newIds,
+    images: imagesByIds(newIds),
+    failed,
+  };
 }
 
 export function deleteTask(id: string) {

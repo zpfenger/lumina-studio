@@ -87,12 +87,14 @@ CREATE TABLE IF NOT EXISTS images (
 );
 CREATE INDEX IF NOT EXISTS idx_images_created ON images(created_at);
 CREATE INDEX IF NOT EXISTS idx_images_task ON images(task_id);
+CREATE INDEX IF NOT EXISTS idx_images_deleted_created ON images(deleted_at, created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS image_tags (
   image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
   tag      TEXT NOT NULL,
   PRIMARY KEY (image_id, tag)
 );
+CREATE INDEX IF NOT EXISTS idx_image_tags_tag ON image_tags(tag);
 
 CREATE TABLE IF NOT EXISTS tasks (
   id              TEXT PRIMARY KEY,

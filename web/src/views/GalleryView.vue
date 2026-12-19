@@ -5,7 +5,7 @@
       <div class="page-title">
         <Images :size="20" style="color:var(--pc-primary)" />
         <span>图片库</span>
-        <span class="pill-tag">{{ items.length }} 张</span>
+        <span class="pill-tag">{{ totalCount }} 张</span>
         <span class="muted-3" style="font-size: 12px; font-weight:400">
           <template v-if="hasActiveFilter">筛选自 {{ facets.total }} 张 · </template>
           {{ fmtBytes(facets.totalBytes) }}
@@ -13,6 +13,9 @@
       </div>
 
       <div class="top-ops">
+        <n-button size="small" type="primary" secondary @click="showPullModal = true">
+          <template #icon><Download :size="14" /></template>手动拉取
+        </n-button>
         <n-button size="small" :type="batchMode ? 'primary' : 'default'" secondary @click="toggleBatch">
           <template #icon><CheckSquare :size="14" /></template>
           {{ batchMode ? `退出批量 (${selectedIds.size})` : '批量管理' }}
@@ -91,7 +94,7 @@
     <!-- 批量操作栏 -->
     <div v-if="batchMode" class="batch-bar glass-subtle">
       <div class="batch-left">
-        <n-button size="tiny" secondary @click="selectAll">全选 ({{ items.length }})</n-button>
+        <n-button size="tiny" secondary @click="selectAll">全选已加载 ({{ items.length }})</n-button>
         <n-button size="tiny" secondary @click="selectedIds = new Set()">取消全选</n-button>
         <span class="muted" style="font-size: 12px">已选 <b>{{ selectedIds.size }}</b> 张</span>
       </div>
@@ -150,10 +153,7 @@
                 loading="lazy"
                 decoding="async"
                 :alt="item.file"
-                class="card-img fade-img"
-                :class="{ loaded: loadedMap[item.id] }"
-                @load="loadedMap[item.id] = true"
-                @error="loadedMap[item.id] = true"
+                class="card-img"
               />
 
               <div class="card-top">
@@ -208,11 +208,14 @@
 
         <!-- 无限滚动加载哨兵 -->
         <div ref="sentinelRef" class="load-more-sentinel">
-          <span v-if="renderLimit < items.length" class="muted-3" style="font-size: 12px">
-            正在加载更多 ({{ renderLimit }} / {{ items.length }})…
+          <span v-if="loadingMore" class="muted-3" style="font-size: 12px">
+            正在加载更多 ({{ items.length }} / {{ totalCount }})…
+          </span>
+          <span v-else-if="hasMore" class="muted-3" style="font-size: 12px">
+            已加载 {{ items.length }} / {{ totalCount }} 张，向下滚动继续加载…
           </span>
           <span v-else class="muted-3" style="font-size: 12px">
-            已展示全部 {{ items.length }} 张图片
+            已展示全部 {{ totalCount }} 张图片
           </span>
         </div>
       </template>
@@ -283,11 +286,16 @@
       @updated="onDetailUpdated"
       @deleted="onDetailDeleted"
     />
+
+    <PullImageModal
+      v-model:show="showPullModal"
+      @pulled="load"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
@@ -298,6 +306,7 @@ import { get, post, patch, del, fmtBytes, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageFacets, ImageItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import PullImageModal from '@/components/PullImageModal.vue';
 import EmptyState from '@/components/EmptyState.vue';
 
 defineOptions({ name: 'GalleryView' });
@@ -307,11 +316,16 @@ const router = useRouter();
 const msg = useMessage();
 const dialog = useDialog();
 
-const items = ref<ImageItem[]>([]);
+const PAGE_SIZE = 48;
+const items = shallowRef<ImageItem[]>([]);
+const totalCount = ref(0);
+const hasMore = ref(false);
 const facets = ref<ImageFacets>(studio.facets);
 const loading = ref(false);
+const loadingMore = ref(false);
 const syncing = ref(false);
 const downloadingZip = ref(false);
+let loadSeq = 0;
 
 const filters = reactive({
   q: '',
@@ -332,6 +346,7 @@ const selectedIds = ref<Set<number>>(new Set());
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const showProjectModal = ref(false);
+const showPullModal = ref(false);
 const newProjName = ref('');
 const showBatchTagModal = ref(false);
 const batchTagDraft = ref('');
@@ -381,8 +396,6 @@ const advancedCount = computed(() => [filters.provider, filters.ratio, filters.t
 const scrollRef = ref<HTMLElement | null>(null);
 const sentinelRef = ref<HTMLElement | null>(null);
 const containerWidth = ref(1100);
-const renderLimit = ref(60);
-const loadedMap = reactive<Record<number, boolean>>({});
 const showBackTop = ref(false);
 let savedScrollTop = 0;
 let dirtyWhileAway = false;
@@ -391,7 +404,8 @@ let isActiveView = true;
 function onGalleryScroll() {
   const top = scrollRef.value?.scrollTop || 0;
   savedScrollTop = top;
-  showBackTop.value = top > 360;
+  const shouldShow = top > 360;
+  if (showBackTop.value !== shouldShow) showBackTop.value = shouldShow;
 }
 
 function scrollToTop() {
@@ -404,9 +418,9 @@ const masonryColumns = computed(() => {
   const n = colCount.value;
   const cols: ImageItem[][] = Array.from({ length: n }, () => []);
   const heights = new Array<number>(n).fill(0);
-  const slice = items.value.slice(0, renderLimit.value);
+  const list = items.value;
 
-  for (const item of slice) {
+  for (const item of list) {
     let best = 0;
     for (let i = 1; i < n; i += 1) {
       if (heights[i] < heights[best]) best = i;
@@ -425,45 +439,72 @@ function setupSentinel() {
   io?.disconnect();
   if (!sentinelRef.value || !scrollRef.value) return;
   io = new IntersectionObserver((entries) => {
-    if (entries[0]?.isIntersecting && renderLimit.value < items.value.length) {
-      renderLimit.value = Math.min(items.value.length, renderLimit.value + 60);
+    if (entries[0]?.isIntersecting && hasMore.value && !loadingMore.value && !loading.value) {
+      loadMore();
     }
-  }, { root: scrollRef.value, rootMargin: '400px' });
+  }, { root: scrollRef.value, rootMargin: '600px' });
   io.observe(sentinelRef.value);
 }
 
-watch(() => items.value.length, () => {
-  renderLimit.value = 60;
-  nextTick(setupSentinel);
-});
+function buildFilterParams(offset: number, withFacets: boolean) {
+  const qs = new URLSearchParams();
+  if (filters.q.trim()) qs.set('q', filters.q.trim());
+  if (filters.model) qs.set('model', filters.model);
+  if (filters.provider) qs.set('provider', filters.provider);
+  if (filters.project) qs.set('project', filters.project);
+  if (filters.ratio) qs.set('ratio', filters.ratio);
+  if (filters.tag) qs.set('tag', filters.tag);
+  if (filters.favorite) qs.set('favorite', '1');
+  if (filters.trash) qs.set('trash', '1');
+  if (filters.sort) qs.set('sort', filters.sort);
+  if (dateRange.value) {
+    qs.set('from', new Date(dateRange.value[0]).toISOString());
+    qs.set('to', new Date(dateRange.value[1] + 86400000 - 1).toISOString());
+  }
+  qs.set('limit', String(PAGE_SIZE));
+  qs.set('offset', String(offset));
+  if (!withFacets) qs.set('facets', '0');
+  return qs;
+}
 
 async function load() {
+  const seq = ++loadSeq;
   loading.value = true;
   try {
-    const qs = new URLSearchParams();
-    if (filters.q.trim()) qs.set('q', filters.q.trim());
-    if (filters.model) qs.set('model', filters.model);
-    if (filters.provider) qs.set('provider', filters.provider);
-    if (filters.project) qs.set('project', filters.project);
-    if (filters.ratio) qs.set('ratio', filters.ratio);
-    if (filters.tag) qs.set('tag', filters.tag);
-    if (filters.favorite) qs.set('favorite', '1');
-    if (filters.trash) qs.set('trash', '1');
-    if (filters.sort) qs.set('sort', filters.sort);
-    if (dateRange.value) {
-      qs.set('from', new Date(dateRange.value[0]).toISOString());
-      qs.set('to', new Date(dateRange.value[1] + 86400000 - 1).toISOString());
-    }
+    const qs = buildFilterParams(0, true);
     const r = await get(`/api/images?${qs.toString()}`);
+    if (seq !== loadSeq) return;
     items.value = r.items || [];
+    totalCount.value = r.total ?? items.value.length;
+    hasMore.value = Boolean(r.hasMore);
     if (r.facets) {
       facets.value = r.facets;
       studio.facets = r.facets;
     }
+    nextTick(setupSentinel);
   } catch (err: any) {
-    msg.error(err.message || '加载图片库失败');
+    if (seq === loadSeq) msg.error(err.message || '加载图片库失败');
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+async function loadMore() {
+  if (!hasMore.value || loadingMore.value || loading.value) return;
+  const seq = loadSeq;
+  loadingMore.value = true;
+  try {
+    const qs = buildFilterParams(items.value.length, false);
+    const r = await get(`/api/images?${qs.toString()}`);
+    if (seq !== loadSeq) return;
+    const more: ImageItem[] = r.items || [];
+    if (more.length) {
+      items.value = [...items.value, ...more];
+    }
+    totalCount.value = r.total ?? items.value.length;
+    hasMore.value = Boolean(r.hasMore) && more.length > 0;
+  } catch { /* ignore */ } finally {
+    loadingMore.value = false;
   }
 }
 
@@ -514,11 +555,16 @@ function onCardClick(img: ImageItem) {
 
 function onDetailUpdated(updated: ImageItem) {
   const idx = items.value.findIndex((i) => i.id === updated.id);
-  if (idx >= 0) items.value[idx] = { ...items.value[idx], ...updated };
+  if (idx >= 0) {
+    const next = [...items.value];
+    next[idx] = { ...next[idx], ...updated };
+    items.value = next;
+  }
 }
 
 function onDetailDeleted({ id }: { id: number; action: 'trash' | 'restore' | 'purge' }) {
   items.value = items.value.filter((i) => i.id !== id);
+  totalCount.value = Math.max(0, totalCount.value - 1);
   facets.value = studio.facets;
   selectedIds.value.delete(id);
 }
@@ -527,6 +573,7 @@ async function singleImageAction(img: ImageItem, action: 'trash' | 'restore' | '
   try {
     const r = await post('/api/images/batch', { ids: [img.id], action });
     items.value = items.value.filter((i) => i.id !== img.id);
+    totalCount.value = Math.max(0, totalCount.value - 1);
     selectedIds.value.delete(img.id);
     if (r.facets) {
       facets.value = r.facets;
@@ -880,9 +927,8 @@ onUnmounted(() => {
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(10, 12, 18, 0.65);
+  background: rgba(10, 12, 18, 0.72);
   color: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(6px);
 }
 
 .check-dot {

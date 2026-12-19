@@ -6,7 +6,7 @@
         <div class="asset-head-title">
           <Images :size="15" style="color:var(--pc-primary)" />
           <span>本地素材</span>
-          <span class="muted-3" style="font-size: 11px; font-weight:400">{{ filteredAssets.length }}</span>
+          <span class="muted-3" style="font-size: 11px; font-weight:400">{{ assetTotal || assetImages.length }}</span>
         </div>
         <n-button size="tiny" quaternary title="收起素材栏" @click="showAssets = false">
           <PanelLeftClose :size="15" />
@@ -14,18 +14,18 @@
       </div>
 
       <div class="asset-search">
-        <n-input v-model:value="assetSearch" size="tiny" clearable placeholder="搜索图片或提示词…" />
-        <button class="fav-mini" :class="{ on: assetFavOnly }" title="仅看收藏" @click="assetFavOnly = !assetFavOnly">
+        <n-input v-model:value="assetSearch" size="tiny" clearable placeholder="搜索图片或提示词…" @update:value="debouncedLoadAssets" />
+        <button class="fav-mini" :class="{ on: assetFavOnly }" title="仅看收藏" @click="toggleAssetFav">
           <Heart :size="13" :fill="assetFavOnly ? 'currentColor' : 'none'" />
         </button>
       </div>
 
       <div class="asset-tip muted-3">单击添加到画布中心，或直接拖拽放置</div>
 
-      <div class="asset-scroll">
+      <div ref="assetScrollRef" class="asset-scroll" @scroll="onAssetScroll">
         <div class="asset-grid">
           <div
-            v-for="img in filteredAssets.slice(0, 120)"
+            v-for="img in assetImages"
             :key="img.id"
             class="asset-tile"
             draggable="true"
@@ -33,9 +33,14 @@
             @dragstart="onAssetDragStart(img, $event)"
             @click="addImageNodes([img], undefined, true)"
           >
-            <img :src="`${img.thumb}?w=256`" loading="lazy" :alt="img.file" />
+            <img :src="`${img.thumb}?w=256`" loading="lazy" decoding="async" :alt="img.file" />
             <span class="asset-add-tag">+</span>
           </div>
+        </div>
+        <div v-if="assetHasMore" class="asset-more">
+          <n-button size="tiny" quaternary :loading="assetLoadingMore" @click="loadMoreAssets">
+            {{ assetLoadingMore ? '加载中…' : `加载更多 (${assetImages.length}/${assetTotal})` }}
+          </n-button>
         </div>
       </div>
     </aside>
@@ -186,7 +191,7 @@
 
           <!-- 节点层 -->
           <div
-            v-for="node in sortedNodes"
+            v-for="node in visibleSortedNodes"
             :key="node.id"
             :data-node-id="node.id"
             class="cv-node"
@@ -230,6 +235,8 @@
                 <img
                   :src="imageNodeSrc(node)"
                   :alt="node.title || 'image'"
+                  loading="lazy"
+                  decoding="async"
                   draggable="false"
                   @load="onImageNodeLoad(node, $event)"
                 />
@@ -333,8 +340,10 @@
                       v-model:value="node.size"
                       size="tiny"
                       :options="sizesForEntry(node.modelId)"
+                      :consistent-menu-width="false"
+                      :title="sizeTooltipFor(node.modelId, node.size)"
                       placeholder="尺寸"
-                      style="width: 102px; flex-shrink: 0"
+                      style="width: 144px; flex-shrink: 0"
                       @update:value="commitHistory()"
                     />
                   </div>
@@ -800,13 +809,13 @@
       :image-ids="canvasImageIds"
       :items="canvasImageItems"
       @update:image-id="(id) => detailId = id"
-      @deleted="loadAssets"
+      @deleted="() => loadAssets(false)"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
@@ -838,20 +847,20 @@ const NOTE_COLORS = [
   { id: 'rose', dot: '#f43f5e', bg: 'linear-gradient(rgba(244, 63, 94, 0.20), rgba(244, 63, 94, 0.20)), var(--pc-bg-elevated)' },
 ];
 
-// 左侧本地素材栏
+// 左侧本地素材栏（后端分页加载，避免全量拉取和 DOM 膨胀）
+const ASSET_PAGE_SIZE = 48;
 const showAssets = ref(true);
-const assetImages = ref<ImageItem[]>([]);
+const assetImages = shallowRef<ImageItem[]>([]);
+const assetTotal = ref(0);
+const assetHasMore = ref(false);
+const assetLoadingMore = ref(false);
 const assetSearch = ref('');
 const assetFavOnly = ref(false);
-
-const filteredAssets = computed(() => {
-  const kw = assetSearch.value.trim().toLowerCase();
-  return assetImages.value.filter((img) => {
-    if (assetFavOnly.value && !img.favorite) return false;
-    if (kw && !img.prompt.toLowerCase().includes(kw) && !img.file.toLowerCase().includes(kw)) return false;
-    return true;
-  });
-});
+const assetScrollRef = ref<HTMLElement | null>(null);
+let assetLoadSeq = 0;
+let assetSearchTimer: any = null;
+let canvasActive = true;
+let assetsDirtyWhileAway = false;
 
 // 画布核心状态
 const stageRef = ref<HTMLElement | null>(null);
@@ -1101,7 +1110,25 @@ async function onImportJson(e: Event) {
 }
 
 const canvasOptions = computed(() => canvases.value.map((c) => ({ label: c.name, value: c.id })));
+const nodeMap = computed(() => new Map(nodes.value.map((n) => [n.id, n])));
 const sortedNodes = computed(() => [...nodes.value].sort((a, b) => a.z - b.z));
+// 节点较多时按可视区域外扩缓冲区做视口裁剪，避免屏外大量图片节点持续占用布局与合成
+const visibleSortedNodes = computed(() => {
+  const list = sortedNodes.value;
+  if (list.length <= 40) return list;
+  const vr = viewportWorldRect.value;
+  const padX = Math.max(400, vr.w * 0.45);
+  const padY = Math.max(400, vr.h * 0.45);
+  const minX = vr.x - padX;
+  const maxX = vr.x + vr.w + padX;
+  const minY = vr.y - padY;
+  const maxY = vr.y + vr.h + padY;
+  return list.filter((n) => {
+    if (selectedIds.value.has(n.id) || resizingNodeId.value === n.id) return true;
+    const nh = nodeHeight(n);
+    return n.x + n.w >= minX && n.x <= maxX && n.y + nh >= minY && n.y <= maxY;
+  });
+});
 const selectedImageNodes = computed(() => nodes.value.filter((n) => selectedIds.value.has(n.id) && n.type === 'image'));
 const canvasImageIds = computed(() => nodes.value.filter((n) => n.type === 'image' && n.imageId).map((n) => n.imageId!));
 const canvasImageItems = computed<ImageItem[]>(() => {
@@ -1110,7 +1137,36 @@ const canvasImageItems = computed<ImageItem[]>(() => {
   for (const n of nodes.value) {
     if (n.type !== 'image' || !n.imageId) continue;
     const found = byId.get(n.imageId);
-    if (found) res.push(found);
+    if (found) {
+      res.push(found);
+    } else if (n.url) {
+      res.push({
+        id: n.imageId,
+        file: n.file || '',
+        url: n.url,
+        thumb: (n.thumb || n.url).split('?')[0],
+        projectId: null,
+        taskId: null,
+        prompt: n.prompt || '',
+        negativePrompt: '',
+        revisedPrompt: '',
+        model: n.model || '',
+        modelId: null,
+        provider: '',
+        mode: 'generate',
+        size: '',
+        width: n.naturalWidth || 0,
+        height: n.naturalHeight || 0,
+        ratio: '',
+        bytes: 0,
+        favorite: false,
+        tags: [],
+        elapsed: 0,
+        note: '',
+        createdAt: '',
+        deletedAt: null,
+      });
+    }
   }
   return res;
 });
@@ -1120,9 +1176,21 @@ function nodeHeight(node: CanvasNode) {
   return node.type === 'prompt' ? 250 : 200;
 }
 
+function thumbAtWidth(rawThumb: string, w: number): string {
+  const base = rawThumb.split('?')[0];
+  return `${base}?w=${w}`;
+}
+
 function imageNodeSrc(node: CanvasNode) {
-  // 节点在屏幕上放大展示时自动切高清原图，避免缩略图发糊
-  if (node.url && node.w * viewport.value.zoom > 420) return node.url;
+  // 按屏幕实际渲染像素分档加载缩略图，避免一放大就同时解码多张数 MB 2K/4K PNG 原图
+  const screenW = node.w * viewport.value.zoom;
+  if (node.thumb && node.thumb.startsWith('/files/thumb/')) {
+    if (screenW <= 260) return thumbAtWidth(node.thumb, 256);
+    if (screenW <= 540) return thumbAtWidth(node.thumb, 512);
+    if (screenW <= 1050) return thumbAtWidth(node.thumb, 1024);
+    return node.url || thumbAtWidth(node.thumb, 1024);
+  }
+  if (node.url && screenW > 900) return node.url;
   return node.thumb || node.url || '';
 }
 
@@ -1385,12 +1453,51 @@ function defaultModelEntry() {
 
 function modelFromEntry(entry?: string) {
   const [mid] = (entry || '').split('::');
-  return studio.models.find((m) => m.id === mid) || studio.models.find((m) => m.id === entry);
+  return studio.modelMap.get(mid) || (entry ? studio.modelMap.get(entry) : undefined);
 }
+
+const sizeOptionsByModel = computed(() => {
+  const cache = new Map<string, any[]>();
+  for (const m of studio.models) {
+    const sizes = m.caps.sizes || [];
+    const hasGroups = sizes.some((s) => s.group);
+    if (!hasGroups) {
+      cache.set(m.id, sizes.map((s) => ({
+        label: s.label && s.label !== s.value ? `${s.label} (${s.value})` : s.value,
+        value: s.value,
+      })));
+      continue;
+    }
+    const map = new Map<string, { label: string; value: string }[]>();
+    for (const s of sizes) {
+      const g = s.group || '其他';
+      if (!map.has(g)) map.set(g, []);
+      map.get(g)!.push({
+        label: s.label && s.label !== s.value ? `${s.label} (${s.value})` : s.value,
+        value: s.value,
+      });
+    }
+    cache.set(m.id, [...map.entries()].map(([g, children]) => ({
+      type: 'group',
+      label: g,
+      key: g,
+      children,
+    })));
+  }
+  return cache;
+});
 
 function sizesForEntry(entry?: string) {
   const m = modelFromEntry(entry);
-  return (m?.caps.sizes || []).map((s) => ({ label: `${s.label} (${s.value})`, value: s.value }));
+  return m ? (sizeOptionsByModel.value.get(m.id) || []) : [];
+}
+
+function sizeTooltipFor(entry?: string, val?: string) {
+  if (!val) return '';
+  const m = modelFromEntry(entry);
+  const hit = (m?.caps.sizes || []).find((s) => s.value === val);
+  if (!hit) return val;
+  return hit.label && hit.label !== hit.value ? `${hit.label} (${hit.value})` : hit.value;
 }
 
 function onPromptNodeModelChange(node: CanvasNode) {
@@ -1409,7 +1516,7 @@ function setNodeBatchCount(node: CanvasNode, n: number) {
   commitHistory();
 }
 
-function nodeById(id: string) { return nodes.value.find((n) => n.id === id); }
+function nodeById(id: string) { return nodeMap.value.get(id); }
 function maxZ() { return nodes.value.reduce((m, n) => Math.max(m, n.z || 1), 1); }
 function nid(prefix = 'n_') { return prefix + Math.random().toString(36).slice(2, 10); }
 
@@ -3158,11 +3265,50 @@ function scheduleSave() {
   }, 420);
 }
 
-async function loadAssets() {
+function debouncedLoadAssets() {
+  clearTimeout(assetSearchTimer);
+  assetSearchTimer = setTimeout(() => loadAssets(false), 200);
+}
+
+function toggleAssetFav() {
+  assetFavOnly.value = !assetFavOnly.value;
+  loadAssets(false);
+}
+
+function onAssetScroll() {
+  const el = assetScrollRef.value;
+  if (!el || !assetHasMore.value || assetLoadingMore.value) return;
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+    loadMoreAssets();
+  }
+}
+
+async function loadAssets(append = false) {
+  const mySeq = ++assetLoadSeq;
+  if (append) assetLoadingMore.value = true;
   try {
-    const r = await get('/api/images');
-    assetImages.value = r.items || [];
-  } catch { /* ignore */ }
+    const offset = append ? assetImages.value.length : 0;
+    const qs = new URLSearchParams({
+      limit: String(ASSET_PAGE_SIZE),
+      offset: String(offset),
+      facets: '0',
+    });
+    if (assetSearch.value.trim()) qs.set('q', assetSearch.value.trim());
+    if (assetFavOnly.value) qs.set('favorite', '1');
+    const r = await get(`/api/images?${qs.toString()}`);
+    if (mySeq !== assetLoadSeq) return;
+    const list: ImageItem[] = r.items || [];
+    assetImages.value = append ? [...assetImages.value, ...list] : list;
+    assetTotal.value = r.total ?? assetImages.value.length;
+    assetHasMore.value = Boolean(r.hasMore) && list.length > 0;
+  } catch { /* ignore */ } finally {
+    if (append) assetLoadingMore.value = false;
+  }
+}
+
+function loadMoreAssets() {
+  if (!assetHasMore.value || assetLoadingMore.value) return;
+  loadAssets(true);
 }
 
 async function loadCanvasList() {
@@ -3266,7 +3412,8 @@ onMounted(async () => {
   await loadCanvasList();
   absorbPendingImages();
   offImg = studio.onImagesCreated(async ({ ids, meta }) => {
-    loadAssets();
+    if (canvasActive) loadAssets(false);
+    else assetsDirtyWhileAway = true;
     if (!meta?.promptNodeId || meta.canvasId !== activeCanvasId.value) return;
     const pnode = nodeById(meta.promptNodeId);
     if (!pnode) return;
@@ -3303,7 +3450,16 @@ onMounted(async () => {
 });
 
 onActivated(() => {
+  canvasActive = true;
   absorbPendingImages();
+  if (assetsDirtyWhileAway) {
+    assetsDirtyWhileAway = false;
+    loadAssets(false);
+  }
+});
+
+onDeactivated(() => {
+  canvasActive = false;
 });
 
 onUnmounted(() => {
@@ -3401,7 +3557,15 @@ onUnmounted(() => {
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-2);
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 92px 92px;
   transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.asset-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
 }
 
 .asset-tile:hover {

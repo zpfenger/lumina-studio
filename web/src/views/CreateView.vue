@@ -267,6 +267,24 @@
                 <div class="feed-ops">
                   <span class="muted-3" style="font-size: 12px">{{ fmtDuration(liveElapsed(t)) }}</span>
                   <n-button v-if="t.status === 'running' || t.status === 'queued'" text size="tiny" type="error" @click="cancel(t.id)">取消</n-button>
+                  <n-button
+                    v-if="(t.status === 'failed' || t.status === 'canceled') && t.pullUrls?.length"
+                    text
+                    size="tiny"
+                    type="primary"
+                    :loading="pullingTaskIds.has(t.id)"
+                    @click="quickPullTask(t)"
+                  >
+                    拉取图片 ({{ t.pullUrls.length }})
+                  </n-button>
+                  <n-button
+                    v-if="t.status === 'failed' || t.status === 'canceled'"
+                    text
+                    size="tiny"
+                    @click="openPullModal(t)"
+                  >
+                    手动拉取
+                  </n-button>
                   <n-button v-if="t.status === 'failed' || t.status === 'canceled'" text size="tiny" type="warning" @click="retry(t.id)">重试</n-button>
                   <n-button v-if="t.prompt" text size="tiny" @click="copyTaskPrompt(t.prompt)">复制</n-button>
                   <n-button text size="tiny" @click="reuseTask(t)">复用</n-button>
@@ -336,10 +354,6 @@
                   loading="lazy"
                   decoding="async"
                   :alt="img.file"
-                  class="fade-img"
-                  :class="{ loaded: loadedRecent[img.id] }"
-                  @load="loadedRecent[img.id] = true"
-                  @error="loadedRecent[img.id] = true"
                 />
                 <div class="card-ov" @click.stop>
                   <button class="ov-btn" title="用作参考图" @click="addImageAsRef(img)"><ImagePlus :size="14" /></button>
@@ -355,9 +369,9 @@
           </div>
 
           <div v-if="recentImages.length" class="recent-more">
-            <span class="muted-3">已显示 {{ recentImages.length }} / {{ studio.facets.total }} 张</span>
-            <n-button v-if="recentImages.length < recentAll.length" size="tiny" secondary @click="loadMoreRecent">
-              再看 {{ Math.min(36, recentAll.length - recentImages.length) }} 张
+            <span class="muted-3">已显示 {{ recentImages.length }} / {{ recentTotal || studio.facets.total }} 张</span>
+            <n-button v-if="recentHasMore" size="tiny" secondary :loading="loadingMoreRecent" @click="loadMoreRecent">
+              再看 {{ Math.min(RECENT_PAGE_SIZE, Math.max(1, (recentTotal || studio.facets.total) - recentImages.length)) }} 张
             </n-button>
             <router-link to="/gallery" class="recent-more-link">去图库查看全部</router-link>
           </div>
@@ -483,11 +497,17 @@
       @updated="onDetailUpdated"
       @deleted="onDetailDeleted"
     />
+
+    <PullImageModal
+      v-model:show="pullModalVisible"
+      :task="pullModalTask"
+      @pulled="onPulled"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
@@ -499,6 +519,7 @@ import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import PullImageModal from '@/components/PullImageModal.vue';
 
 defineOptions({ name: 'CreateView' });
 
@@ -574,25 +595,31 @@ const dragOverRefIdx = ref<number | null>(null);
 const refPreviewShow = ref(false);
 const refPreviewIdx = ref(0);
 const previewRefItem = computed(() => refs.value[refPreviewIdx.value] || null);
-const loadedRecent = reactive<Record<number, boolean>>({});
 const showBackTop = ref(false);
 const submitting = ref(false);
 const dragging = ref(false);
 const refInput = ref<HTMLInputElement | null>(null);
 
+const RECENT_PAGE_SIZE = 36;
 const feedTab = ref<'tasks' | 'recent'>('recent');
-const recentAll = ref<ImageItem[]>([]);
-const recentLimit = ref(36);
+const recentImages = shallowRef<ImageItem[]>([]);
+const recentTotal = ref(0);
+const recentHasMore = ref(false);
+const loadingMoreRecent = ref(false);
 const showSaveTpl = ref(false);
 const tplTitle = ref('');
 const tplCategory = ref('');
 const savingTpl = ref(false);
-const recentImages = computed(() => recentAll.value.slice(0, recentLimit.value));
+let createActive = true;
+let recentDirtyWhileAway = false;
 
 const showPicker = ref(false);
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const detailItems = ref<ImageItem[]>([]);
+const pullModalVisible = ref(false);
+const pullModalTask = ref<TaskItem | null>(null);
+const pullingTaskIds = reactive(new Set<string>());
 
 const resultsScrollRef = ref<HTMLElement | null>(null);
 const resultsWidth = ref(1080);
@@ -1034,6 +1061,37 @@ function progressPct(t: TaskItem) {
 async function cancel(id: string) { await post(`/api/tasks/${id}/cancel`); }
 async function retry(id: string) { await post(`/api/tasks/${id}/retry`); }
 
+async function quickPullTask(t: TaskItem) {
+  if (pullingTaskIds.has(t.id)) return;
+  pullingTaskIds.add(t.id);
+  try {
+    const r = await post(`/api/tasks/${t.id}/pull`);
+    if (r.facets) studio.facets = r.facets;
+    const count = r.images?.length || 0;
+    if (r.failed?.length) {
+      msg.warning(`已拉取 ${count} 张，另有 ${r.failed.length} 张失败`);
+    } else {
+      msg.success(`已拉取 ${count} 张结果图到本地图库`);
+    }
+    await studio.refreshTasks();
+    loadRecent();
+  } catch (err: any) {
+    msg.error(err?.message || '拉取失败');
+  } finally {
+    pullingTaskIds.delete(t.id);
+  }
+}
+
+function openPullModal(t: TaskItem | null) {
+  pullModalTask.value = t;
+  pullModalVisible.value = true;
+}
+
+function onPulled() {
+  studio.refreshTasks();
+  loadRecent();
+}
+
 function copyTaskPrompt(text: string) {
   copyToClipboard(text).then(() => msg.success('提示词已复制'));
 }
@@ -1059,12 +1117,17 @@ function openDetail(id: number, list: ImageItem[]) {
 }
 
 function onDetailUpdated(updated: ImageItem) {
-  const idx = recentAll.value.findIndex((i) => i.id === updated.id);
-  if (idx >= 0) recentAll.value[idx] = { ...recentAll.value[idx], ...updated };
+  const idx = recentImages.value.findIndex((i) => i.id === updated.id);
+  if (idx >= 0) {
+    const next = [...recentImages.value];
+    next[idx] = { ...next[idx], ...updated };
+    recentImages.value = next;
+  }
 }
 
 function onDetailDeleted({ id }: { id: number; action: 'trash' | 'restore' | 'purge' }) {
-  recentAll.value = recentAll.value.filter((i) => i.id !== id);
+  recentImages.value = recentImages.value.filter((i) => i.id !== id);
+  recentTotal.value = Math.max(0, recentTotal.value - 1);
   detailItems.value = detailItems.value.filter((i) => i.id !== id);
   for (const t of studio.tasks) {
     if (t.images?.length) t.images = t.images.filter((i) => i.id !== id);
@@ -1082,8 +1145,18 @@ async function trashOneImage(img: ImageItem) {
   }
 }
 
-function loadMoreRecent() {
-  recentLimit.value += 36;
+async function loadMoreRecent() {
+  if (!recentHasMore.value || loadingMoreRecent.value) return;
+  loadingMoreRecent.value = true;
+  try {
+    const r = await get(`/api/images?limit=${RECENT_PAGE_SIZE}&offset=${recentImages.value.length}&facets=0`);
+    const more: ImageItem[] = r.items || [];
+    if (more.length) recentImages.value = [...recentImages.value, ...more];
+    recentTotal.value = r.total ?? recentImages.value.length;
+    recentHasMore.value = Boolean(r.hasMore) && more.length > 0;
+  } catch { /* ignore */ } finally {
+    loadingMoreRecent.value = false;
+  }
 }
 
 async function removeTask(id: string) {
@@ -1122,9 +1195,10 @@ async function saveAsTemplate() {
 
 async function loadRecent() {
   try {
-    const r = await get('/api/images');
-    recentAll.value = r.items || [];
-    recentLimit.value = 36;
+    const r = await get(`/api/images?limit=${RECENT_PAGE_SIZE}&offset=0&facets=0`);
+    recentImages.value = r.items || [];
+    recentTotal.value = r.total ?? recentImages.value.length;
+    recentHasMore.value = Boolean(r.hasMore);
   } catch { /* ignore */ }
 }
 
@@ -1188,12 +1262,26 @@ onMounted(() => {
     });
     resultsRO.observe(resultsScrollRef.value);
   }
-  offImg = studio.onImagesCreated(() => { loadRecent(); });
-  clockTimer = setInterval(() => { nowTick.value = Date.now(); }, 500);
+  offImg = studio.onImagesCreated(() => {
+    if (createActive) loadRecent();
+    else recentDirtyWhileAway = true;
+  });
+  clockTimer = setInterval(() => {
+    if (createActive && studio.stats.running > 0) nowTick.value = Date.now();
+  }, 1000);
 });
 
 onActivated(() => {
+  createActive = true;
   applyHandoff(studio.consumeDraft());
+  if (recentDirtyWhileAway) {
+    recentDirtyWhileAway = false;
+    loadRecent();
+  }
+});
+
+onDeactivated(() => {
+  createActive = false;
 });
 
 onUnmounted(() => {
@@ -1877,6 +1965,8 @@ onUnmounted(() => {
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-2);
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 220px 280px;
 }
 
 .recent-card img {

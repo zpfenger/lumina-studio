@@ -301,8 +301,8 @@ async function loadPresets() {
 }
 
 async function loadHistory() {
-  const r = await get('/api/images');
-  galleryHistory.value = (r.items || []).filter((i: ImageItem) => i.prompt).slice(0, 80);
+  const r = await get('/api/images?hasPrompt=1&limit=80&facets=0');
+  galleryHistory.value = r.items || [];
 }
 
 /** 合并任务历史 + 历史图片（包含老项目迁移过来的带提示词图片） */

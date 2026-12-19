@@ -185,6 +185,7 @@ export interface TaskItem {
   imageIds: number[];
   images: ImageItem[];
   response: unknown;
+  pullUrls?: string[];
   estimateMs: number;
   elapsed: number;
   createdAt: string;

@@ -12,18 +12,19 @@ import { getSetting, setSetting, queueSettings } from './settings.ts';
 import { proxySetting, normalizeProxyUrl, upstreamFetch } from './net.ts';
 import {
   listProviders, getProvider, publicProvider, listModels, getModel,
-  testProvider, discoverModels, queryQuota, type ModelCaps,
+  testProvider, discoverModels, queryQuota, downloadRemoteImage, resolveImageUrl,
+  type ModelCaps, type GenImage,
 } from './providers.ts';
 import { accountAction, resolveAccountDriver, HttpError } from './account.ts';
 import {
-  queryImages, getImage, facets, syncOutDir, trashImages, restoreImages, purgeImages,
-  thumbnailFor, saveRef,
+  queryImagesPage, getImage, facets, syncOutDir, trashImages, restoreImages, purgeImages,
+  thumbnailFor, saveRef, saveGenerated, imagesByIds,
 } from './images.ts';
 import {
   createTask, listTasks, getTask, taskStats, cancelTask, pauseTask, resumeTask,
-  retryTask, deleteTask, clearTasks, recoverOnBoot, tick,
+  retryTask, pullTaskImages, deleteTask, clearTasks, recoverOnBoot, tick,
 } from './queue.ts';
-import { addClient } from './events.ts';
+import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
 
@@ -480,6 +481,19 @@ app.post('/api/tasks/:id/retry', wrap((req, res) => {
   res.json({ ok: true, item });
 }));
 
+/** 手动拉取任务响应里已生成但下载失败的结果图（也可指定自定义链接列表） */
+app.post('/api/tasks/:id/pull', wrap(async (req, res) => {
+  const rawUrls: string[] = [];
+  if (typeof req.body?.url === 'string' && req.body.url.trim()) rawUrls.push(req.body.url.trim());
+  if (Array.isArray(req.body?.urls)) {
+    for (const u of req.body.urls) {
+      if (typeof u === 'string' && u.trim()) rawUrls.push(u.trim());
+    }
+  }
+  const result = await pullTaskImages(String(req.params.id), rawUrls.length ? rawUrls : undefined);
+  res.json({ ok: true, item: result.task, imageIds: result.imageIds, images: result.images, failed: result.failed, facets: facets() });
+}));
+
 app.delete('/api/tasks/:id', wrap((req, res) => {
   deleteTask(String(req.params.id));
   res.json({ ok: true });
@@ -494,9 +508,16 @@ app.post('/api/tasks/clear', wrap((req, res) => {
 /* ------------------------------------------------------------------
  * 图片库
  * ------------------------------------------------------------------ */
+app.get('/api/images/facets', wrap((_req, res) => {
+  res.json({ facets: facets() });
+}));
+
 app.get('/api/images', wrap((req, res) => {
   const q = req.query;
-  const items = queryImages({
+  const rawLimit = Number(q.limit);
+  const rawOffset = Number(q.offset);
+  const wantFacets = q.facets !== '0' && q.facets !== 'false';
+  const page = queryImagesPage({
     q: String(q.q || '').trim() || undefined,
     model: String(q.model || '').trim() || undefined,
     provider: String(q.provider || '').trim() || undefined,
@@ -505,16 +526,121 @@ app.get('/api/images', wrap((req, res) => {
     tag: String(q.tag || '').trim() || undefined,
     favorite: q.favorite === '1' || q.favorite === 'true',
     trash: q.trash === '1' || q.trash === 'true',
+    hasPrompt: q.hasPrompt === '1' || q.hasPrompt === 'true',
     from: String(q.from || '').trim() || undefined,
     to: String(q.to || '').trim() || undefined,
     sort: String(q.sort || 'newest'),
+    limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined,
+    offset: Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : undefined,
   });
-  res.json({ items, total: items.length, facets: facets() });
+  res.json(wantFacets ? { ...page, facets: facets() } : page);
 }));
 
 app.post('/api/images/sync', wrap(async (_req, res) => {
   const r = await syncOutDir();
   res.json({ ok: true, ...r, facets: facets() });
+}));
+
+/** 手动通过 URL 拉取远程图片到本地图库（支持单条或多行 URL，自动匹配供应商代理/鉴权） */
+app.post('/api/images/pull', wrap(async (req, res) => {
+  const b = req.body || {};
+  const rawList: string[] = [];
+  if (typeof b.url === 'string') {
+    for (const line of b.url.split(/[\r\n]+/)) {
+      const s = line.trim();
+      if (s) rawList.push(s);
+    }
+  }
+  if (Array.isArray(b.urls)) {
+    for (const u of b.urls) {
+      if (typeof u !== 'string') continue;
+      for (const line of u.split(/[\r\n]+/)) {
+        const s = line.trim();
+        if (s) rawList.push(s);
+      }
+    }
+  }
+
+  const provider = b.providerId ? getProvider(String(b.providerId)) : null;
+  const allProviders = listProviders();
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawList) {
+    const resolved = resolveImageUrl(raw, provider?.baseUrl || null);
+    if (!/^https?:\/\//i.test(resolved)) {
+      throw new HttpError(400, `无效的图片链接：${raw}${raw.startsWith('/') ? '（相对路径请先选择对应的供应商）' : ''}`);
+    }
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      deduped.push(resolved);
+    }
+  }
+  if (!deduped.length) throw new HttpError(400, '请输入至少一个图片链接');
+  if (deduped.length > 20) throw new HttpError(400, '单次最多拉取 20 张图片');
+
+  const images: GenImage[] = [];
+  const failed: { url: string; error: string }[] = [];
+  let matchedProvider = provider;
+
+  for (const targetUrl of deduped) {
+    let p = provider;
+    if (!p) {
+      try {
+        const origin = new URL(targetUrl).origin;
+        p = allProviders.find((cand) => {
+          try { return new URL(cand.baseUrl).origin === origin; } catch { return false; }
+        }) || null;
+      } catch { /* ignore */ }
+    }
+    if (p && !matchedProvider) matchedProvider = p;
+    try {
+      const { buf, type, resolvedUrl } = await downloadRemoteImage(targetUrl, {
+        provider: p,
+        useProxy: typeof b.useProxy === 'boolean' ? b.useProxy : undefined,
+        label: '手动拉取图片',
+      });
+      images.push({ buf, type, revisedPrompt: '', sourceUrl: resolvedUrl });
+    } catch (err: any) {
+      failed.push({ url: targetUrl, error: err?.message || '下载失败' });
+    }
+  }
+
+  if (!images.length) {
+    throw new HttpError(502, `拉取失败：${failed[0]?.error || '无法下载图片'}`);
+  }
+
+  const prompt = String(b.prompt || '').trim();
+  const model = String(b.model || '').trim();
+  const projectId = b.projectId ? String(b.projectId) : null;
+  const ids = saveGenerated(images, {
+    taskId: null,
+    projectId,
+    prompt,
+    negativePrompt: '',
+    model,
+    modelId: null,
+    provider: matchedProvider?.id || '',
+    mode: 'import',
+    size: '',
+    params: {
+      pulledManually: true,
+      sourceUrls: images.map((img) => img.sourceUrl).filter(Boolean),
+    },
+    response: {
+      pulledManually: true,
+      urls: images.map((img) => img.sourceUrl).filter(Boolean),
+    },
+    refs: [],
+    elapsed: 0,
+  });
+
+  if (b.note && String(b.note).trim()) {
+    const note = String(b.note).trim();
+    for (const id of ids) run('UPDATE images SET note = ? WHERE id = ?', note, id);
+  }
+
+  broadcast('images', { taskId: '', ids, meta: { source: 'manual-pull' } });
+  res.json({ ok: true, ids, items: imagesByIds(ids), failed, facets: facets() });
 }));
 
 app.get('/api/images/:id', wrap((req, res) => {

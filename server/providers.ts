@@ -398,6 +398,24 @@ export const authHeaders = (p: Provider, extra: Record<string, string> = {}) => 
 export const apiUrl = (p: Provider, tail: string) => `${p.baseUrl.replace(/\/+$/, '')}${p.apiPath || ''}${tail}`;
 export const absUrl = (p: Provider, pathname: string) => `${p.baseUrl.replace(/\/+$/, '')}${pathname}`;
 
+/** 把上游返回的相对/协议相对结果图路径补全为可请求的绝对 URL */
+export function resolveImageUrl(rawUrl: string, baseUrl?: string | null): string {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('data:') || /^https?:\/\//i.test(s)) return s;
+  const base = String(baseUrl || '').trim();
+  if (!base) {
+    if (s.startsWith('//')) return `https:${s}`;
+    return s;
+  }
+  try {
+    return new URL(s, base.endsWith('/') ? base : `${base}/`).toString();
+  } catch {
+    if (s.startsWith('//')) return `https:${s}`;
+    return `${base.replace(/\/+$/, '')}/${s.replace(/^\/+/, '')}`;
+  }
+}
+
 /** 响应体里的 b64 太大，存档时裁掉 */
 function stripBase64(json: any): any {
   if (!json || typeof json !== 'object') return json;
@@ -410,12 +428,76 @@ function stripBase64(json: any): any {
   return out;
 }
 
-async function fetchImage(url: string, useProxy: boolean, signal?: AbortSignal): Promise<{ buf: Buffer; type: string }> {
-  if (url.startsWith('data:')) return dataUrlToBuffer(url);
-  const resp = await upstreamFetch(url, { signal }, { label: '结果图下载', useProxy });
-  if (!resp.ok) throw new Error(`结果图下载失败（${resp.status}）`);
+export async function fetchImage(
+  url: string,
+  useProxy: boolean,
+  signal?: AbortSignal,
+  opts?: { baseUrl?: string | null; headers?: Record<string, string>; label?: string },
+): Promise<{ buf: Buffer; type: string; resolvedUrl: string }> {
+  const resolvedUrl = resolveImageUrl(url, opts?.baseUrl);
+  if (resolvedUrl.startsWith('data:')) {
+    return { ...dataUrlToBuffer(resolvedUrl), resolvedUrl };
+  }
+  if (!/^https?:\/\//i.test(resolvedUrl)) {
+    throw new Error(`无效的结果图地址：${resolvedUrl || '(空)'}`);
+  }
+  const resp = await upstreamFetch(
+    resolvedUrl,
+    { headers: opts?.headers, signal },
+    { label: opts?.label || '结果图下载', useProxy },
+  );
+  if (!resp.ok) throw new Error(`结果图下载失败（HTTP ${resp.status}）`);
+  const ct = (resp.headers.get('content-type') || '').toLowerCase();
   const buf = Buffer.from(await resp.arrayBuffer());
-  return { buf, type: sniffMime(buf) };
+  if (!buf.length) throw new Error('结果图响应内容为空');
+  if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
+    const isRealImage = (buf.length >= 12 && (
+      buf.readUInt32BE(0) === 0x89504e47
+      || (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP')
+      || buf.toString('latin1', 0, 3) === 'GIF'
+    )) || (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xd8);
+    if (!isRealImage) {
+      throw new Error(`地址返回的不是图片内容（${ct.split(';')[0]}）`);
+    }
+  }
+  return { buf, type: sniffMime(buf), resolvedUrl };
+}
+
+async function fetchImageWithAuthFallback(
+  url: string,
+  p: Provider | null,
+  useProxy: boolean,
+  signal?: AbortSignal,
+  label = '结果图下载',
+): Promise<{ buf: Buffer; type: string; resolvedUrl: string }> {
+  const baseUrl = p?.baseUrl || null;
+  const resolvedUrl = resolveImageUrl(url, baseUrl);
+  try {
+    return await fetchImage(resolvedUrl, useProxy, signal, { baseUrl, label });
+  } catch (err: any) {
+    // 某些上游的结果图路径需要鉴权，遇到 401/403 且同源时补 Bearer Key 重试一次
+    const isAuthErr = /HTTP (401|403)/.test(String(err?.message || ''));
+    if (isAuthErr && p && p.apiKey) {
+      let sameOrigin = false;
+      try { sameOrigin = new URL(resolvedUrl).origin === new URL(p.baseUrl).origin; } catch { /* ignore */ }
+      if (sameOrigin) {
+        return await fetchImage(resolvedUrl, useProxy, signal, { baseUrl, headers: authHeaders(p), label });
+      }
+    }
+    throw err;
+  }
+}
+
+export async function downloadRemoteImage(
+  url: string,
+  opts?: { provider?: Provider | null; baseUrl?: string | null; useProxy?: boolean; signal?: AbortSignal; label?: string },
+): Promise<{ buf: Buffer; type: string; resolvedUrl: string }> {
+  const p = opts?.provider || null;
+  const useProxy = opts?.useProxy ?? (p ? p.useProxy : true);
+  if (p) {
+    return fetchImageWithAuthFallback(url, p, useProxy, opts?.signal, opts?.label || '手动拉取图片');
+  }
+  return fetchImage(url, useProxy, opts?.signal, { baseUrl: opts?.baseUrl || null, label: opts?.label || '手动拉取图片' });
 }
 
 async function parseImages(json: any, p: Provider, signal?: AbortSignal): Promise<GenImage[]> {
@@ -427,8 +509,8 @@ async function parseImages(json: any, p: Provider, signal?: AbortSignal): Promis
       const buf = Buffer.from(item.b64_json, 'base64');
       out.push({ buf, type: sniffMime(buf), revisedPrompt: item.revised_prompt || '' });
     } else if (item.url) {
-      const { buf, type } = await fetchImage(item.url, p.useProxy, signal);
-      out.push({ buf, type, revisedPrompt: item.revised_prompt || '', sourceUrl: item.url.startsWith('data:') ? undefined : item.url });
+      const { buf, type, resolvedUrl } = await fetchImageWithAuthFallback(item.url, p, p.useProxy, signal, '结果图下载');
+      out.push({ buf, type, revisedPrompt: item.revised_prompt || '', sourceUrl: resolvedUrl.startsWith('data:') ? undefined : resolvedUrl });
     }
   }
   return out;

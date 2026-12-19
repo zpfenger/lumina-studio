@@ -231,7 +231,7 @@ export const useStudioStore = defineStore('studio', () => {
       try {
         const payload = JSON.parse(e.data);
         for (const fn of imageListeners) fn(payload);
-        get('/api/bootstrap').then((d) => { if (d.facets) facets.value = d.facets; }).catch(() => {});
+        get('/api/images/facets').then((d) => { if (d.facets) facets.value = d.facets; }).catch(() => {});
       } catch { /* ignore */ }
     });
   }
