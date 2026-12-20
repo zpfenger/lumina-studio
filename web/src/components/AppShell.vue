@@ -115,7 +115,7 @@ const navItems = [
   { to: '/create', label: '创作', icon: Wand2 },
   { to: '/canvas', label: '无限画布', icon: InfinityIcon },
   { to: '/gallery', label: '图片库', icon: Images, badge: () => studio.facets.total },
-  { to: '/prompts', label: '提示词', icon: BookMarked },
+  { to: '/prompts', label: '提示词中心', icon: BookMarked },
   { to: '/providers', label: 'API 配置', icon: Plug },
   { to: '/tasks', label: '任务中心', icon: ListChecks, badge: () => studio.activeTaskCount },
 ];

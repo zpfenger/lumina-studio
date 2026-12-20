@@ -6,8 +6,8 @@ import { exec } from 'node:child_process';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { zipSync } from 'fflate';
 
-import { PORT, HOST, OUT_DIR, TRASH_DIR, REFS_DIR, BG_DIR, WEB_DIST, MAX_BODY, IMAGE_EXT } from './config.ts';
-import { all, get, run, insert, update, tx, parseJson, nowIso, uid } from './db.ts';
+import { PORT, HOST, OUT_DIR, TRASH_DIR, REFS_DIR, BG_DIR, DATA_DIR, WEB_DIST, MAX_BODY, IMAGE_EXT } from './config.ts';
+import { db, all, get, run, insert, update, tx, parseJson, nowIso, uid } from './db.ts';
 import { getSetting, setSetting, queueSettings } from './settings.ts';
 import { proxySetting, normalizeProxyUrl, upstreamFetch } from './net.ts';
 import {
@@ -26,6 +26,7 @@ import {
 } from './queue.ts';
 import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
+import { registerPromptCenter } from './prompt-center.ts';
 import { listComfyLoras } from './comfyui.ts';
 import { getComfyPreset } from './comfyui-presets.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
@@ -739,93 +740,20 @@ app.post('/api/images/download-zip', wrap((req, res) => {
 /* ------------------------------------------------------------------
  * 提示词管理 & 版本历史 & 常用参数预设
  * ------------------------------------------------------------------ */
-app.get('/api/prompts', wrap((req, res) => {
-  const q = String(req.query.q || '').trim();
-  const cat = String(req.query.category || '').trim();
-  const where: string[] = ['1=1'];
-  const params: unknown[] = [];
-  if (q) { where.push('(title LIKE ? OR content LIKE ? OR category LIKE ?)'); params.push(`%${q}%`, `%${q}%`, `%${q}%`); }
-  if (cat) { where.push('category = ?'); params.push(cat); }
-  const items = all(`SELECT * FROM prompts WHERE ${where.join(' AND ')} ORDER BY favorite DESC, updated_at DESC`, ...params)
-    .map((r) => ({ ...r, params: parseJson(r.params, {}), favorite: Boolean(r.favorite) }));
-  const categories = all<{ v: string; n: number }>("SELECT category AS v, COUNT(*) AS n FROM prompts WHERE category != '' GROUP BY category ORDER BY n DESC");
-  res.json({ items, categories });
-}));
-
-app.post('/api/prompts', wrap((req, res) => {
-  const b = req.body || {};
-  const title = String(b.title || '').trim() || '未命名模板';
-  const content = String(b.content || '').trim();
-  if (!content) throw new HttpError(400, '请填写提示词内容');
-  const id = uid('p_');
-  const now = nowIso();
-  tx(() => {
-    insert('prompts', {
-      id,
-      title,
-      category: String(b.category || '默认'),
-      content,
-      negative: String(b.negative || ''),
-      params: b.params || {},
-      favorite: b.favorite ? 1 : 0,
-      use_count: 0,
-      created_at: now,
-      updated_at: now,
-    });
-    insert('prompt_versions', {
-      id: uid('pv_'),
-      prompt_id: id,
-      content,
-      negative: String(b.negative || ''),
-      note: String(b.note || '初始版本'),
-      created_at: now,
-    });
-  });
-  const r = get('SELECT * FROM prompts WHERE id = ?', id);
-  res.json({ item: { ...r, params: parseJson(r.params, {}), favorite: Boolean(r.favorite) } });
-}));
-
-app.patch('/api/prompts/:id', wrap((req, res) => {
-  const id = String(req.params.id);
-  const cur = get('SELECT * FROM prompts WHERE id = ?', id);
-  if (!cur) throw new HttpError(404, '模板不存在');
-  const b = req.body || {};
-  const now = nowIso();
-  tx(() => {
-    const patch: Record<string, unknown> = { updated_at: now };
-    if (b.title !== undefined) patch.title = String(b.title).trim();
-    if (b.category !== undefined) patch.category = String(b.category).trim();
-    if (b.content !== undefined) patch.content = String(b.content);
-    if (b.negative !== undefined) patch.negative = String(b.negative);
-    if (b.params !== undefined) patch.params = b.params;
-    if (b.favorite !== undefined) patch.favorite = b.favorite ? 1 : 0;
-    if (b.bumpUse) patch.use_count = (cur.use_count || 0) + 1;
-    update('prompts', id, patch);
-
-    // 内容变化时自动记一条历史版本
-    if ((b.content !== undefined && b.content !== cur.content) || (b.negative !== undefined && b.negative !== cur.negative)) {
-      insert('prompt_versions', {
-        id: uid('pv_'),
-        prompt_id: id,
-        content: b.content ?? cur.content,
-        negative: b.negative ?? cur.negative,
-        note: String(b.versionNote || '编辑更新'),
-        created_at: now,
-      });
-    }
-  });
-  const r = get('SELECT * FROM prompts WHERE id = ?', id);
-  res.json({ item: { ...r, params: parseJson(r.params, {}), favorite: Boolean(r.favorite) } });
-}));
-
-app.delete('/api/prompts/:id', wrap((req, res) => {
-  run('DELETE FROM prompts WHERE id = ?', String(req.params.id));
-  res.json({ ok: true });
-}));
-
-app.get('/api/prompts/:id/versions', wrap((req, res) => {
-  res.json({ items: all('SELECT * FROM prompt_versions WHERE prompt_id = ? ORDER BY created_at DESC', String(req.params.id)) });
-}));
+registerPromptCenter(app, {
+  db,
+  mediaDir: path.join(DATA_DIR, 'prompt-images'),
+  fetcher: (url, init = {}) => {
+    const requestHeaders = new Headers(init.headers);
+    requestHeaders.set('User-Agent', 'Lumina-Studio');
+    const headers: Record<string, string> = {};
+    requestHeaders.forEach((value, key) => { headers[key] = value; });
+    return upstreamFetch(url, {
+      ...init, headers,
+      signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+    }, { label: '提示词来源', attempts: 1 });
+  },
+});
 
 /** 常用参数组合（Presets） */
 app.get('/api/presets', wrap((_req, res) => {

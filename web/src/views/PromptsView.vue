@@ -3,15 +3,21 @@
     <div class="page-title-row">
       <div class="page-title">
         <BookMarked :size="20" style="color:var(--pc-primary)" />
-        <span>提示词与预设管理</span>
+        <span>提示词中心</span>
       </div>
-      <n-button type="primary" size="small" @click="openEditor()">
-        <template #icon><Plus :size="14" /></template>新建模板
-      </n-button>
+      <div class="header-ops">
+        <n-button size="small" secondary :loading="syncAllLoading" :disabled="!sources.length || sources.some(s => s.status === 'syncing')" @click="syncAllSources">
+          <template #icon><RefreshCw :size="14" /></template>拉取全部来源
+        </n-button>
+        <n-button type="primary" size="small" @click="openEditor()">
+          <template #icon><Plus :size="14" /></template>新增提示词
+        </n-button>
+      </div>
     </div>
 
     <n-tabs v-model:value="tab" type="segment" size="small" class="page-tabs">
-      <n-tab name="templates" :tab="`提示词模板 (${prompts.length})`" />
+      <n-tab name="templates" :tab="`提示词库 (${promptTotal})`" />
+      <n-tab name="sources" :tab="`内置来源 (${sources.length})`" />
       <n-tab name="presets" :tab="`常用参数组合 (${presets.length})`" />
       <n-tab name="history" tab="一键复用历史任务" />
     </n-tabs>
@@ -22,6 +28,10 @@
         <n-input v-model:value="search" size="small" clearable placeholder="搜索模板名称或内容…" style="width:260px" @update:value="debouncedLoadPrompts">
           <template #prefix><Search :size="14" /></template>
         </n-input>
+        <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="loadPrompts()" />
+        <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; loadPrompts()"><Star :size="12" />我的收藏</button>
+      </div>
+      <div v-if="categories.length" class="category-bar">
         <div class="cat-pills">
           <button class="cat-pill" :class="{ active: !category }" @click="category = ''; loadPrompts()">全部</button>
           <button
@@ -37,23 +47,31 @@
       </div>
 
       <div class="page-scroll">
-        <div v-if="!prompts.length" class="empty-wrap">
+        <div v-if="promptsLoading && !prompts.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载提示词…</span></div>
+        <div v-else-if="promptsError && !prompts.length" class="empty-wrap">
+          <EmptyState :icon="BookMarked" title="提示词加载失败" :hint="promptsError"><n-button size="small" secondary @click="loadPrompts()">重试</n-button></EmptyState>
+        </div>
+        <div v-else-if="!prompts.length" class="empty-wrap">
           <EmptyState
             :icon="BookMarked"
-            :title="search || category ? '没有匹配的模板' : '还没有提示词模板'"
-            :hint="search || category ? '换个关键词，或切回「全部」分类再看。' : '把常用的画面描述存成模板，出图时可一键套用并填充变量。'"
+            :title="hasFilters ? '没有匹配的提示词' : '还没有提示词'"
+            :hint="hasFilters ? '换个关键词或清空筛选后再看。' : '新增自己的提示词，或到内置来源拉取图片与提示词。'"
           >
-            <n-button v-if="search || category" size="small" secondary @click="search = ''; category = ''; loadPrompts()">
+            <n-button v-if="hasFilters" size="small" secondary @click="clearFilters">
               清空筛选
             </n-button>
-            <n-button v-else size="small" type="primary" @click="openEditor()">新建模板</n-button>
+            <template v-else><n-button size="small" type="primary" @click="openEditor()">新增提示词</n-button><n-button size="small" secondary @click="tab = 'sources'">浏览内置来源</n-button></template>
           </EmptyState>
         </div>
         <div v-else class="tpl-grid">
           <div v-for="p in prompts" :key="p.id" class="tpl-card glass-subtle">
+            <button v-if="p.images?.length" class="prompt-cover" :aria-label="`查看 ${p.title}`" @click="openDetail(p)">
+              <img :src="p.images[0]" :alt="p.title" loading="lazy" decoding="async" @error="onImageError" />
+              <span v-if="p.images.length > 1" class="image-count">{{ p.images.length }} 张图片</span>
+            </button>
             <div class="tpl-top">
               <div class="tpl-title-wrap">
-                <b class="tpl-title" :title="p.title">{{ p.title }}</b>
+                <button class="tpl-title title-button" :title="p.title" @click="openDetail(p)">{{ p.title }}</button>
                 <n-tag v-if="p.category && p.category !== p.title" size="tiny" :bordered="false">{{ p.category }}</n-tag>
                 <n-tag v-if="extractVars(p.content).length" size="tiny" type="info" :bordered="false">
                   {{ extractVars(p.content).length }} 变量
@@ -66,11 +84,17 @@
 
             <div class="tpl-body line-clamp-3">{{ p.content }}</div>
             <div v-if="p.negative" class="tpl-neg line-clamp-2">负面：{{ p.negative }}</div>
+            <div class="prompt-origin">
+              <a v-if="safeExternalUrl(p.sourceUrl)" :href="safeExternalUrl(p.sourceUrl)" target="_blank" rel="noopener noreferrer">{{ p.sourceName || '原始来源' }}<ExternalLink :size="11" /></a>
+              <span v-else>{{ p.sourceName || '个人提示词' }}</span>
+              <span v-if="p.localEdited" class="local-edited">已本地编辑</span>
+            </div>
 
             <div class="tpl-foot">
               <span class="muted-3" style="font-size: 11px">使用 {{ p.use_count || 0 }} 次</span>
               <div class="tpl-ops">
                 <n-button size="tiny" type="primary" @click="useTemplate(p)">使用</n-button>
+                <n-button size="tiny" secondary @click="openDetail(p)">详情</n-button>
                 <n-button size="tiny" secondary @click="openEditor(p)">编辑</n-button>
                 <n-button size="tiny" secondary @click="openVersions(p)">版本</n-button>
                 <n-button size="tiny" secondary title="复制提示词内容" @click="copy(p.content)">复制</n-button>
@@ -86,6 +110,39 @@
             </div>
           </div>
         </div>
+        <div v-if="prompts.length" class="load-more">
+          <span class="muted-3">已显示 {{ prompts.length }} / {{ promptTotal }} 条</span>
+          <n-button v-if="hasMore" size="small" secondary :loading="promptsLoading" @click="loadPrompts(true)">加载更多</n-button>
+          <span v-if="promptsError" class="inline-error">{{ promptsError }}</span>
+        </div>
+      </div>
+    </template>
+
+    <template v-else-if="tab === 'sources'">
+      <div class="source-intro">
+        <div><b>把灵感收藏到本地</b><p>拉取包含示例图片与提示词内容。再次拉取会更新来源内容，保留你的收藏和本地编辑。</p></div>
+        <span class="source-total">本地已收录 {{ sources.reduce((sum, s) => sum + s.totalCount, 0) }} 条</span>
+      </div>
+      <div class="page-scroll">
+        <div v-if="sourcesLoading && !sources.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载内置来源…</span></div>
+        <div v-else-if="sourcesError && !sources.length" class="empty-wrap"><EmptyState :icon="RefreshCw" title="来源加载失败" :hint="sourcesError"><n-button secondary size="small" @click="loadSources()">重试</n-button></EmptyState></div>
+        <div v-else class="source-grid">
+          <article v-for="s in sources" :key="s.id" class="source-card glass-subtle">
+            <div class="source-heading"><a :href="safeExternalUrl(s.url)" target="_blank" rel="noopener noreferrer">{{ s.name }}<ExternalLink :size="13" /></a><n-tag size="tiny" :bordered="false" :type="sourceTagType(s.status)">{{ sourceStatus(s.status) }}</n-tag></div>
+            <div class="source-count"><strong>{{ s.totalCount }}</strong><span>条已收录</span></div>
+            <dl class="source-stats">
+              <div><dt>上次拉取成功</dt><dd>{{ s.lastSuccessAt ? `${s.lastSuccessCount} 条` : '尚未成功拉取' }}</dd></div>
+              <div><dt>成功时间</dt><dd>{{ s.lastSuccessAt ? fmtTime(s.lastSuccessAt) : '—' }}</dd></div>
+              <div v-if="s.lastAttemptAt"><dt>最近尝试</dt><dd>{{ fmtTime(s.lastAttemptAt) }}</dd></div>
+            </dl>
+            <div v-if="s.lastAttemptAt" class="source-changes"><span>新增 {{ s.addedCount }}</span><span>更新 {{ s.updatedCount }}</span><span :class="{ 'inline-error': s.failedCount > 0 }">失败 {{ s.failedCount }}</span></div>
+            <p v-if="s.status === 'syncing'" class="source-progress"><n-spin size="small" />正在拉取图片与提示词…已完成 {{ s.lastCount }} 条</p>
+            <p v-if="s.error" class="source-error">{{ s.error }}</p>
+            <p v-if="s.note" class="source-note">{{ s.note }}</p>
+            <div class="source-ops"><n-button size="small" type="primary" :loading="s.status === 'syncing' || pendingSync.has(s.id)" :disabled="s.status === 'syncing'" @click="syncSource(s)">{{ s.lastSuccessAt ? '拉取更新' : '首次拉取' }}</n-button><n-button size="small" secondary :disabled="!s.totalCount" @click="browseSource(s.id)">查看提示词</n-button></div>
+          </article>
+        </div>
+        <p v-if="sourcesError && sources.length" class="inline-error">{{ sourcesError }} <n-button size="tiny" text @click="loadSources()">重试</n-button></p>
       </div>
     </template>
 
@@ -164,7 +221,7 @@
     </template>
 
     <!-- 编辑/新建模板弹窗 -->
-    <n-modal v-model:show="editorShow" preset="card" :title="editForm.id ? '编辑提示词模板' : '新建提示词模板'" style="width: 600px">
+    <n-modal v-model:show="editorShow" preset="card" :title="editForm.id ? '编辑提示词' : '新增提示词'" style="width: min(680px, 94vw)">
       <div style="display:flex; flex-direction:column; gap:12px">
         <div style="display:grid; grid-template-columns: 1fr 160px; gap:10px">
           <n-input v-model:value="editForm.title" placeholder="模板标题" />
@@ -182,14 +239,31 @@
           <div class="muted" style="font-size: 12px; margin-bottom:4px">负面提示词（可选）</div>
           <n-input v-model:value="editForm.negative" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="不希望出现的元素…" />
         </div>
+        <div class="editor-image-section">
+          <div class="editor-images-heading"><span>示例图片（可选）</span><n-button size="small" secondary :loading="imagesUploading" :disabled="imagesUploading" @click="imageInput?.click()"><template #icon><ImagePlus :size="14" /></template>添加图片</n-button></div>
+          <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="onImageSelect" />
+          <div v-if="editForm.images.length" class="editor-images"><div v-for="(image, i) in editForm.images" :key="`${image}-${i}`"><img :src="image" alt="示例图片" @error="onImageError" /><button type="button" :aria-label="`移除第 ${i + 1} 张图片`" @click="editForm.images.splice(i, 1)"><X :size="13" /></button></div></div>
+          <div class="image-url-row"><n-input v-model:value="imageUrl" size="small" clearable placeholder="也可以添加公开图片链接（https://…）" @keydown.enter="addImageUrl" /><n-button size="small" secondary @click="addImageUrl">添加链接</n-button></div>
+          <p v-if="editingImported" class="muted-3">这是来源提示词的本地编辑，后续拉取会保留你的修改。</p>
+        </div>
         <n-input v-if="editForm.id" v-model:value="editForm.versionNote" size="small" placeholder="本次版本修改备注（可选）" />
       </div>
       <template #footer>
         <div style="display:flex; justify-content:flex-end; gap:8px">
           <n-button @click="editorShow = false">取消</n-button>
-          <n-button type="primary" @click="savePrompt">保存</n-button>
+          <n-button type="primary" :loading="savingPrompt" :disabled="imagesUploading" @click="savePrompt">保存</n-button>
         </div>
       </template>
+    </n-modal>
+
+    <n-modal v-model:show="detailShow" preset="card" :title="detailPrompt?.title || '提示词详情'" style="width: min(960px, 94vw)">
+      <div v-if="detailPrompt" class="prompt-detail">
+        <div v-if="detailPrompt.images?.length" class="detail-images"><img v-for="(image, i) in detailPrompt.images" :key="`${image}-${i}`" :src="image" :alt="`${detailPrompt.title} · ${i + 1}`" loading="lazy" @error="onImageError" /></div>
+        <div class="detail-meta"><n-tag v-if="detailPrompt.category" size="small" :bordered="false">{{ detailPrompt.category }}</n-tag><span>{{ detailPrompt.sourceName || '个人提示词' }}</span><span v-if="detailPrompt.author">{{ detailPrompt.author }}</span><span v-if="detailPrompt.localEdited">已本地编辑</span><a v-if="safeExternalUrl(detailPrompt.sourceUrl)" :href="safeExternalUrl(detailPrompt.sourceUrl)" target="_blank" rel="noopener noreferrer">查看原始来源<ExternalLink :size="12" /></a></div>
+        <div class="detail-content">{{ detailPrompt.content }}</div>
+        <div v-if="detailPrompt.negative" class="detail-negative"><b>负面提示词</b><div>{{ detailPrompt.negative }}</div></div>
+      </div>
+      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(detailPrompt.content)">复制</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑</n-button><n-button size="small" type="primary" @click="useTemplate(detailPrompt)">带入创作</n-button></div></template>
     </n-modal>
 
     <!-- 变量替换并带入创作 -->
@@ -236,14 +310,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
-import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History } from 'lucide-vue-next';
-import { get, post, patch, del, fmtTime, copyToClipboard } from '@/api';
+import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X } from 'lucide-vue-next';
+import { get, post, patch, del, fmtTime, copyToClipboard, fileToDataUrl } from '@/api';
 import EmptyState from '@/components/EmptyState.vue';
 import { useStudioStore } from '@/stores/studio';
-import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion } from '@/types';
+import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion, PromptSource } from '@/types';
 
 const studio = useStudioStore();
 const router = useRouter();
@@ -252,13 +326,31 @@ const msg = useMessage();
 const tab = ref('templates');
 const search = ref('');
 const category = ref('');
+const sourceFilter = ref('');
+const favoritesOnly = ref(false);
 const prompts = ref<PromptTemplate[]>([]);
+const promptTotal = ref(0);
+const hasMore = ref(false);
+const promptsLoading = ref(false);
+const promptsError = ref('');
+const sources = ref<PromptSource[]>([]);
+const sourcesLoading = ref(false);
+const sourcesError = ref('');
+const syncAllLoading = ref(false);
+const pendingSync = ref(new Set<string>());
 const categories = ref<{ v: string; n: number }[]>([]);
 const presets = ref<ParamPreset[]>([]);
 const galleryHistory = ref<ImageItem[]>([]);
 
 const editorShow = ref(false);
-const editForm = reactive({ id: '', title: '', category: '', content: '', negative: '', versionNote: '' });
+const editForm = reactive({ id: '', title: '', category: '', content: '', negative: '', versionNote: '', images: [] as string[] });
+const savingPrompt = ref(false);
+const editingImported = ref(false);
+const imageInput = ref<HTMLInputElement | null>(null);
+const imageUrl = ref('');
+const imagesUploading = ref(false);
+const detailPrompt = ref<PromptTemplate | null>(null);
+const detailShow = ref(false);
 
 const varShow = ref(false);
 const activeTpl = ref<PromptTemplate | null>(null);
@@ -268,6 +360,109 @@ const varMap = ref<Record<string, string>>({});
 const versionShow = ref(false);
 const versionTarget = ref<PromptTemplate | null>(null);
 const versions = ref<PromptVersion[]>([]);
+
+const sourceOptions = computed(() => [
+  { label: '全部来源', value: '' },
+  { label: '个人提示词', value: 'local' },
+  ...sources.value.map((source) => ({ label: source.name, value: source.id })),
+]);
+const hasFilters = computed(() => Boolean(search.value.trim() || category.value || sourceFilter.value || favoritesOnly.value));
+
+function safeExternalUrl(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined;
+  } catch { return undefined; }
+}
+
+function onImageError(event: Event) {
+  const img = event.target as HTMLImageElement;
+  img.classList.add('image-unavailable');
+  img.alt = '图片暂时无法加载';
+}
+
+function sourceStatus(status: PromptSource['status']): string {
+  return { idle: '尚未拉取', syncing: '拉取中', success: '拉取成功', partial: '部分成功', failed: '拉取失败' }[status];
+}
+
+function sourceTagType(status: PromptSource['status']): 'default' | 'info' | 'success' | 'warning' | 'error' {
+  return { idle: 'default', syncing: 'info', success: 'success', partial: 'warning', failed: 'error' }[status] as 'default' | 'info' | 'success' | 'warning' | 'error';
+}
+
+function clearFilters() {
+  search.value = ''; category.value = ''; sourceFilter.value = ''; favoritesOnly.value = false;
+  loadPrompts();
+}
+
+function browseSource(id: string) {
+  sourceFilter.value = id;
+  category.value = '';
+  search.value = '';
+  favoritesOnly.value = false;
+  tab.value = 'templates';
+  loadPrompts();
+}
+
+let unmounted = false;
+let sourcesTimer: ReturnType<typeof setTimeout> | undefined;
+let sourcesRequest = 0;
+function scheduleSourcePoll() {
+  clearTimeout(sourcesTimer);
+  if (!unmounted && sources.value.some((source) => source.status === 'syncing')) {
+    sourcesTimer = setTimeout(() => { loadSources(true); }, 3000);
+  }
+}
+
+async function loadSources(poll = false) {
+  const sequence = ++sourcesRequest;
+  if (!poll) sourcesLoading.value = true;
+  sourcesError.value = '';
+  try {
+    const response = await get<{ items: PromptSource[] }>('/api/prompt-sources');
+    if (unmounted || sequence !== sourcesRequest) return;
+    const wasSyncing = sources.value.some((source) => source.status === 'syncing');
+    sources.value = response.items || [];
+    if (wasSyncing && !sources.value.some((source) => source.status === 'syncing')) await loadPrompts();
+  } catch (error: any) {
+    if (unmounted || sequence !== sourcesRequest) return;
+    sourcesError.value = error.message || '来源加载失败';
+  } finally {
+    if (!unmounted && sequence === sourcesRequest) {
+      sourcesLoading.value = false;
+      scheduleSourcePoll();
+    }
+  }
+}
+
+async function syncSource(source: PromptSource) {
+  if (source.status === 'syncing' || pendingSync.value.has(source.id)) return;
+  pendingSync.value.add(source.id);
+  try {
+    const response = await post<{ item: PromptSource }>(`/api/prompt-sources/${encodeURIComponent(source.id)}/sync`);
+    if (unmounted) return;
+    if (response.item) sources.value = sources.value.map((item) => item.id === source.id ? response.item : item);
+    msg.info(`已开始拉取 ${source.name}`);
+    await loadSources();
+  } catch (error: any) {
+    if (!unmounted) msg.error(error.message || '拉取失败，请重试');
+  } finally { pendingSync.value.delete(source.id); }
+}
+
+async function syncAllSources() {
+  if (syncAllLoading.value || sources.value.some((source) => source.status === 'syncing')) return;
+  syncAllLoading.value = true;
+  try {
+    const response = await post<{ items: PromptSource[] }>('/api/prompt-sources/sync-all');
+    if (unmounted) return;
+    if (response.items) sources.value = response.items;
+    tab.value = 'sources';
+    msg.info('已开始拉取全部内置来源');
+    await loadSources();
+  } catch (error: any) {
+    if (!unmounted) msg.error(error.message || '拉取失败，请重试');
+  } finally { syncAllLoading.value = false; }
+}
 
 function extractVars(text: string): string[] {
   const set = new Set<string>();
@@ -280,19 +475,38 @@ const previewReplaced = computed(() => {
   return activeTpl.value.content.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, k) => varMap.value[k.trim()] || `{{${k.trim()}}}`);
 });
 
-let searchTimer: any = null;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
 function debouncedLoadPrompts() {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(loadPrompts, 200);
+  searchTimer = setTimeout(() => { loadPrompts(); }, 200);
 }
 
-async function loadPrompts() {
+let promptsRequest = 0;
+async function loadPrompts(append = false) {
+  if (append && (promptsLoading.value || !hasMore.value)) return;
+  const sequence = ++promptsRequest;
+  promptsLoading.value = true;
+  promptsError.value = '';
   const qs = new URLSearchParams();
   if (search.value.trim()) qs.set('q', search.value.trim());
   if (category.value) qs.set('category', category.value);
-  const r = await get(`/api/prompts?${qs.toString()}`);
-  prompts.value = r.items || [];
-  categories.value = r.categories || [];
+  if (sourceFilter.value) qs.set('source', sourceFilter.value);
+  if (favoritesOnly.value) qs.set('favorite', '1');
+  qs.set('limit', '48');
+  qs.set('offset', String(append ? prompts.value.length : 0));
+  try {
+    const r = await get<{ items: PromptTemplate[]; categories: { v: string; n: number }[]; total: number; hasMore: boolean }>(`/api/prompts?${qs.toString()}`);
+    if (unmounted || sequence !== promptsRequest) return;
+    const items = r.items || [];
+    prompts.value = append ? [...prompts.value, ...items.filter((item) => !prompts.value.some((old) => old.id === item.id))] : items;
+    categories.value = r.categories || [];
+    promptTotal.value = r.total ?? items.length;
+    hasMore.value = Boolean(r.hasMore);
+  } catch (error: any) {
+    if (!unmounted && sequence === promptsRequest) promptsError.value = error.message || '提示词加载失败';
+  } finally {
+    if (!unmounted && sequence === promptsRequest) promptsLoading.value = false;
+  }
 }
 
 async function loadPresets() {
@@ -347,51 +561,94 @@ const historyItems = computed(() => {
   return list;
 });
 
+let editorSession = 0;
 function openEditor(p?: PromptTemplate) {
+  editorSession += 1;
+  imageUrl.value = '';
+  imagesUploading.value = false;
+  editingImported.value = Boolean(p?.sourceId);
   if (p) {
-    Object.assign(editForm, { id: p.id, title: p.title, category: p.category, content: p.content, negative: p.negative, versionNote: '' });
+    Object.assign(editForm, { id: p.id, title: p.title, category: p.category, content: p.content, negative: p.negative, versionNote: '', images: [...(p.images || [])] });
   } else {
-    Object.assign(editForm, { id: '', title: '', category: category.value || '常用', content: '', negative: '', versionNote: '' });
+    Object.assign(editForm, { id: '', title: '', category: category.value || '常用', content: '', negative: '', versionNote: '', images: [] });
   }
+  detailShow.value = false;
   editorShow.value = true;
+}
+
+function openDetail(p: PromptTemplate) {
+  detailPrompt.value = p;
+  detailShow.value = true;
+}
+
+function addImageUrl() {
+  const url = safeExternalUrl(imageUrl.value.trim());
+  if (!url) return msg.warning('请填写有效的 HTTP 或 HTTPS 图片链接');
+  if (!editForm.images.includes(url)) editForm.images.push(url);
+  imageUrl.value = '';
+}
+
+async function onImageSelect(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!files.length) return;
+  const session = editorSession;
+  imagesUploading.value = true;
+  try {
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) continue;
+      try {
+        const data = await fileToDataUrl(file);
+        const result = await post<{ url: string }>('/api/prompt-images', { data });
+        if (session !== editorSession || !editorShow.value || unmounted) return;
+        if (!result.url) throw new Error('图片上传响应缺少地址');
+        if (!editForm.images.includes(result.url)) editForm.images.push(result.url);
+      } catch (error: any) {
+        if (session === editorSession && !unmounted) msg.error(`${file.name}：${error.message || '图片上传失败'}`);
+      }
+    }
+  } finally { if (session === editorSession) imagesUploading.value = false; }
 }
 
 async function savePrompt() {
   if (!editForm.content.trim()) return msg.warning('请填写提示词内容');
-  if (editForm.id) {
-    await patch(`/api/prompts/${editForm.id}`, {
-      title: editForm.title,
-      category: editForm.category,
-      content: editForm.content,
-      negative: editForm.negative,
-      versionNote: editForm.versionNote || '编辑更新',
-    });
-    msg.success('模板已更新（已记录新版本）');
-  } else {
-    await post('/api/prompts', {
-      title: editForm.title || '未命名模板',
-      category: editForm.category || '默认',
-      content: editForm.content,
-      negative: editForm.negative,
-    });
-    msg.success('模板已创建');
-  }
-  editorShow.value = false;
-  await loadPrompts();
+  if (savingPrompt.value || imagesUploading.value) return;
+  savingPrompt.value = true;
+  try {
+    const body = { title: editForm.title.trim() || '未命名提示词', category: editForm.category.trim() || '默认', content: editForm.content, negative: editForm.negative, images: editForm.images };
+    if (editForm.id) {
+      await patch(`/api/prompts/${editForm.id}`, { ...body, versionNote: editForm.versionNote || '编辑更新' });
+      msg.success('提示词已更新（已记录新版本）');
+    } else {
+      await post('/api/prompts', body);
+      msg.success('提示词已添加');
+    }
+    editorShow.value = false;
+    await loadPrompts();
+  } catch (error: any) { msg.error(error.message || '提示词保存失败'); }
+  finally { savingPrompt.value = false; }
 }
 
 async function toggleFav(p: PromptTemplate) {
-  await patch(`/api/prompts/${p.id}`, { favorite: !p.favorite });
-  await loadPrompts();
+  try {
+    await patch(`/api/prompts/${p.id}`, { favorite: !p.favorite });
+    p.favorite = !p.favorite;
+    if (detailPrompt.value?.id === p.id) detailPrompt.value.favorite = p.favorite;
+    await loadPrompts();
+  } catch (error: any) { msg.error(error.message || '收藏失败'); }
 }
 
 async function removePrompt(id: string) {
-  await del(`/api/prompts/${id}`);
-  await loadPrompts();
-  msg.success('已删除');
+  try {
+    await del(`/api/prompts/${id}`);
+    await loadPrompts();
+    msg.success('已删除');
+  } catch (error: any) { msg.error(error.message || '删除失败'); }
 }
 
 function useTemplate(p: PromptTemplate) {
+  detailShow.value = false;
   const vars = extractVars(p.content);
   if (vars.length) {
     activeTpl.value = p;
@@ -470,13 +727,22 @@ async function saveHistoryAsTemplate(h: any) {
 }
 
 function copy(text: string) {
-  copyToClipboard(text).then(() => msg.success('提示词已复制'));
+  copyToClipboard(text).then(() => msg.success('提示词已复制')).catch(() => msg.error('复制失败，请手动选择内容复制'));
 }
 
 onMounted(() => {
   loadPrompts();
-  loadPresets();
-  loadHistory();
+  loadSources();
+  loadPresets().catch((error) => msg.error(error.message || '参数预设加载失败'));
+  loadHistory().catch((error) => msg.error(error.message || '历史记录加载失败'));
+});
+
+onUnmounted(() => {
+  unmounted = true;
+  sourcesRequest += 1;
+  promptsRequest += 1;
+  clearTimeout(searchTimer);
+  clearTimeout(sourcesTimer);
 });
 </script>
 
@@ -487,6 +753,57 @@ onMounted(() => {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.header-ops { display: flex; align-items: center; gap: 8px; }
+.category-bar { padding-top: 2px; }
+.cat-pill { display: inline-flex; align-items: center; gap: 5px; }
+.loading-wrap { min-height: 260px; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--pc-text-3); }
+.load-more { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; padding: 20px 0 8px; font-size: 12px; }
+.inline-error { color: #fb7185; font-size: 12px; }
+.prompt-cover { position: relative; padding: 0; border: 0; overflow: hidden; background: var(--pc-surface-2); border-radius: 8px; height: 190px; width: 100%; cursor: pointer; }
+.prompt-cover img { width: 100%; height: 100%; object-fit: cover; }
+.image-count { position: absolute; bottom: 8px; right: 8px; color: white; background: rgba(0,0,0,.6); padding: 3px 7px; border-radius: 5px; font-size: 11px; }
+.image-unavailable { object-fit: contain !important; color: var(--pc-text-3); font-size: 12px; }
+.title-button { border: 0; padding: 0; font-weight: 600; text-align: left; background: transparent; color: var(--pc-text); cursor: pointer; }
+.prompt-origin { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--pc-text-3); font-size: 11px; }
+.prompt-origin a, .source-heading a, .detail-meta a { display: inline-flex; align-items: center; gap: 5px; color: var(--pc-primary); text-decoration: none; }
+.prompt-origin a:hover, .source-heading a:hover, .detail-meta a:hover { text-decoration: underline; }
+.local-edited { color: var(--pc-primary); }
+.source-intro { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 4px 0 10px; }
+.source-intro b { font-size: 14px; }
+.source-intro p { font-size: 12px; color: var(--pc-text-3); margin: 6px 0 0; line-height: 1.6; }
+.source-total { font-size: 12px; color: var(--pc-text-2); white-space: nowrap; }
+.source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.source-card { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.source-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.source-heading a { color: var(--pc-text); font-weight: 600; font-size: 14px; line-height: 1.5; }
+.source-count { display: flex; align-items: baseline; gap: 8px; }
+.source-count strong { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.source-count span { font-size: 12px; color: var(--pc-text-3); }
+.source-stats { margin: 0; display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
+.source-stats div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.source-stats dt { color: var(--pc-text-3); flex-shrink: 0; }
+.source-stats dd { margin: 0; text-align: right; color: var(--pc-text-2); font-variant-numeric: tabular-nums; }
+.source-changes { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--pc-text-3); }
+.source-progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--pc-primary); margin: 0; }
+.source-error { font-size: 12px; line-height: 1.5; color: #fb7185; margin: 0; overflow-wrap: anywhere; }
+.source-note { font-size: 12px; line-height: 1.5; color: var(--pc-text-3); margin: 0; }
+.source-ops { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; }
+.editor-image-section { display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
+.editor-images-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.editor-images { display: flex; gap: 8px; flex-wrap: wrap; }
+.editor-images > div { width: 88px; height: 88px; position: relative; }
+.editor-images img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; background: var(--pc-surface-2); }
+.editor-images button { position: absolute; right: 3px; top: 3px; border: 0; border-radius: 5px; background: rgba(0,0,0,.65); color: white; padding: 3px; display: flex; cursor: pointer; }
+.image-url-row { display: flex; gap: 8px; }
+.prompt-detail { max-height: 68vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.detail-images { display: flex; gap: 10px; overflow-x: auto; background: var(--pc-surface-2); padding: 10px; border-radius: 8px; flex-shrink: 0; }
+.detail-images img { max-height: 330px; max-width: 100%; object-fit: contain; border-radius: 6px; flex-shrink: 0; }
+.detail-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--pc-text-3); }
+.detail-content { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; color: var(--pc-text); }
+.detail-negative { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #fb7185; white-space: pre-wrap; }
+.detail-ops { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.detail-ops > span { margin-right: auto; font-size: 11px; }
 
 .cat-pills {
   display: flex;
@@ -588,11 +905,14 @@ onMounted(() => {
   justify-content: space-between;
   padding-top: 6px;
   border-top: 1px solid var(--pc-border);
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .tpl-ops {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .preset-kv {
@@ -693,5 +1013,14 @@ onMounted(() => {
 .empty-box {
   padding: 48px;
   text-align: center;
+}
+
+@media (max-width: 760px) {
+  .page-title-row { flex-wrap: wrap; gap: 10px; }
+  .header-ops { margin-left: auto; }
+  .source-intro { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .source-grid, .tpl-grid { grid-template-columns: minmax(0, 1fr); }
+  .detail-images img { max-height: 250px; }
+  .source-stats div { flex-wrap: wrap; gap: 3px; }
 }
 </style>

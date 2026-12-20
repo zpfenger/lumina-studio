@@ -20,6 +20,7 @@ legacy/
 /public/
 
 # 临时输出、日志与工具缓存
+.cache/
 g.out
 q.out
 r.out

@@ -217,6 +217,31 @@ export interface PromptTemplate {
   use_count: number;
   created_at: string;
   updated_at: string;
+  images: string[];
+  sourceId: string | null;
+  sourceName: string | null;
+  sourceUrl: string;
+  externalId: string;
+  author: string;
+  importedAt: string | null;
+  localEdited: boolean;
+}
+
+export interface PromptSource {
+  id: string;
+  name: string;
+  url: string;
+  status: 'idle' | 'syncing' | 'success' | 'partial' | 'failed';
+  totalCount: number;
+  lastSuccessAt: string | null;
+  lastAttemptAt: string | null;
+  lastCount: number;
+  lastSuccessCount: number;
+  addedCount: number;
+  updatedCount: number;
+  failedCount: number;
+  error: string;
+  note?: string;
 }
 
 export interface PromptVersion {
