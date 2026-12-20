@@ -337,6 +337,7 @@
                       @update:value="onPromptNodeModelChange(node)"
                     />
                     <n-select
+                      v-if="!isComfyEntry(node.modelId)"
                       v-model:value="node.size"
                       size="tiny"
                       :options="sizesForEntry(node.modelId)"
@@ -346,6 +347,31 @@
                       style="width: 144px; flex-shrink: 0"
                       @update:value="commitHistory()"
                     />
+                  </div>
+                  <div v-if="isComfyEntry(node.modelId)" class="pn-resolution-row">
+                    <label>
+                      <span>宽高比</span>
+                      <n-select
+                        :value="comfyResolutionFor(node).aspectRatio"
+                        size="tiny"
+                        :options="COMFY_ASPECT_RATIO_OPTIONS"
+                        :consistent-menu-width="false"
+                        @update:value="(value: string) => setNodeAspectRatio(node, value)"
+                      />
+                    </label>
+                    <label>
+                      <span>百万像素</span>
+                      <n-input-number
+                        :value="nodeMegapixels(node)"
+                        :min="0.1"
+                        :max="16"
+                        :step="0.01"
+                        :precision="2"
+                        size="tiny"
+                        placeholder="MP"
+                        @update:value="(value: number | null) => setNodeMegapixels(node, value)"
+                      />
+                    </label>
                   </div>
                   <textarea
                     v-model="node.prompt"
@@ -831,6 +857,7 @@ import type {
   CanvasRecord, ImageItem, PromptTemplate, RefItem, TaskItem,
 } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
 
 defineOptions({ name: 'CanvasView' });
 
@@ -1456,6 +1483,41 @@ function modelFromEntry(entry?: string) {
   return studio.modelMap.get(mid) || (entry ? studio.modelMap.get(entry) : undefined);
 }
 
+function isComfyEntry(entry?: string) {
+  const [, providerId] = (entry || '').split('::');
+  return Boolean(providerId && studio.providerMap.get(providerId)?.options.type === 'comfyui');
+}
+
+function comfyDefaultsFor(entry?: string) {
+  const model = modelFromEntry(entry);
+  const [, providerId] = (entry || '').split('::');
+  const upstreamModel = model?.endpoints.find((endpoint) => endpoint.enabled && endpoint.providerId === providerId)?.upstreamModel;
+  return getComfyResolutionDefaults(model?.caps, upstreamModel || model?.id);
+}
+
+function comfyResolutionFor(node: CanvasNode) {
+  return restoreComfyResolution({ ...node.params, size: node.params?.size || node.size }, comfyDefaultsFor(node.modelId));
+}
+
+function nodeMegapixels(node: CanvasNode): number | null {
+  return node.params && Object.prototype.hasOwnProperty.call(node.params, 'megapixels')
+    ? node.params.megapixels ?? null : comfyResolutionFor(node).megapixels;
+}
+
+function setNodeAspectRatio(node: CanvasNode, aspectRatio: string) {
+  node.params = { ...node.params, ...comfyResolutionFor(node), aspectRatio };
+  delete node.params.size;
+  node.size = '';
+  commitHistory();
+}
+
+function setNodeMegapixels(node: CanvasNode, megapixels: number | null) {
+  node.params = { ...node.params, ...comfyResolutionFor(node), megapixels: megapixels ?? undefined };
+  delete node.params.size;
+  node.size = '';
+  commitHistory();
+}
+
 const sizeOptionsByModel = computed(() => {
   const cache = new Map<string, any[]>();
   for (const m of studio.models) {
@@ -1503,8 +1565,18 @@ function sizeTooltipFor(entry?: string, val?: string) {
 function onPromptNodeModelChange(node: CanvasNode) {
   const m = modelFromEntry(node.modelId);
   if (node.params) delete node.params.loras;
-  const sizes = m?.caps.sizes || [];
-  if (sizes.length && !sizes.some((s) => s.value === node.size)) node.size = sizes[0].value;
+  if (isComfyEntry(node.modelId)) {
+    node.params = { ...node.params, ...comfyDefaultsFor(node.modelId) };
+    delete node.params.size;
+    node.size = '';
+  } else {
+    if (node.params) {
+      delete node.params.aspectRatio;
+      delete node.params.megapixels;
+    }
+    const sizes = m?.caps.sizes || [];
+    if (sizes.length && !sizes.some((s) => s.value === node.size)) node.size = sizes[0].value;
+  }
   commitHistory();
 }
 
@@ -3171,13 +3243,28 @@ async function generateFromNode(node: CanvasNode) {
   if (m.caps.requireRefs && !refs.length) return msg.warning('图像编辑需要连接至少一张参考图');
   if (refs.length && !m.caps.edit) return msg.warning('该模型仅支持文生图，请移除参考图连接或选择编辑模型');
   if (refs.length > (m.caps.maxRefs || 6)) return msg.warning(`该模型最多支持 ${m.caps.maxRefs || 6} 张参考图，请移除多余连接`);
+  const params = { ...node.params, n: Math.min(nodeBatchCount(node), m.caps.maxCount || 1) };
+  if (isComfyEntry(node.modelId)) {
+    const megapixels = nodeMegapixels(node);
+    if (megapixels === null || !Number.isFinite(megapixels) || megapixels < 0.1 || megapixels > 16) {
+      return msg.warning('请填写 0.1 到 16 之间的百万像素值');
+    }
+    Object.assign(params, comfyResolutionFor(node), { megapixels });
+    delete params.size;
+    node.params = { ...params };
+    node.size = '';
+  } else {
+    params.size = node.size || node.params?.size || undefined;
+    delete params.aspectRatio;
+    delete params.megapixels;
+  }
   try {
     const r = await post('/api/tasks', {
       modelId: m.id,
       providerId: pid || null,
       prompt: node.prompt.trim(),
       negativePrompt: m.caps.negativePrompt && node.negativePrompt ? node.negativePrompt.trim() : '',
-      params: { ...node.params, size: node.size || node.params?.size || undefined, n: Math.min(nodeBatchCount(node), m.caps.maxCount || 1) },
+      params,
       refs,
       source: 'canvas',
       meta: { canvasId: activeCanvasId.value, promptNodeId: node.id },
@@ -4134,6 +4221,32 @@ onUnmounted(() => {
   display: flex;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.pn-resolution-row {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pn-resolution-row label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pn-resolution-row label > span {
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--pc-text-3);
+}
+
+.pn-resolution-row .n-select,
+.pn-resolution-row .n-input-number {
+  flex: 1;
+  min-width: 0;
 }
 
 .pn-textarea {

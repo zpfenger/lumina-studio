@@ -9,15 +9,9 @@ export const COMFY_PRESETS = [
     name: 'MOSS-Image',
     description: '使用指定 MOSS API 工作流生图，保留 Moody-Moss Mix、25 步采样及工作流优化节点。',
     caps: {
-      sizes: [
-        { value: 'workflow', label: '工作流默认（2MP · 9:16）' },
-        { value: '1024x1024', label: '1024 × 1024' },
-        { value: '768x1024', label: '768 × 1024' },
-        { value: '1024x768', label: '1024 × 768' },
-        { value: '1024x1536', label: '1024 × 1536' },
-        { value: '1536x1024', label: '1536 × 1024' },
-      ],
-      customSize: true, maxCount: 1, edit: false, negativePrompt: true, seed: true, loras: true,
+      sizes: [], customSize: false,
+      comfyResolution: { defaultAspectRatio: '9:16', defaultMegapixels: 2 },
+      maxCount: 1, edit: false, negativePrompt: true, seed: true, loras: true,
     } satisfies ModelCaps,
   },
   {
@@ -26,15 +20,9 @@ export const COMFY_PRESETS = [
     name: 'Qwen-Image 2.1 编辑',
     description: '使用指定 Qwen-Image 2.1 API 工作流，保留 Redcraft 混合模型、Texture Fix VAE 和 10 步采样。第一张参考图是编辑主体，最多四张。',
     caps: {
-      sizes: [
-        { value: 'workflow', label: '工作流默认（4MP · 16:9）' },
-        { value: '1024x1024', label: '1024 × 1024' },
-        { value: '768x1024', label: '768 × 1024' },
-        { value: '1024x768', label: '1024 × 768' },
-        { value: '1024x1536', label: '1024 × 1536' },
-        { value: '1536x1024', label: '1536 × 1024' },
-      ],
-      customSize: true, maxCount: 1, edit: true, requireRefs: true, maxRefs: 4,
+      sizes: [], customSize: false,
+      comfyResolution: { defaultAspectRatio: '16:9', defaultMegapixels: 4 },
+      maxCount: 1, edit: true, requireRefs: true, maxRefs: 4,
       negativePrompt: false, seed: true, loras: true,
     } satisfies ModelCaps,
   },

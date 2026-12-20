@@ -4,7 +4,7 @@ import { all, get, parseJson } from './db.ts';
 import { upstreamFetch, upstreamError } from './net.ts';
 import { OUT_DIR, REFS_DIR } from './config.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, ratioSize, sleep, sniffMime } from './util.ts';
-import { runComfyGeneration, probeComfyProvider, discoverComfyModels } from './comfyui.ts';
+import { runComfyGeneration, probeComfyProvider, discoverComfyModels, COMFY_PRESETS as COMFY_WORKFLOW_PRESETS } from './comfyui.ts';
 
 /* ------------------------------------------------------------------
  * 类型
@@ -62,6 +62,7 @@ export interface ModelCaps {
   requireRefs?: boolean;
   seed?: boolean;
   loras?: boolean;
+  comfyResolution?: { defaultAspectRatio: string; defaultMegapixels: number };
 }
 
 export interface Endpoint {
@@ -90,6 +91,8 @@ export interface RefItem { kind: 'image' | 'ref' | 'url'; file?: string; url?: s
 
 export interface GenParams {
   size?: string;
+  aspectRatio?: string;
+  megapixels?: number;
   quality?: string;
   format?: string;
   background?: string;
@@ -173,7 +176,17 @@ export function rowToEndpoint(r: any): Endpoint {
 
 export function listModels(): Model[] {
   const eps = all('SELECT * FROM model_endpoints ORDER BY priority').map(rowToEndpoint);
-  return all('SELECT * FROM models ORDER BY sort, created_at').map((r) => ({
+  const providers = new Map(listProviders().map((provider) => [provider.id, provider]));
+  return all('SELECT * FROM models ORDER BY sort, created_at').map((r) => {
+    const endpoints = eps.filter((e) => e.modelId === r.id);
+    const caps: ModelCaps = { sizes: [], ...parseJson<Partial<ModelCaps>>(r.caps, {}) };
+    const comfyEndpoint = endpoints.find((endpoint) => endpoint.enabled
+      && providers.get(endpoint.providerId)?.enabled
+      && providers.get(endpoint.providerId)?.options.type === 'comfyui'
+      && COMFY_WORKFLOW_PRESETS.some((preset) => preset.id === endpoint.upstreamModel));
+    const preset = comfyEndpoint && COMFY_WORKFLOW_PRESETS.find((preset) => preset.id === comfyEndpoint.upstreamModel);
+    if (preset) caps.comfyResolution = { defaultAspectRatio: preset.defaultAspectRatio, defaultMegapixels: preset.defaultMegapixels };
+    return {
     id: r.id,
     name: r.name,
     description: r.description,
@@ -181,10 +194,11 @@ export function listModels(): Model[] {
     group: r.group_name,
     enabled: Boolean(r.enabled),
     sort: r.sort,
-    caps: { sizes: [], ...parseJson<Partial<ModelCaps>>(r.caps, {}) },
-    endpoints: eps.filter((e) => e.modelId === r.id),
+    caps,
+    endpoints,
     createdAt: r.created_at,
-  }));
+    };
+  });
 }
 
 export function getModel(id: string): Model | null {

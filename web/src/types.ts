@@ -67,6 +67,7 @@ export interface SizeOption {
 export interface ModelCaps {
   sizes: SizeOption[];
   customSize?: boolean;
+  comfyResolution?: { defaultAspectRatio: string; defaultMegapixels: number };
   qualities?: string[];
   formats?: string[];
   backgrounds?: string[];
@@ -118,6 +119,8 @@ export interface RefItem {
 
 export interface GenParams {
   size?: string;
+  aspectRatio?: string;
+  megapixels?: number;
   quality?: string;
   format?: string;
   background?: string;

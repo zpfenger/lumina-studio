@@ -108,6 +108,66 @@ test('explicit size and multiple LoRAs change only intended inputs before the op
   assert.throws(() => buildComfyWorkflow('qwen-image-2.1-edit', input('qwen-image-2.1-edit')), /1–4/);
 });
 
+test('aspect ratio and megapixels feed both original ResolutionSelectors without direct pixel dimensions', () => {
+  for (const [id, selector, latent, multiple] of [
+    ['moss-image', '6', '10', 16], ['qwen-image-2.1-edit', '13', '480', 32],
+  ] as const) {
+    const task = input(id, id === 'moss-image' ? 0 : 1);
+    task.params = { ...task.params, aspectRatio: '3:2', megapixels: 1.5, size: 'ignored legacy size' };
+    const graph = buildComfyWorkflow(id, task, id === 'moss-image' ? [] : ['lumina/reference.png']);
+    assert.equal(graph[selector]!.inputs.aspect_ratio, '3:2 (Photo)');
+    assert.equal(graph[selector]!.inputs.megapixels, 1.5);
+    assert.equal(graph[selector]!.inputs.multiple, multiple);
+    assert.deepEqual(graph[latent]!.inputs.width, [selector, 0]);
+    assert.deepEqual(graph[latent]!.inputs.height, [selector, 1]);
+    if (id === 'qwen-image-2.1-edit') assert.equal(graph['483']!.inputs.switch, true);
+  }
+});
+
+test('either resolution field keeps the other workflow default and accepts the selector bounds', () => {
+  const moss = input(); moss.params = { aspectRatio: '1:1' };
+  const mossGraph = buildComfyWorkflow('moss-image', moss);
+  assert.equal(mossGraph['6']!.inputs.megapixels, 2);
+  const qwen = input('qwen-image-2.1-edit', 1); qwen.params = { megapixels: 0.1 };
+  const qwenGraph = buildComfyWorkflow('qwen-image-2.1-edit', qwen, ['lumina/reference.png']);
+  assert.equal(qwenGraph['13']!.inputs.aspect_ratio, '16:9 (Widescreen)');
+  assert.equal(qwenGraph['13']!.inputs.megapixels, 0.1);
+  for (const aspectRatio of ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9']) {
+    const graph = buildComfyWorkflow('moss-image', { ...moss, params: { aspectRatio, megapixels: 16 } });
+    assert.ok(String(graph['6']!.inputs.aspect_ratio).startsWith(`${aspectRatio} `));
+    assert.equal(graph['6']!.inputs.megapixels, 16);
+  }
+});
+
+test('resolution validation rejects unsupported ratios, missing values and non-finite or out-of-range megapixels', () => {
+  for (const megapixels of [0, 0.09, 16.01, Infinity, NaN, '1', null]) {
+    assert.throws(() => buildComfyWorkflow('moss-image', { ...input(), params: { megapixels: megapixels as number } }), /百万像素/);
+  }
+  for (const aspectRatio of ['4:5', '16:9 (Widescreen)', '', null, 1]) {
+    assert.throws(() => buildComfyWorkflow('moss-image', { ...input(), params: { aspectRatio: aspectRatio as string } }), /宽高比/);
+  }
+});
+
+test('resolution submission metadata records defaults and ignores superseded legacy pixels', async () => {
+  const mock = await mockComfy();
+  try {
+    const first = await runComfyGeneration(mock.provider, input());
+    assert.equal(first.request.aspectRatio, '9:16');
+    assert.equal(first.request.megapixels, 2);
+    const task = input(); task.params = { ...task.params, size: '1024x1536', aspectRatio: '16:9', megapixels: 0.5 };
+    const result = await runComfyGeneration(mock.provider, task);
+    assert.equal(result.request.aspectRatio, '16:9');
+    assert.equal(result.request.megapixels, 0.5);
+    assert.equal(result.request.size, 'workflow');
+    assert.deepEqual(mock.submissions[1]!.prompt['10']!.inputs.width, ['6', 0]);
+    const legacy = input(); legacy.params.size = '1024x1536';
+    const oldResult = await runComfyGeneration(mock.provider, legacy);
+    assert.equal(oldResult.request.size, '1024x1536');
+    assert.equal(oldResult.request.aspectRatio, undefined);
+    assert.equal(oldResult.request.megapixels, undefined);
+  } finally { await mock.close(); }
+});
+
 test('Comfy execution downloads only the designated output and persists the UUID before submission', async () => {
   const mock = await mockComfy();
   try {

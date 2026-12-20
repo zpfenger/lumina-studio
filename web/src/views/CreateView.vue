@@ -116,9 +116,20 @@
             :consistent-menu-width="false"
           />
 
+          <template v-if="isComfyProvider">
+            <label class="comfy-resolution-control">
+              <span>宽高比</span>
+              <n-select v-model:value="aspectRatio" :options="COMFY_ASPECT_RATIO_OPTIONS" size="small" style="width: 100px" />
+            </label>
+            <label class="comfy-resolution-control">
+              <span>百万像素</span>
+              <n-input-number v-model:value="megapixels" :min="0.1" :max="16" :step="0.01" :precision="2" size="small" style="width: 110px" placeholder="MP" />
+            </label>
+          </template>
+
           <!-- 尺寸与比例：收进紧凑 Popover，彻底释放屏幕空间 -->
           <n-popover
-            v-if="sizeGroups.length"
+            v-if="!isComfyProvider && sizeGroups.length"
             v-model:show="sizePopover"
             trigger="click"
             placement="bottom-start"
@@ -539,6 +550,7 @@ import {
 import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { GenParams, ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
+import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import PullImageModal from '@/components/PullImageModal.vue';
@@ -606,6 +618,8 @@ const sizePopover = ref(false);
 const useCustomSize = ref(false);
 const customW = ref(1024);
 const customH = ref(1024);
+const aspectRatio = ref('9:16');
+const megapixels = ref<number | null>(2);
 const count = ref(1);
 const quality = ref('auto');
 const format = ref('auto');
@@ -727,6 +741,9 @@ const parsedEntry = computed(() => {
 const currentModel = computed(() => parsedEntry.value.model);
 const currentProviderId = computed(() => parsedEntry.value.providerId);
 const caps = computed<ModelCaps>(() => currentModel.value?.caps || { sizes: [] });
+const isComfyProvider = computed(() => studio.providerMap.get(currentProviderId.value || '')?.options.type === 'comfyui');
+const comfyDefaults = computed(() => getComfyResolutionDefaults(caps.value,
+  currentModel.value?.endpoints.find((endpoint) => endpoint.providerId === currentProviderId.value)?.upstreamModel || currentModel.value?.id));
 const loraOptions = computed(() => [...new Set([...loraFiles.value, ...loras.value.map((l) => l.name).filter(Boolean)])].map((name) => ({ label: name, value: name })));
 
 async function loadLoras() {
@@ -787,6 +804,13 @@ const allTaskImages = computed(() => studio.tasks.flatMap((t) => t.images || [])
 
 // 同步清理切换底模后的 LoRA，让随后恢复的预设参数可以正常保留。
 watch(() => currentModel.value?.id, () => { loras.value = []; }, { flush: 'sync' });
+// Update defaults synchronously so restored task/preset values are applied afterwards.
+watch(selectedEntry, () => {
+  if (!isComfyProvider.value) return;
+  aspectRatio.value = comfyDefaults.value.aspectRatio;
+  megapixels.value = comfyDefaults.value.megapixels;
+  sizePopover.value = false;
+}, { immediate: true, flush: 'sync' });
 
 watch(currentModel, (m) => {
   if (!m) return;
@@ -805,12 +829,13 @@ watch(currentModel, (m) => {
   else if (refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请移除多余图片后提交`);
 }, { immediate: true });
 
-watch([selectedEntry, prompt, size, count, quality, format, background, projectId, seed, loras], () => {
+watch([selectedEntry, prompt, size, count, quality, format, background, projectId, seed, loras, aspectRatio, megapixels], () => {
   try {
     localStorage.setItem('lumina.create.v2', JSON.stringify({
       selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
       quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
       seed: seed.value, loras: loras.value,
+      aspectRatio: aspectRatio.value, megapixels: megapixels.value,
     }));
   } catch { /* ignore */ }
 }, { deep: true });
@@ -973,6 +998,7 @@ async function submit() {
   if (caps.value.edit && refs.value.length > (caps.value.maxRefs || 6)) return msg.warning(`该模型最多支持 ${caps.value.maxRefs || 6} 张参考图，请移除多余图片`);
   if (caps.value.seed && seed.value !== null && (!Number.isSafeInteger(seed.value) || seed.value < 0)) return msg.warning('种子应为非负整数，留空使用随机种子');
   if (caps.value.loras && loras.value.some((l) => !l.name || l.strength === null || !Number.isFinite(l.strength))) return msg.warning('请为每个 LoRA 选择文件并填写强度，或移除空行');
+  if (isComfyProvider.value && (megapixels.value === null || !Number.isFinite(megapixels.value) || megapixels.value < 0.1 || megapixels.value > 16)) return msg.warning('百万像素须在 0.1 到 16 MP 之间');
   submitting.value = true;
   try {
     const params = generationParams();
@@ -998,7 +1024,10 @@ async function submit() {
 
 function generationParams(): GenParams {
   const params: GenParams = { n: Math.min(count.value, caps.value.maxCount || 1) };
-  if (resolvedSize.value) params.size = resolvedSize.value;
+  if (isComfyProvider.value) {
+    params.aspectRatio = aspectRatio.value;
+    params.megapixels = megapixels.value ?? comfyDefaults.value.megapixels;
+  } else if (resolvedSize.value) params.size = resolvedSize.value;
   if (caps.value.qualities?.length && quality.value) params.quality = quality.value;
   if (caps.value.formats?.length && format.value) params.format = format.value;
   if (caps.value.backgrounds?.length && background.value) params.background = background.value;
@@ -1008,6 +1037,9 @@ function generationParams(): GenParams {
 }
 
 function restoreComfyParams(params: Record<string, unknown>) {
+  const resolution = restoreComfyResolution(params, comfyDefaults.value);
+  aspectRatio.value = resolution.aspectRatio;
+  megapixels.value = resolution.megapixels;
   seed.value = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) && params.seed >= 0 ? params.seed : null;
   loras.value = Array.isArray(params.loras) ? params.loras.filter((l: any) => typeof l?.name === 'string' && typeof l.strength === 'number').map((l: any) => ({ name: l.name, strength: l.strength })) : [];
 }
@@ -1691,6 +1723,15 @@ onUnmounted(() => {
   margin-left: auto;
   padding-left: 12px;
   border-left: 1px solid var(--pc-border);
+}
+
+.comfy-resolution-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pc-text-2);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .comfy-controls {

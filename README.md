@@ -107,7 +107,7 @@ npm run typecheck
 
 启动 ComfyUI 后，Lumina 首次升级会自动添加“本地 ComfyUI”供应商及 MOSS-Image、Qwen-Image 2.1 编辑两个模型。默认地址为 `http://127.0.0.1:8188`，无需 API Key，关闭代理，并发为 1。Lumina 后端须能够访问这个地址；其他机器或容器部署时需要修改供应商地址。
 
-两个指定的 API 工作流已导入 `server/workflows/moss-image.json` 与 `server/workflows/qwen-image-2.1-edit.json`。模型、文本编码器、VAE 和自定义节点由 ComfyUI 管理；Lumina 保留工作流的模型选择、采样与优化设置，在每次任务中填入提示词、参考图、seed 和 LoRA。选择“工作流默认”会沿用 MOSS 的 2MP / 9:16、Qwen 的 4MP / 16:9 设置，也可以选择其他尺寸。
+两个指定的 API 工作流已导入 `server/workflows/moss-image.json` 与 `server/workflows/qwen-image-2.1-edit.json`。模型、文本编码器、VAE 和自定义节点由 ComfyUI 管理；Lumina 保留工作流的模型选择、采样与优化设置，在每次任务中填入提示词、参考图、seed 和 LoRA。ComfyUI 的尺寸通过“宽高比”和“百万像素”设置，默认 MOSS 为 9:16 / 2MP、Qwen 为 16:9 / 4MP；实际宽高由工作流的分辨率选择器计算。百万像素支持 0.1–16，历史任务的像素尺寸参数仍可恢复兼容。
 
 在创作工作台选择 MOSS-Image 后可直接生图。Qwen-Image 2.1 编辑要求 1 至 4 张参考图，第一张是编辑主体，后续图片按上传顺序补充参考内容。两个工作流每次生成一张图片；固定 seed 可用于复现，LoRA 须与对应底模兼容，列表可读并不代表所有组合均经过验证。结果通过任务对应的输出节点下载并保存到 Lumina 图库。
 

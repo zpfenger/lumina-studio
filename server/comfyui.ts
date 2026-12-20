@@ -13,16 +13,24 @@ export interface ComfyNode {
 }
 export type ComfyWorkflow = Record<string, ComfyNode>;
 
+const ASPECT_RATIOS: Record<string, string> = {
+  '1:1': '1:1 (Square)', '2:3': '2:3 (Portrait Photo)', '3:2': '3:2 (Photo)',
+  '3:4': '3:4 (Portrait Standard)', '4:3': '4:3 (Standard)',
+  '9:16': '9:16 (Portrait Widescreen)', '16:9': '16:9 (Widescreen)', '21:9': '21:9 (Ultrawide)',
+};
+
 export const COMFY_PRESETS = [
   {
     id: 'moss-image', name: 'MOSS-Image', description: '使用指定 MOSS API 工作流生图',
     file: 'moss-image.json', outputNode: '16', maxRefs: 0, negativePrompt: true,
     defaultSize: '工作流默认（2MP · 9:16）',
+    defaultAspectRatio: '9:16', defaultMegapixels: 2,
   },
   {
     id: 'qwen-image-2.1-edit', name: 'Qwen-Image 2.1 编辑', description: '使用指定 Qwen-Image 2.1 工作流编辑图片',
     file: 'qwen-image-2.1-edit.json', outputNode: '461', maxRefs: 4, negativePrompt: false,
     defaultSize: '工作流默认（4MP · 16:9）',
+    defaultAspectRatio: '16:9', defaultMegapixels: 4,
   },
 ] as const;
 
@@ -98,15 +106,30 @@ export function buildComfyWorkflow(id: string, input: GenInput, uploadedNames: s
     }
   }
 
+  const selectorNode = id === 'moss-image' ? '6' : '13';
+  const latentNode = id === 'moss-image' ? '10' : '480';
+  const hasResolution = input.params.aspectRatio !== undefined || input.params.megapixels !== undefined;
   const size = String(input.params.size ?? '').trim();
-  if (size && size !== 'workflow') {
+  if (hasResolution) {
+    const ratio = input.params.aspectRatio === undefined ? preset.defaultAspectRatio : input.params.aspectRatio;
+    const megapixels = input.params.megapixels === undefined ? preset.defaultMegapixels : input.params.megapixels;
+    if (typeof ratio !== 'string' || !Object.hasOwn(ASPECT_RATIOS, ratio)) {
+      throw new ComfyError('宽高比须为 1:1、2:3、3:2、3:4、4:3、9:16、16:9 或 21:9');
+    }
+    if (typeof megapixels !== 'number' || !Number.isFinite(megapixels) || megapixels < 0.1 || megapixels > 16) {
+      throw new ComfyError('百万像素须为 0.1–16 之间的有限数值');
+    }
+    graph[selectorNode]!.inputs.aspect_ratio = ASPECT_RATIOS[ratio];
+    graph[selectorNode]!.inputs.megapixels = megapixels;
+    graph[latentNode]!.inputs.width = [selectorNode, 0];
+    graph[latentNode]!.inputs.height = [selectorNode, 1];
+  } else if (size && size !== 'workflow') {
     const match = /^(\d+)\s*[xX×*]\s*(\d+)$/.exec(size);
     const multiple = id === 'moss-image' ? 16 : 32;
     const width = Number(match?.[1]), height = Number(match?.[2]);
     if (!match || width < 256 || height < 256 || width > 4096 || height > 4096 || width % multiple || height % multiple) {
       throw new ComfyError(`尺寸须为 256–4096 像素，且宽高均为 ${multiple} 的倍数`);
     }
-    const latentNode = id === 'moss-image' ? '10' : '480';
     graph[latentNode]!.inputs.width = width;
     graph[latentNode]!.inputs.height = height;
   }
@@ -259,8 +282,15 @@ export async function runComfyGeneration(p: Provider, input: GenInput): Promise<
       const uploadedNames: string[] = [];
       for (const ref of input.refs) uploadedNames.push(await uploadReference(p, ref, input.signal));
       const graph = buildComfyWorkflow(preset.id, input, uploadedNames, seed);
+      const selector = graph[preset.id === 'moss-image' ? '6' : '13'];
+      const resolution = selector ? {
+        aspectRatio: String(selector.inputs.aspect_ratio).split(' ')[0],
+        megapixels: selector.inputs.megapixels,
+      } : {};
       promptId = randomUUID();
-      requestLog = { ...requestLog, prompt_id: promptId, seed, size: input.params.size || 'workflow', n: input.params.n || 1, loras: input.params.loras ?? [], prompt: graph, submissionState: 'submitting' };
+      requestLog = { ...requestLog, prompt_id: promptId, seed,
+        size: selector ? 'workflow' : input.params.size || 'workflow', ...resolution,
+        n: input.params.n || 1, loras: input.params.loras ?? [], prompt: graph, submissionState: 'submitting' };
       input.onSubmitted?.(promptId, requestLog);
       submitted = true;
       try {
