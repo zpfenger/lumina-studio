@@ -1,0 +1,330 @@
+{
+  "13": {
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 4,
+      "multiple": 32
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率选择器",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "461": {
+    "inputs": {
+      "filename_prefix": "image2.1/20261220161801",
+      "format": "png",
+      "format.bit_depth": "8-bit",
+      "format.input_color_space": "sRGB",
+      "format.channels": "auto",
+      "images": [
+        "481",
+        0
+      ]
+    },
+    "class_type": "SaveImageAdvanced",
+    "_meta": {
+      "title": "保存图像（高级）",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "470": {
+    "inputs": {
+      "image": "Cafe_Maid_Triptych_01_001.webp"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "475": {
+    "inputs": {
+      "image": "image (102).png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "477": {
+    "inputs": {
+      "unet_name": "qwen2.1\\redcraftHybridH3Krea2t_redcraft30Fixqw21t_fp8.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "478": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "479": {
+    "inputs": {
+      "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "480": {
+    "inputs": {
+      "width": [
+        "13",
+        0
+      ],
+      "height": [
+        "13",
+        1
+      ],
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "空Latent图像",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "481": {
+    "inputs": {
+      "samples": [
+        "482",
+        0
+      ],
+      "vae": [
+        "479",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "482": {
+    "inputs": {
+      "seed": 186152978730023,
+      "steps": 10,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "484",
+        0
+      ],
+      "positive": [
+        "489",
+        0
+      ],
+      "negative": [
+        "486",
+        0
+      ],
+      "latent_image": [
+        "483",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "K采样器",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "483": {
+    "inputs": {
+      "switch": true,
+      "on_false": [
+        "485",
+        2
+      ],
+      "on_true": [
+        "480",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "484": {
+    "inputs": {
+      "device": "auto",
+      "dtype": "default",
+      "model": [
+        "477",
+        0
+      ]
+    },
+    "class_type": "QwenImage21Cache",
+    "_meta": {
+      "title": "Qwen Image 2.1 缓存",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "485": {
+    "inputs": {
+      "prompt": "",
+      "negative_prompt": "",
+      "resolution": 0,
+      "clip": [
+        "478",
+        0
+      ],
+      "images.image_1": [
+        "488",
+        0
+      ],
+      "images.image_2": [
+        "475",
+        0
+      ],
+      "images.image_3": [
+        "490",
+        0
+      ],
+      "images.image_4": [
+        "495",
+        0
+      ],
+      "vae": [
+        "479",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "文本编码 Qwen Image 2.1",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "486": {
+    "inputs": {
+      "conditioning": [
+        "485",
+        1
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "条件零化",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "487": {
+    "inputs": {
+      "图像A": [
+        "470",
+        0
+      ],
+      "图像B": [
+        "481",
+        0
+      ]
+    },
+    "class_type": "JosiaImageComparer",
+    "_meta": {
+      "title": "Josia图像对比",
+      "cnr_id": "comfyui-josianodes",
+      "ver": "010748d86aac857214d05c61a5623e43bedf216c"
+    }
+  },
+  "488": {
+    "inputs": {
+      "选择比例": "关",
+      "边长倍数": "16",
+      "裁剪方式": "中心裁剪",
+      "缩放算法": "area",
+      "📏 启用边长缩放": false,
+      "缩放至边": "最长边",
+      "缩放长度": 1024,
+      "🖼️ 启用像素缩放": true,
+      "像素数量（百万）": 1.5,
+      "分辨率步数": 1,
+      "✏️ 启用手动宽高": false,
+      "🔄 切换宽高": false,
+      "宽度": 1024,
+      "高度": 1024,
+      "图像": [
+        "470",
+        0
+      ]
+    },
+    "class_type": "JosiaImageScaling",
+    "_meta": {
+      "title": "Josia图像缩放",
+      "cnr_id": "comfyui-josianodes",
+      "ver": "edd8b2d3866208caff2e62dae84d703ccc291820"
+    }
+  },
+  "489": {
+    "inputs": {
+      "reference_latents_method": "index",
+      "conditioning": [
+        "485",
+        0
+      ]
+    },
+    "class_type": "FluxKontextMultiReferenceLatentMethod",
+    "_meta": {
+      "title": "参考Latent方法 → index",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.2"
+    }
+  },
+  "490": {
+    "inputs": {
+      "image": "image (69).png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  },
+  "495": {
+    "inputs": {
+      "image": "image (69).png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.4"
+    }
+  }
+}

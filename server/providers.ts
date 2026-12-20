@@ -4,11 +4,13 @@ import { all, get, parseJson } from './db.ts';
 import { upstreamFetch, upstreamError } from './net.ts';
 import { OUT_DIR, REFS_DIR } from './config.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, ratioSize, sleep, sniffMime } from './util.ts';
+import { runComfyGeneration, probeComfyProvider, discoverComfyModels } from './comfyui.ts';
 
 /* ------------------------------------------------------------------
  * 类型
  * ------------------------------------------------------------------ */
 export interface ProviderOptions {
+  type?: 'openai-compatible' | 'comfyui';
   modelsPath?: string;
   probePath?: string;
   quotaPath?: string;
@@ -57,6 +59,9 @@ export interface ModelCaps {
   edit?: boolean;
   maxRefs?: number;
   negativePrompt?: boolean;
+  requireRefs?: boolean;
+  seed?: boolean;
+  loras?: boolean;
 }
 
 export interface Endpoint {
@@ -89,6 +94,8 @@ export interface GenParams {
   format?: string;
   background?: string;
   n?: number;
+  seed?: number;
+  loras?: { name: string; strength: number }[];
 }
 
 export interface GenInput {
@@ -99,6 +106,9 @@ export interface GenInput {
   upstreamModel: string;
   caps: ModelCaps;
   signal?: AbortSignal;
+  onSubmitted?: (id: string, request: Record<string, unknown>) => void;
+  resumeTaskId?: string;
+  resumeRequest?: Record<string, unknown>;
 }
 
 export interface GenImage { buf: Buffer; type: string; revisedPrompt: string; sourceUrl?: string }
@@ -562,6 +572,15 @@ export class GenError extends Error {
 
 /** 统一入口：按通道配置把参数翻译成上游请求 */
 export async function runGeneration(p: Provider, input: GenInput): Promise<GenResult> {
+  if (p.options.type === 'comfyui') {
+    if (Number(input.params.n ?? 1) !== 1) throw new GenError('本地 ComfyUI 工作流每次生成一张图片');
+    try {
+      return await runComfyGeneration(p, input);
+    } catch (err: any) {
+      if (input.signal?.aborted || err?.name === 'AbortError') throw err;
+      throw new GenError(err?.message || 'ComfyUI 生成失败', err?.request, err?.response);
+    }
+  }
   const o = p.options;
   const { prompt, params, refs, signal, caps } = input;
   const editMode = o.editMode || 'multipart';
@@ -679,6 +698,7 @@ export async function runGeneration(p: Provider, input: GenInput): Promise<GenRe
  * 连接测试 / 模型发现 / 额度
  * ------------------------------------------------------------------ */
 export async function testProvider(p: Provider) {
+  if (p.options.type === 'comfyui') return probeComfyProvider(p);
   const probe = p.options.probePath ? absUrl(p, p.options.probePath) : apiUrl(p, '/models');
   const started = Date.now();
   try {
@@ -707,6 +727,7 @@ export async function testProvider(p: Provider) {
 }
 
 export async function discoverModels(p: Provider): Promise<{ models: string[]; source: string; error?: string }> {
+  if (p.options.type === 'comfyui') return discoverComfyModels(p);
   const source = p.options.modelsPath ? absUrl(p, p.options.modelsPath) : apiUrl(p, '/models');
   try {
     const resp = await upstreamFetch(source, { headers: authHeaders(p), signal: AbortSignal.timeout(15000) }, { label: `${p.id} 模型列表`, attempts: 1, useProxy: p.useProxy });

@@ -6,6 +6,7 @@ import { ROOT, OUT_DIR, DATA_DIR, LEGACY_DIR } from './config.ts';
 import { syncOutDir, type LegacyMeta } from './images.ts';
 import { saveAccount } from './account.ts';
 import { normalizeProxyUrl } from './net.ts';
+import { initializeComfyPresets } from './comfyui-presets.ts';
 
 function readJsonFile<T>(file: string): T | null {
   try {
@@ -277,6 +278,8 @@ export async function runMigration() {
     setSetting('migrated_v2', true);
     console.log('  [migrate] 老项目配置（4 个通道、12 个模型、代理、PixelGate 会话、提示词）已迁移进 SQLite');
   }
+
+  initializeComfyPresets();
 
   // 2. 每次启动都扫描一次 out/ 目录并同步 .gallery.json 里的历史元数据
   const legacyGallery = readJsonFile<{ items?: Record<string, LegacyMeta> }>(path.join(OUT_DIR, '.gallery.json'))

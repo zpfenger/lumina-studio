@@ -128,7 +128,7 @@
               <button type="button" class="pill-control">
                 <span class="mini-ratio" :style="ratioBoxStyle(activeSizeOption)" :class="{ dashed: !activeSizeOption?.w }" />
                 <span class="pill-main">{{ activeSizeLabel }}</span>
-                <span class="pill-sub mono">{{ resolvedSize }}</span>
+                <span v-if="resolvedSize !== 'workflow'" class="pill-sub mono">{{ resolvedSize }}</span>
                 <ChevronDown :size="13" class="muted-3" />
               </button>
             </template>
@@ -147,7 +147,7 @@
                   >
                     <span class="mini-ratio" :style="ratioBoxStyle(s)" :class="{ dashed: !s.w || !s.h }" />
                     <span class="tile-label">{{ s.label }}</span>
-                    <span class="tile-val mono">{{ s.value }}</span>
+                    <span v-if="s.value !== 'workflow'" class="tile-val mono">{{ s.value }}</span>
                   </button>
                 </div>
               </div>
@@ -225,6 +225,28 @@
           </button>
         </div>
       </div>
+      <div v-if="caps.seed || caps.loras" class="comfy-controls">
+        <label v-if="caps.seed" class="comfy-seed">
+          <span>种子</span>
+          <n-input-number v-model:value="seed" :min="0" :max="Number.MAX_SAFE_INTEGER" :precision="0" size="small" placeholder="随机（留空）" :show-button="false" />
+        </label>
+        <div v-if="caps.loras" class="comfy-loras">
+          <div class="comfy-lora-heading">
+            <span>LoRA</span>
+            <n-button size="tiny" secondary :disabled="loras.length >= 3" @click="loras.push({ name: '', strength: 1 })">添加 LoRA</n-button>
+            <n-button size="tiny" text :loading="lorasLoading" @click="loadLoras">刷新列表</n-button>
+          </div>
+          <div v-for="(lora, idx) in loras" :key="idx" class="comfy-lora-row">
+            <n-select v-model:value="lora.name" :options="loraOptions" :loading="lorasLoading" filterable size="small" placeholder="选择适配当前底模的 LoRA" :consistent-menu-width="false" />
+            <n-input-number v-model:value="lora.strength" :min="-2" :max="2" :step="0.1" size="small" placeholder="强度" />
+            <n-button size="tiny" quaternary type="error" @click="loras.splice(idx, 1)">移除</n-button>
+          </div>
+          <span v-if="lorasError" class="comfy-lora-error">{{ lorasError }}</span>
+          <span v-else-if="!lorasLoading && !loraFiles.length" class="muted-3">当前没有可用的 LoRA 文件</span>
+          <span v-else-if="loras.length" class="muted-3">仅使用适配当前底模的 LoRA，强度和触发词按模型说明设置。</span>
+        </div>
+      </div>
+      <div v-if="caps.requireRefs && !refs.length" class="muted">图像编辑需要至少一张参考图；多图按顶部顺序输入。</div>
     </section>
 
     <!-- 下方大视野：实时生成流 + 最近本地作品 -->
@@ -262,7 +284,7 @@
                   <n-tag size="tiny" :type="statusType(t.status)" :bordered="false">{{ statusText(t.status) }}</n-tag>
                   <b style="font-size: 13px">{{ t.modelName }}</b>
                   <n-tag v-if="t.providerId" size="tiny" :bordered="false">{{ providerName(t.providerId) }}</n-tag>
-                  <span v-if="t.params.size" class="mono muted-3" style="font-size: 11px">{{ t.params.size }}</span>
+                  <span v-if="t.params.size" class="mono muted-3" style="font-size: 11px">{{ t.params.size === 'workflow' ? '工作流默认尺寸' : t.params.size }}</span>
                 </div>
                 <div class="feed-ops">
                   <span class="muted-3" style="font-size: 12px">{{ fmtDuration(liveElapsed(t)) }}</span>
@@ -516,7 +538,7 @@ import {
 } from 'lucide-vue-next';
 import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
-import type { ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
+import type { GenParams, ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import PullImageModal from '@/components/PullImageModal.vue';
@@ -588,6 +610,12 @@ const count = ref(1);
 const quality = ref('auto');
 const format = ref('auto');
 const background = ref('auto');
+const seed = ref<number | null>(null);
+const loras = ref<{ name: string; strength: number | null }[]>([]);
+const loraFiles = ref<string[]>([]);
+const lorasLoading = ref(false);
+const lorasError = ref('');
+let loraRequest = 0;
 const projectId = ref<string | null>(null);
 const refs = ref<RefItem[]>([]);
 const draggingRefIdx = ref<number | null>(null);
@@ -675,7 +703,7 @@ const providerGroupedModelOptions = computed(() => {
     if (children.length) {
       groups.push({
         type: 'group',
-        label: `${p.name}${p.hasKey ? '' : '（未配密钥）'}`,
+        label: `${p.name}${p.options.type === 'comfyui' || p.hasKey ? '' : '（未配密钥）'}`,
         key: p.id,
         children,
       });
@@ -699,6 +727,29 @@ const parsedEntry = computed(() => {
 const currentModel = computed(() => parsedEntry.value.model);
 const currentProviderId = computed(() => parsedEntry.value.providerId);
 const caps = computed<ModelCaps>(() => currentModel.value?.caps || { sizes: [] });
+const loraOptions = computed(() => [...new Set([...loraFiles.value, ...loras.value.map((l) => l.name).filter(Boolean)])].map((name) => ({ label: name, value: name })));
+
+async function loadLoras() {
+  const request = ++loraRequest;
+  const pid = currentProviderId.value;
+  loraFiles.value = [];
+  lorasError.value = '';
+  if (!pid || !caps.value.loras || studio.providerMap.get(pid)?.options.type !== 'comfyui') {
+    lorasLoading.value = false;
+    return;
+  }
+  lorasLoading.value = true;
+  try {
+    const result = await get<{ loras: string[] }>(`/api/providers/${encodeURIComponent(pid)}/comfyui-loras`);
+    if (request === loraRequest) loraFiles.value = result.loras || [];
+  } catch (err: any) {
+    if (request === loraRequest) lorasError.value = err.message || 'LoRA 列表加载失败，请检查 ComfyUI 连接';
+  } finally {
+    if (request === loraRequest) lorasLoading.value = false;
+  }
+}
+
+watch([currentProviderId, () => caps.value.loras], loadLoras, { immediate: true });
 
 const sizeGroups = computed(() => {
   const list = caps.value.sizes || [];
@@ -734,6 +785,9 @@ const resolvedSize = computed(() => {
 
 const allTaskImages = computed(() => studio.tasks.flatMap((t) => t.images || []));
 
+// 同步清理切换底模后的 LoRA，让随后恢复的预设参数可以正常保留。
+watch(() => currentModel.value?.id, () => { loras.value = []; }, { flush: 'sync' });
+
 watch(currentModel, (m) => {
   if (!m) return;
   const c = m.caps;
@@ -748,17 +802,18 @@ watch(currentModel, (m) => {
   if (!c.backgrounds?.length) background.value = 'auto';
   else if (!c.backgrounds.includes(background.value)) background.value = c.backgrounds[0];
   if (!c.edit) refs.value = [];
-  else if (refs.value.length > (c.maxRefs || 6)) refs.value = refs.value.slice(0, c.maxRefs || 6);
+  else if (refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请移除多余图片后提交`);
 }, { immediate: true });
 
-watch([selectedEntry, prompt, size, count, quality, format, background, projectId], () => {
+watch([selectedEntry, prompt, size, count, quality, format, background, projectId, seed, loras], () => {
   try {
     localStorage.setItem('lumina.create.v2', JSON.stringify({
       selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
       quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
+      seed: seed.value, loras: loras.value,
     }));
   } catch { /* ignore */ }
-});
+}, { deep: true });
 
 function pickSize(val: string) {
   useCustomSize.value = false;
@@ -889,6 +944,7 @@ function onPaste(e: ClipboardEvent) {
 
 function onPickRefs(items: ImageItem[]) {
   const limit = caps.value.maxRefs || 6;
+  if (refs.value.length + items.length > limit) msg.warning(`该模型最多支持 ${limit} 张参考图，超出部分未添加`);
   for (const img of items) {
     if (refs.value.length >= limit) break;
     refs.value.push({ kind: 'image', file: img.file, url: img.url, name: img.file });
@@ -911,13 +967,15 @@ function sendOneToCanvas(img: ImageItem) {
 async function submit() {
   if (!currentModel.value) return msg.warning('请先在 API 配置中添加并启用模型');
   if (!prompt.value.trim()) return msg.warning('请先输入提示词');
+  const provider = currentProviderId.value ? studio.providerMap.get(currentProviderId.value) : null;
+  if (!provider?.enabled || (!provider.hasKey && provider.options.type !== 'comfyui')) return msg.warning('所选供应商不可用，请检查启用状态与配置');
+  if (caps.value.requireRefs && !refs.value.length) return msg.warning('图像编辑需要先添加至少一张参考图');
+  if (caps.value.edit && refs.value.length > (caps.value.maxRefs || 6)) return msg.warning(`该模型最多支持 ${caps.value.maxRefs || 6} 张参考图，请移除多余图片`);
+  if (caps.value.seed && seed.value !== null && (!Number.isSafeInteger(seed.value) || seed.value < 0)) return msg.warning('种子应为非负整数，留空使用随机种子');
+  if (caps.value.loras && loras.value.some((l) => !l.name || l.strength === null || !Number.isFinite(l.strength))) return msg.warning('请为每个 LoRA 选择文件并填写强度，或移除空行');
   submitting.value = true;
   try {
-    const params: Record<string, unknown> = { n: count.value };
-    if (resolvedSize.value) params.size = resolvedSize.value;
-    if (caps.value.qualities?.length && quality.value) params.quality = quality.value;
-    if (caps.value.formats?.length && format.value) params.format = format.value;
-    if (caps.value.backgrounds?.length && background.value) params.background = background.value;
+    const params = generationParams();
 
     await post('/api/tasks', {
       modelId: currentModel.value.id,
@@ -936,6 +994,22 @@ async function submit() {
   } finally {
     submitting.value = false;
   }
+}
+
+function generationParams(): GenParams {
+  const params: GenParams = { n: Math.min(count.value, caps.value.maxCount || 1) };
+  if (resolvedSize.value) params.size = resolvedSize.value;
+  if (caps.value.qualities?.length && quality.value) params.quality = quality.value;
+  if (caps.value.formats?.length && format.value) params.format = format.value;
+  if (caps.value.backgrounds?.length && background.value) params.background = background.value;
+  if (caps.value.seed && seed.value !== null) params.seed = seed.value;
+  if (caps.value.loras) params.loras = loras.value.filter((l) => l.name).map((l) => ({ name: l.name, strength: l.strength ?? 1 }));
+  return params;
+}
+
+function restoreComfyParams(params: Record<string, unknown>) {
+  seed.value = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) && params.seed >= 0 ? params.seed : null;
+  loras.value = Array.isArray(params.loras) ? params.loras.filter((l: any) => typeof l?.name === 'string' && typeof l.strength === 'number').map((l: any) => ({ name: l.name, strength: l.strength })) : [];
 }
 
 /* 模板与预设 */
@@ -1007,8 +1081,9 @@ function onPresetSelect(key: string) {
   if (!p) return;
   if (p.model_id) selectModelAndProvider(p.model_id, null);
   const pr = p.params || {};
+  restoreComfyParams(pr);
   if (pr.size) size.value = String(pr.size);
-  if (pr.n) count.value = Number(pr.n);
+  if (pr.n) count.value = Math.min(caps.value.maxCount || 1, Number(pr.n) || 1);
   if (pr.quality) quality.value = String(pr.quality);
   if (pr.format) format.value = String(pr.format);
   if (pr.background) background.value = String(pr.background);
@@ -1020,7 +1095,7 @@ async function savePreset() {
   await post('/api/presets', {
     name: newPresetName.value.trim(),
     modelId: currentModel.value?.id || null,
-    params: { size: resolvedSize.value, n: count.value, quality: quality.value, format: format.value, background: background.value },
+    params: generationParams(),
   });
   showSavePreset.value = false;
   await loadPresets();
@@ -1209,6 +1284,7 @@ function applyHandoff(d: ReturnType<typeof studio.consumeDraft>) {
   if (d.negativePrompt !== undefined) negativePrompt.value = d.negativePrompt;
   if (d.projectId !== undefined) projectId.value = d.projectId;
   if (d.params) {
+    restoreComfyParams(d.params);
     if (d.params.size) {
       const sv = String(d.params.size);
       const inList = (caps.value.sizes || []).some((s) => s.value === sv);
@@ -1228,7 +1304,7 @@ function applyHandoff(d: ReturnType<typeof studio.consumeDraft>) {
     if (d.params.background) background.value = String(d.params.background);
   }
   if (d.refs?.length && caps.value.edit) {
-    refs.value = d.refs.slice(0, caps.value.maxRefs || 6);
+    refs.value = d.refs.slice();
   }
 }
 
@@ -1242,11 +1318,12 @@ onMounted(() => {
     }
     if (typeof saved.prompt === 'string') prompt.value = saved.prompt;
     if (saved.size) size.value = saved.size;
-    if (saved.count) count.value = saved.count;
+    if (saved.count) count.value = Math.min(caps.value.maxCount || 1, Number(saved.count) || 1);
     if (saved.quality) quality.value = saved.quality;
     if (saved.format) format.value = saved.format;
     if (saved.background) background.value = saved.background;
     if (saved.projectId) projectId.value = saved.projectId;
+    restoreComfyParams(saved);
   } catch { /* ignore */ }
   if (!selectedEntry.value && allEntryValues.value.length) selectedEntry.value = allEntryValues.value[0];
   applyHandoff(studio.consumeDraft());
@@ -1615,6 +1692,29 @@ onUnmounted(() => {
   padding-left: 12px;
   border-left: 1px solid var(--pc-border);
 }
+
+.comfy-controls {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pc-border);
+  font-size: 12px;
+}
+
+.comfy-seed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.comfy-seed .n-input-number { width: 170px; }
+.comfy-loras { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 6px; }
+.comfy-lora-heading, .comfy-lora-row { display: flex; align-items: center; gap: 8px; }
+.comfy-lora-row .n-select { flex: 1; min-width: 0; }
+.comfy-lora-row .n-input-number { width: 96px; flex-shrink: 0; }
+.comfy-lora-error { color: #fb7185; }
 
 .save-badge {
   display: inline-flex;

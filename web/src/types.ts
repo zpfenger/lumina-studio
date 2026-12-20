@@ -22,6 +22,7 @@ export interface QueueSettings {
 }
 
 export interface ProviderOptions {
+  type?: 'openai-compatible' | 'comfyui';
   modelsPath?: string;
   probePath?: string;
   quotaPath?: string;
@@ -73,6 +74,9 @@ export interface ModelCaps {
   edit?: boolean;
   maxRefs?: number;
   negativePrompt?: boolean;
+  requireRefs?: boolean;
+  seed?: boolean;
+  loras?: boolean;
 }
 
 export interface ModelEndpoint {
@@ -118,6 +122,8 @@ export interface GenParams {
   format?: string;
   background?: string;
   n?: number;
+  seed?: number;
+  loras?: { name: string; strength: number }[];
   [k: string]: unknown;
 }
 
@@ -260,6 +266,7 @@ export interface CanvasNode {
   negativePrompt?: string;
   refNodeIds?: string[];
   taskId?: string;
+  params?: GenParams;
 }
 
 export interface CanvasGroup {

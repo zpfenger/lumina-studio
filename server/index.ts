@@ -26,6 +26,8 @@ import {
 } from './queue.ts';
 import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
+import { listComfyLoras } from './comfyui.ts';
+import { getComfyPreset } from './comfyui-presets.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
 
 const app = express();
@@ -129,16 +131,21 @@ app.post('/api/providers', wrap((req, res) => {
   if (!name || !baseUrl) throw new HttpError(400, '请填写名称和 Base URL');
   const id = String(b.id || '').trim() || uid('pv_');
   const now = nowIso();
+  const options = b.options && typeof b.options === 'object' && !Array.isArray(b.options) ? b.options : {};
+  if (options.type !== undefined && !['openai-compatible', 'comfyui'].includes(options.type)) {
+    throw new HttpError(400, '未知的供应商类型');
+  }
+  const comfy = options.type === 'comfyui';
   insert('providers', {
     id,
     name,
     base_url: baseUrl,
-    api_path: String(b.apiPath ?? '/v1').trim(),
+    api_path: String(b.apiPath ?? (comfy ? '' : '/v1')).trim(),
     api_key: cleanKey(b.apiKey || ''),
     enabled: b.enabled === false ? 0 : 1,
-    concurrency: Math.max(1, Number(b.concurrency) || 2),
-    use_proxy: b.useProxy === false ? 0 : 1,
-    options: b.options || {},
+    concurrency: Math.max(1, Number(b.concurrency) || (comfy ? 1 : 2)),
+    use_proxy: (b.useProxy ?? !comfy) ? 1 : 0,
+    options,
     note: String(b.note || ''),
     sort: Number(b.sort) || 100,
     created_at: now,
@@ -161,7 +168,16 @@ app.patch('/api/providers/:id', wrap((req, res) => {
   if (b.enabled !== undefined) patch.enabled = b.enabled ? 1 : 0;
   if (b.concurrency !== undefined) patch.concurrency = Math.max(1, Number(b.concurrency) || 1);
   if (b.useProxy !== undefined) patch.use_proxy = b.useProxy ? 1 : 0;
-  if (b.options !== undefined) patch.options = { ...cur.options, ...b.options };
+  if (b.options !== undefined) {
+    if (!b.options || typeof b.options !== 'object' || Array.isArray(b.options)) throw new HttpError(400, '无效的供应商选项');
+    if (b.options.type !== undefined && !['openai-compatible', 'comfyui'].includes(b.options.type)) throw new HttpError(400, '未知的供应商类型');
+    patch.options = { ...cur.options, ...b.options };
+    if (b.options.type === 'comfyui' && cur.options.type !== 'comfyui') {
+      if (b.apiPath === undefined) patch.api_path = '';
+      if (b.useProxy === undefined) patch.use_proxy = 0;
+      if (b.concurrency === undefined) patch.concurrency = 1;
+    }
+  }
   if (b.note !== undefined) patch.note = String(b.note);
   if (b.sort !== undefined) patch.sort = Number(b.sort);
   update('providers', id, patch);
@@ -191,6 +207,13 @@ app.post('/api/providers/:id/discover', wrap(async (req, res) => {
     } catch { /* 未登录退回 /v1/models */ }
   }
   res.json(await discoverModels(p));
+}));
+
+app.get('/api/providers/:id/comfyui-loras', wrap(async (req, res) => {
+  const p = getProvider(String(req.params.id));
+  if (!p) throw new HttpError(404, '供应商不存在');
+  if (p.options.type !== 'comfyui') throw new HttpError(400, '仅 ComfyUI 供应商支持本地 LoRA 列表');
+  res.json({ loras: await listComfyLoras(p) });
 }));
 
 app.get('/api/providers/:id/quota', wrap(async (req, res) => {
@@ -348,18 +371,22 @@ app.post('/api/providers/:id/import-models', wrap((req, res) => {
     for (const raw of names) {
       const name = String(raw || '').trim();
       if (!name) continue;
-      let existing = get<{ id: string }>('SELECT id FROM models WHERE name = ?', name);
+      const preset = p.options.type === 'comfyui' ? getComfyPreset(name) : undefined;
+      if (p.options.type === 'comfyui' && !preset) throw new HttpError(400, `未知的 ComfyUI 工作流：${name}`);
+      const displayName = preset?.name || name;
+      let existing = get<{ id: string }>('SELECT m.id FROM models m JOIN model_endpoints e ON e.model_id = m.id WHERE e.provider_id = ? AND e.upstream_model = ?', pid, name)
+        || get<{ id: string }>('SELECT id FROM models WHERE name = ?', displayName);
       if (!existing) {
         const mid = uid('m_');
         insert('models', {
           id: mid,
-          name,
-          description: `从 ${p.name} 发现`,
+          name: displayName,
+          description: preset?.description || `从 ${p.name} 发现`,
           tag: '发现',
           group_name: p.name,
           enabled: 1,
           sort: 200,
-          caps: defaultCaps(),
+          caps: preset?.caps || defaultCaps(),
           created_at: now,
         });
         existing = { id: mid };

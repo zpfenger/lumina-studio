@@ -32,8 +32,8 @@
             <div>
               <div class="pv-name">
                 <b>{{ p.name }}</b>
-                <n-tag size="tiny" :type="p.hasKey ? 'success' : 'warning'" :bordered="false">
-                  {{ p.hasKey ? '已配密钥' : '未配密钥' }}
+                <n-tag size="tiny" :type="isComfy(p) || p.hasKey ? 'success' : 'warning'" :bordered="false">
+                  {{ isComfy(p) ? 'ComfyUI · 无需密钥' : p.hasKey ? '已配密钥' : '未配密钥' }}
                 </n-tag>
                 <n-tag v-if="accountDriverOf(p)" size="tiny" type="info" :bordered="false">账号型</n-tag>
               </div>
@@ -43,7 +43,7 @@
           </div>
 
           <div class="pv-meta">
-            <span>密钥：<code class="mono">{{ p.keyMasked || '未设置' }}</code></span>
+            <span v-if="!isComfy(p)">密钥：<code class="mono">{{ p.keyMasked || '未设置' }}</code></span>
             <span>并发上限：<b>{{ p.concurrency }}</b></span>
             <span>代理：<b>{{ p.useProxy ? '跟随全局' : '直连' }}</b></span>
             <span>绑定模型：<b>{{ modelCountFor(p.id) }} 个</b></span>
@@ -211,7 +211,7 @@
           <div class="pv-ops">
             <n-button size="tiny" secondary :loading="testing[p.id]" @click="runTest(p)">连接测试</n-button>
             <n-button size="tiny" secondary :loading="discovering[p.id]" @click="runDiscover(p)">发现模型</n-button>
-            <n-button size="tiny" secondary @click="runQuota(p)">查询额度</n-button>
+            <n-button v-if="!isComfy(p)" size="tiny" secondary @click="runQuota(p)">查询额度</n-button>
             <n-button size="tiny" secondary @click="openProviderEditor(p)">编辑配置</n-button>
             <n-button size="tiny" quaternary type="error" @click="removeProvider(p)">删除</n-button>
           </div>
@@ -268,16 +268,23 @@
     <!-- 弹窗：编辑供应商 -->
     <n-modal v-model:show="pvModal" preset="card" :title="pvForm.isNew ? '添加 API 供应商' : `编辑供应商 · ${pvForm.name}`" class="pv-modal-md">
       <n-form label-placement="left" label-width="110" size="small">
+        <n-form-item label="接口协议">
+          <n-select
+            v-model:value="pvForm.type"
+            :options="[{ label: 'OpenAI 兼容图像接口', value: 'openai-compatible' }, { label: 'ComfyUI 工作流', value: 'comfyui' }]"
+            @update:value="onProviderTypeChange"
+          />
+        </n-form-item>
         <n-form-item label="显示名称">
           <n-input v-model:value="pvForm.name" placeholder="例如：OpenAI / 中转站" />
         </n-form-item>
         <n-form-item label="Base URL">
-          <n-input v-model:value="pvForm.baseUrl" placeholder="https://api.openai.com" />
+          <n-input v-model:value="pvForm.baseUrl" :placeholder="pvForm.type === 'comfyui' ? 'http://127.0.0.1:8188' : 'https://api.openai.com'" />
         </n-form-item>
         <n-form-item label="API 前缀">
-          <n-input v-model:value="pvForm.apiPath" placeholder="/v1（虾登为 /draw-api/v1）" />
+          <n-input v-model:value="pvForm.apiPath" :placeholder="pvForm.type === 'comfyui' ? '本地 ComfyUI 留空' : '/v1（虾登为 /draw-api/v1）'" />
         </n-form-item>
-        <n-form-item label="API Key">
+        <n-form-item v-if="pvForm.type !== 'comfyui'" label="API Key">
           <n-input
             v-model:value="pvForm.apiKey"
             type="password"
@@ -291,7 +298,7 @@
         <n-form-item label="使用全局代理">
           <n-switch v-model:value="pvForm.useProxy" />
         </n-form-item>
-        <n-form-item label="参考图方式">
+        <n-form-item v-if="pvForm.type !== 'comfyui'" label="参考图方式">
           <n-select
             v-model:value="pvForm.editMode"
             :options="[
@@ -301,7 +308,7 @@
             ]"
           />
         </n-form-item>
-        <n-form-item label="尺寸风格">
+        <n-form-item v-if="pvForm.type !== 'comfyui'" label="尺寸风格">
           <n-select
             v-model:value="pvForm.sizeStyle"
             :options="[
@@ -310,13 +317,13 @@
             ]"
           />
         </n-form-item>
-        <n-form-item label="探测 / 额度路径">
+        <n-form-item v-if="pvForm.type !== 'comfyui'" label="探测 / 额度路径">
           <div class="pv-row pv-w-full">
             <n-input v-model:value="pvForm.probePath" placeholder="探测路径（默认 /v1/models）" />
             <n-input v-model:value="pvForm.quotaPath" placeholder="额度路径（可选如 /v1/usage）" />
           </div>
         </n-form-item>
-        <n-form-item label="账号能力">
+        <n-form-item v-if="pvForm.type !== 'comfyui'" label="账号能力">
           <n-select
             v-model:value="pvForm.account"
             clearable
@@ -378,6 +385,9 @@
           <n-checkbox v-model:checked="mForm.caps.edit">支持参考图生图</n-checkbox>
           <n-checkbox v-model:checked="mForm.caps.customSize">支持自定义像素宽高</n-checkbox>
           <n-checkbox v-model:checked="mForm.caps.negativePrompt">支持负面提示词</n-checkbox>
+          <n-checkbox v-model:checked="mForm.caps.requireRefs">必须添加参考图</n-checkbox>
+          <n-checkbox v-model:checked="mForm.caps.seed">支持随机种子</n-checkbox>
+          <n-checkbox v-model:checked="mForm.caps.loras">支持 LoRA</n-checkbox>
           <n-checkbox v-model:checked="mForm.hasQuality">支持质量档位 (quality)</n-checkbox>
           <n-checkbox v-model:checked="mForm.hasFormat">支持输出格式 (output_format)</n-checkbox>
           <n-checkbox v-model:checked="mForm.hasBackground">支持背景设置 (background)</n-checkbox>
@@ -467,6 +477,7 @@ const accCheckinBusy = reactive<Record<string, boolean>>({});
 const accDrawBusy = reactive<Record<string, boolean>>({});
 
 function accountDriverOf(p: Provider): 'pixelgate' | 'mengmaai' | 'lupi' | null {
+  if (isComfy(p)) return null;
   const acc = (p.options?.account || '').toLowerCase();
   if (acc === 'pixelgate' || acc === 'mengmaai' || acc === 'lupi') return acc;
   const host = (p.baseUrl || '').toLowerCase();
@@ -504,6 +515,7 @@ const proxyForm = reactive({ url: studio.proxy.url, enabled: studio.proxy.enable
 // 供应商编辑弹窗
 const pvModal = ref(false);
 const pvForm = reactive({
+  type: 'openai-compatible' as 'openai-compatible' | 'comfyui',
   isNew: true,
   id: '',
   name: '',
@@ -540,12 +552,24 @@ const mForm = reactive({
   hasFormat: true,
   hasBackground: false,
   sizesText: '',
-  caps: { edit: true, customSize: false, negativePrompt: false, maxCount: 4, maxRefs: 6 },
+  caps: { edit: true, customSize: false, negativePrompt: false, requireRefs: false, seed: false, loras: false, maxCount: 4, maxRefs: 6 },
   endpoints: [] as { providerId: string; upstreamModel: string; priority: number; enabled: boolean }[],
 });
 
 function modelCountFor(pid: string) {
   return studio.models.filter((m) => m.endpoints.some((e) => e.providerId === pid)).length;
+}
+
+function isComfy(p: Provider) { return p.options.type === 'comfyui'; }
+
+function onProviderTypeChange(type: 'openai-compatible' | 'comfyui') {
+  if (type === 'comfyui') {
+    if (!pvForm.baseUrl || pvForm.baseUrl === 'https://api.openai.com') pvForm.baseUrl = 'http://127.0.0.1:8188';
+    pvForm.apiPath = '';
+    pvForm.concurrency = 1;
+    pvForm.useProxy = false;
+    pvForm.account = null;
+  } else if (!pvForm.apiPath) pvForm.apiPath = '/v1';
 }
 
 async function toggleProvider(p: Provider, enabled: boolean) {
@@ -557,6 +581,7 @@ function openProviderEditor(p?: Provider) {
   if (p) {
     Object.assign(pvForm, {
       isNew: false,
+      type: p.options.type || 'openai-compatible',
       id: p.id,
       name: p.name,
       baseUrl: p.baseUrl,
@@ -573,7 +598,7 @@ function openProviderEditor(p?: Provider) {
     });
   } else {
     Object.assign(pvForm, {
-      isNew: true, id: '', name: '', baseUrl: '', apiPath: '/v1', apiKey: '',
+      isNew: true, type: 'openai-compatible', id: '', name: '', baseUrl: '', apiPath: '/v1', apiKey: '',
       concurrency: 2, useProxy: true, editMode: 'multipart', sizeStyle: 'pixel',
       probePath: '', quotaPath: '', account: null, note: '',
     });
@@ -592,11 +617,13 @@ async function saveProvider() {
     useProxy: pvForm.useProxy,
     note: pvForm.note,
     options: {
+      ...(studio.providers.find((p) => p.id === pvForm.id)?.options || {}),
+      type: pvForm.type,
       editMode: pvForm.editMode,
       sizeStyle: pvForm.sizeStyle,
       probePath: pvForm.probePath.trim() || undefined,
       quotaPath: pvForm.quotaPath.trim() || undefined,
-      account: pvForm.account || undefined,
+      account: pvForm.type === 'comfyui' ? undefined : pvForm.account || undefined,
     },
   };
   if (pvForm.isNew) await post('/api/providers', payload);
@@ -804,6 +831,9 @@ function openModelEditor(m?: Model) {
       edit: Boolean(m.caps.edit),
       customSize: Boolean(m.caps.customSize),
       negativePrompt: Boolean(m.caps.negativePrompt),
+      requireRefs: Boolean(m.caps.requireRefs),
+      seed: Boolean(m.caps.seed),
+      loras: Boolean(m.caps.loras),
       maxCount: m.caps.maxCount || 1,
       maxRefs: m.caps.maxRefs || 4,
     };
@@ -823,7 +853,7 @@ function openModelEditor(m?: Model) {
     mForm.hasQuality = true;
     mForm.hasFormat = true;
     mForm.hasBackground = false;
-    mForm.caps = { edit: true, customSize: false, negativePrompt: false, maxCount: 4, maxRefs: 4 };
+    mForm.caps = { edit: true, customSize: false, negativePrompt: false, requireRefs: false, seed: false, loras: false, maxCount: 4, maxRefs: 4 };
     mForm.sizesText = '1024x1024,1:1,常用\n1280x720,16:9,常用\n720x1280,9:16,常用';
     mForm.endpoints = studio.providers[0]
       ? [{ providerId: studio.providers[0].id, upstreamModel: '', priority: 1, enabled: true }]
@@ -867,6 +897,7 @@ async function saveModel() {
     tag: mForm.tag.trim(),
     description: mForm.description.trim(),
     caps: {
+      ...(studio.models.find((m) => m.id === mForm.id)?.caps || {}),
       sizes: parseSizesText(mForm.sizesText),
       customSize: mForm.caps.customSize,
       qualities: mForm.hasQuality ? ['auto', 'low', 'medium', 'high'] : [],
@@ -876,6 +907,9 @@ async function saveModel() {
       edit: mForm.caps.edit,
       maxRefs: mForm.caps.maxRefs,
       negativePrompt: mForm.caps.negativePrompt,
+      requireRefs: mForm.caps.requireRefs,
+      seed: mForm.caps.seed,
+      loras: mForm.caps.loras,
     },
     endpoints: mForm.endpoints.filter((e) => e.providerId),
   };

@@ -1,0 +1,278 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "moss\\Moody-Moss-Mix-V6_00001-fp8.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "qwen3.5_9b_int8_convrot.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "3": {
+    "inputs": {
+      "text": "",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "提示词",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "4": {
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "5": {
+    "inputs": {
+      "text": "",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "负面提示词",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "6": {
+    "inputs": {
+      "aspect_ratio": "9:16 (Portrait Widescreen)",
+      "megapixels": 2,
+      "multiple": 16
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率选择器",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "7": {
+    "inputs": {
+      "seed": -1
+    },
+    "class_type": "Seed (rgthree)",
+    "_meta": {
+      "title": "Seed (rgthree)",
+      "cnr_id": "rgthree-comfy",
+      "aux_id": "rgthree/rgthree-comfy",
+      "ver": "8ff50e4521881eca1fe26aec9615fc9362474931"
+    }
+  },
+  "8": {
+    "inputs": {
+      "warmup_steps": 7,
+      "detail_guard_steps": 1,
+      "tail_actual_steps": 1,
+      "post_guard_horizon_cap": 2,
+      "window_size": 2,
+      "flex_window": 0.5,
+      "cache_device": "main_device",
+      "error_tolerance": 1,
+      "debug": false,
+      "warn_unverified_sampler": false,
+      "model": [
+        "12",
+        0
+      ]
+    },
+    "class_type": "SpectrumMOSSImageAdaptive",
+    "_meta": {
+      "title": "Spectrum MOSS-25/2.5/er_sde/simple",
+      "cnr_id": "comfyui-spectrum-moss",
+      "aux_id": "Rkkss/ComfyUI-Spectrum-MOSS",
+      "ver": "1e5eb359160b50be02ff95d1a93f22af2947888c"
+    }
+  },
+  "9": {
+    "inputs": {
+      "attention": "comfy kitchen attention",
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "ModelAttentionBackend",
+    "_meta": {
+      "title": "模型注意力后端",
+      "cnr_id": "comfy-core",
+      "ver": "0.42.0"
+    }
+  },
+  "10": {
+    "inputs": {
+      "width": [
+        "6",
+        0
+      ],
+      "height": [
+        "6",
+        1
+      ],
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "空Latent图像",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "11": {
+    "inputs": {
+      "samples": [
+        "14",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "12": {
+    "inputs": {
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0,
+      "end_percent": 1,
+      "model": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "_meta": {
+      "title": "跳过层引导",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "13": {
+    "inputs": {
+      "anything": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "easy cleanGpuUsed",
+    "_meta": {
+      "title": "清理显存占用",
+      "cnr_id": "comfyui-easy-use",
+      "aux_id": "yolain/ComfyUI-Easy-Use",
+      "ver": "f141539dfea4e69ac742967d5380cf97d60c007d"
+    }
+  },
+  "14": {
+    "inputs": {
+      "seed": [
+        "7",
+        0
+      ],
+      "steps": 25,
+      "cfg": 2.5,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "8",
+        0
+      ],
+      "positive": [
+        "3",
+        0
+      ],
+      "negative": [
+        "5",
+        0
+      ],
+      "latent_image": [
+        "10",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "K采样器",
+      "cnr_id": "comfy-core",
+      "ver": "0.41.0"
+    }
+  },
+  "16": {
+    "inputs": {
+      "filename_prefix": "JosiaMedia\\Media_%001%",
+      "图像格式": "⭐ WebP",
+      "无损": false,
+      "质量": 100,
+      "压缩级别": 4,
+      "视频容器": "不保存视频",
+      "帧率": 24,
+      "视频编码": "h264",
+      "视频质量": 23,
+      "输出帧率": 0,
+      "音频格式": "不保存音频",
+      "音频质量": "128k",
+      "保存潜空间": false,
+      "解码方式": "自动",
+      "分块尺寸": "512",
+      "分块重叠": "64",
+      "时间分块": "64",
+      "时间重叠": "8",
+      "解码精度": "自动",
+      "清理缓存": "关",
+      "清理时机": "解码前",
+      "写入元数据": true,
+      "临时预览": false,
+      "VAE1": "使用Josia模型加载VAE",
+      "VAE2": "使用Josia模型加载VAE",
+      "输出分类": "图像",
+      "图像": [
+        "13",
+        0
+      ]
+    },
+    "class_type": "JosiaMediaSave",
+    "_meta": {
+      "title": "Josia媒体保存",
+      "cnr_id": "comfyui-josianodes",
+      "ver": "45d7eb9ab3f9236ccc8255dd0a7c8ef338eba50b"
+    }
+  }
+}

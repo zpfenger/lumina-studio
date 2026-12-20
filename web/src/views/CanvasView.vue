@@ -1442,7 +1442,7 @@ const providerGroupedModelOptions = computed(() => {
       if (!m.endpoints.some((e) => e.enabled && e.providerId === p.id)) continue;
       children.push({ label: m.name, value: `${m.id}::${p.id}` });
     }
-    if (children.length) res.push({ type: 'group', label: p.name, key: p.id, children });
+    if (children.length) res.push({ type: 'group', label: `${p.name}${p.options.type === 'comfyui' || p.hasKey ? '' : '（未配密钥）'}`, key: p.id, children });
   }
   return res;
 });
@@ -1463,7 +1463,7 @@ const sizeOptionsByModel = computed(() => {
     const hasGroups = sizes.some((s) => s.group);
     if (!hasGroups) {
       cache.set(m.id, sizes.map((s) => ({
-        label: s.label && s.label !== s.value ? `${s.label} (${s.value})` : s.value,
+        label: s.value === 'workflow' ? s.label : s.label && s.label !== s.value ? `${s.label} (${s.value})` : s.value,
         value: s.value,
       })));
       continue;
@@ -1473,7 +1473,7 @@ const sizeOptionsByModel = computed(() => {
       const g = s.group || '其他';
       if (!map.has(g)) map.set(g, []);
       map.get(g)!.push({
-        label: s.label && s.label !== s.value ? `${s.label} (${s.value})` : s.value,
+        label: s.value === 'workflow' ? s.label : s.label && s.label !== s.value ? `${s.label} (${s.value})` : s.value,
         value: s.value,
       });
     }
@@ -1497,11 +1497,12 @@ function sizeTooltipFor(entry?: string, val?: string) {
   const m = modelFromEntry(entry);
   const hit = (m?.caps.sizes || []).find((s) => s.value === val);
   if (!hit) return val;
-  return hit.label && hit.label !== hit.value ? `${hit.label} (${hit.value})` : hit.value;
+  return hit.value === 'workflow' ? hit.label : hit.label && hit.label !== hit.value ? `${hit.label} (${hit.value})` : hit.value;
 }
 
 function onPromptNodeModelChange(node: CanvasNode) {
   const m = modelFromEntry(node.modelId);
+  if (node.params) delete node.params.loras;
   const sizes = m?.caps.sizes || [];
   if (sizes.length && !sizes.some((s) => s.value === node.size)) node.size = sizes[0].value;
   commitHistory();
@@ -2253,6 +2254,7 @@ function selectWireDropOption(key: string) {
     const created = addPromptNode(refNodes, { x: Math.round(worldPos.x), y: Math.round(worldPos.y - 130) }, false);
     if (key === 'prompt-iterate') {
       created.prompt = src.prompt || '';
+      if (src.params) created.params = JSON.parse(JSON.stringify(src.params));
       const matched = matchModelEntryByName(src.model);
       if (matched) {
         created.modelId = matched;
@@ -2265,6 +2267,7 @@ function selectWireDropOption(key: string) {
       created.prompt = src.prompt || '';
       if (src.modelId) created.modelId = src.modelId;
       if (src.size) created.size = src.size;
+      if (src.params) created.params = JSON.parse(JSON.stringify(src.params));
     }
 
     if (src.type === 'image') {
@@ -2893,6 +2896,7 @@ function addImageNodes(imgs: ImageItem[], basePos?: { x: number; y: number }, se
       refKind: 'image',
       title: img.prompt ? img.prompt.slice(0, 26) : img.file,
       prompt: img.prompt,
+      params: img.params ? JSON.parse(JSON.stringify(img.params)) : undefined,
       model: img.model,
     });
     addedIds.push(id);
@@ -3153,6 +3157,8 @@ async function generateFromNode(node: CanvasNode) {
   if (!m) return msg.warning('请选择模型');
   if (!node.prompt?.trim()) return msg.warning('请输入提示词');
   const [, pid] = (node.modelId || '').split('::');
+  const provider = pid ? studio.providerMap.get(pid) : null;
+  if (!provider?.enabled || (!provider.hasKey && provider.options.type !== 'comfyui')) return msg.warning('所选供应商不可用，请检查启用状态与配置');
   const refs: RefItem[] = (node.refNodeIds || [])
     .map((id) => nodeById(id))
     .filter((n): n is CanvasNode => Boolean(n && n.type === 'image' && (n.file || n.url)))
@@ -3162,13 +3168,16 @@ async function generateFromNode(node: CanvasNode) {
       url: n.url || '',
       name: n.title || n.file,
     }));
+  if (m.caps.requireRefs && !refs.length) return msg.warning('图像编辑需要连接至少一张参考图');
+  if (refs.length && !m.caps.edit) return msg.warning('该模型仅支持文生图，请移除参考图连接或选择编辑模型');
+  if (refs.length > (m.caps.maxRefs || 6)) return msg.warning(`该模型最多支持 ${m.caps.maxRefs || 6} 张参考图，请移除多余连接`);
   try {
     const r = await post('/api/tasks', {
       modelId: m.id,
       providerId: pid || null,
       prompt: node.prompt.trim(),
       negativePrompt: m.caps.negativePrompt && node.negativePrompt ? node.negativePrompt.trim() : '',
-      params: { size: node.size || undefined, n: nodeBatchCount(node) },
+      params: { ...node.params, size: node.size || node.params?.size || undefined, n: Math.min(nodeBatchCount(node), m.caps.maxCount || 1) },
       refs,
       source: 'canvas',
       meta: { canvasId: activeCanvasId.value, promptNodeId: node.id },
@@ -3216,6 +3225,7 @@ function seedStarterBoard(force = false) {
       refKind: 'image',
       title: img.prompt ? img.prompt.slice(0, 24) : img.file,
       prompt: img.prompt,
+      params: img.params ? JSON.parse(JSON.stringify(img.params)) : undefined,
       model: img.model,
     };
     nodes.value.push(n);
@@ -3440,6 +3450,7 @@ onMounted(async () => {
           refKind: 'image',
           title: img.prompt.slice(0, 26) || img.file,
           prompt: img.prompt,
+          params: img.params ? JSON.parse(JSON.stringify(img.params)) : pnode.params ? JSON.parse(JSON.stringify(pnode.params)) : undefined,
           model: img.model,
         });
         edges.value.push({ id: nid('e_'), from: pnode.id, to: newId });
