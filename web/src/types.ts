@@ -234,6 +234,14 @@ export interface PromptSource {
   id: string;
   name: string;
   url: string;
+  adapter: string;
+  typeLabel: string;
+  typeGroup: string;
+  builtin: boolean;
+  sort: number;
+  maxItems: number;
+  createdAt: string;
+  updatedAt: string;
   status: 'idle' | 'syncing' | 'success' | 'partial' | 'failed';
   totalCount: number;
   lastSuccessAt: string | null;
@@ -245,6 +253,9 @@ export interface PromptSource {
   failedCount: number;
   error: string;
   note?: string;
+  phase?: '' | 'fetching' | 'saving';
+  progressDone?: number;
+  progressTotal?: number;
 }
 
 export interface PromptVersion {

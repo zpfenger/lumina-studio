@@ -6,6 +6,9 @@
         <span>提示词中心</span>
       </div>
       <div class="header-ops">
+        <n-button v-if="tab === 'sources'" size="small" secondary @click="openSourceEditor()">
+          <template #icon><Plus :size="14" /></template>新增来源
+        </n-button>
         <n-button size="small" secondary :loading="syncAllLoading" :disabled="!sources.length || sources.some(s => s.status === 'syncing')" @click="syncAllSources">
           <template #icon><RefreshCw :size="14" /></template>拉取全部来源
         </n-button>
@@ -17,7 +20,7 @@
 
     <n-tabs v-model:value="tab" type="segment" size="small" class="page-tabs">
       <n-tab name="templates" :tab="`提示词库 (${promptTotal})`" />
-      <n-tab name="sources" :tab="`内置来源 (${sources.length})`" />
+      <n-tab name="sources" :tab="`提示词来源 (${sources.length})`" />
       <n-tab name="presets" :tab="`常用参数组合 (${presets.length})`" />
       <n-tab name="history" tab="一键复用历史任务" />
     </n-tabs>
@@ -120,26 +123,49 @@
 
     <template v-else-if="tab === 'sources'">
       <div class="source-intro">
-        <div><b>把灵感收藏到本地</b><p>拉取包含示例图片与提示词内容。再次拉取会更新来源内容，保留你的收藏和本地编辑。</p></div>
-        <span class="source-total">本地已收录 {{ sources.reduce((sum, s) => sum + s.totalCount, 0) }} 条</span>
+        <div><b>把灵感收藏到本地</b><p>内置与自定义来源都可新增、编辑、删除。拉取时提示词与图片会缓存在本机（提示词写入本地库、图片保存到本机目录），再次拉取仅更新变化内容，并保留你的收藏和本地编辑。</p></div>
+        <div class="source-intro-side">
+          <span class="source-total">共 {{ sources.length }} 个来源 · 本地已收录 {{ sources.reduce((sum, s) => sum + s.totalCount, 0) }} 条</span>
+          <n-button size="small" type="primary" @click="openSourceEditor()">
+            <template #icon><Plus :size="14" /></template>新增来源
+          </n-button>
+        </div>
       </div>
       <div class="page-scroll">
-        <div v-if="sourcesLoading && !sources.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载内置来源…</span></div>
+        <div v-if="sourcesLoading && !sources.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载来源…</span></div>
         <div v-else-if="sourcesError && !sources.length" class="empty-wrap"><EmptyState :icon="RefreshCw" title="来源加载失败" :hint="sourcesError"><n-button secondary size="small" @click="loadSources()">重试</n-button></EmptyState></div>
+        <div v-else-if="!sources.length" class="empty-wrap">
+          <EmptyState :icon="RefreshCw" title="还没有提示词来源" hint="新增 GitHub 提示词仓库、YaFeng 站点或 JSON 数据地址，即可把提示词和图片拉取到本地。">
+            <n-button size="small" type="primary" @click="openSourceEditor()">新增来源</n-button>
+          </EmptyState>
+        </div>
         <div v-else class="source-grid">
           <article v-for="s in sources" :key="s.id" class="source-card glass-subtle">
-            <div class="source-heading"><a :href="safeExternalUrl(s.url)" target="_blank" rel="noopener noreferrer">{{ s.name }}<ExternalLink :size="13" /></a><n-tag size="tiny" :bordered="false" :type="sourceTagType(s.status)">{{ sourceStatus(s.status) }}</n-tag></div>
-            <div class="source-count"><strong>{{ s.totalCount }}</strong><span>条已收录</span></div>
+            <div class="source-heading">
+              <a :href="safeExternalUrl(s.url)" target="_blank" rel="noopener noreferrer">{{ s.name }}<ExternalLink :size="13" /></a>
+              <div class="source-tags">
+                <n-tag size="tiny" :bordered="false">{{ s.typeLabel }}</n-tag>
+                <n-tag size="tiny" :bordered="false" :type="sourceTagType(s.status)">{{ sourceStatus(s.status) }}</n-tag>
+              </div>
+            </div>
+            <div class="source-count"><strong>{{ s.totalCount }}</strong><span>条已收录</span><span v-if="s.maxItems > 0" class="source-limit">每次最多拉取 {{ s.maxItems }} 条</span></div>
             <dl class="source-stats">
               <div><dt>上次拉取成功</dt><dd>{{ s.lastSuccessAt ? `${s.lastSuccessCount} 条` : '尚未成功拉取' }}</dd></div>
               <div><dt>成功时间</dt><dd>{{ s.lastSuccessAt ? fmtTime(s.lastSuccessAt) : '—' }}</dd></div>
               <div v-if="s.lastAttemptAt"><dt>最近尝试</dt><dd>{{ fmtTime(s.lastAttemptAt) }}</dd></div>
             </dl>
-            <div v-if="s.lastAttemptAt" class="source-changes"><span>新增 {{ s.addedCount }}</span><span>更新 {{ s.updatedCount }}</span><span :class="{ 'inline-error': s.failedCount > 0 }">失败 {{ s.failedCount }}</span></div>
-            <p v-if="s.status === 'syncing'" class="source-progress"><n-spin size="small" />正在拉取图片与提示词…已完成 {{ s.lastCount }} 条</p>
+            <div v-if="s.lastAttemptAt && s.status !== 'syncing'" class="source-changes"><span>新增 {{ s.addedCount }}</span><span>更新 {{ s.updatedCount }}</span><span :class="{ 'inline-error': s.failedCount > 0 }">失败 {{ s.failedCount }}</span></div>
+            <p v-if="s.status === 'syncing'" class="source-progress"><n-spin size="small" />{{ sourceProgress(s) }}</p>
             <p v-if="s.error" class="source-error">{{ s.error }}</p>
             <p v-if="s.note" class="source-note">{{ s.note }}</p>
-            <div class="source-ops"><n-button size="small" type="primary" :loading="s.status === 'syncing' || pendingSync.has(s.id)" :disabled="s.status === 'syncing'" @click="syncSource(s)">{{ s.lastSuccessAt ? '拉取更新' : '首次拉取' }}</n-button><n-button size="small" secondary :disabled="!s.totalCount" @click="browseSource(s.id)">查看提示词</n-button></div>
+            <div class="source-ops">
+              <n-button size="small" type="primary" :loading="s.status === 'syncing' || pendingSync.has(s.id)" :disabled="s.status === 'syncing'" @click="syncSource(s)">{{ s.lastSuccessAt ? '拉取更新' : '首次拉取' }}</n-button>
+              <n-button size="small" secondary :disabled="!s.totalCount" @click="browseSource(s.id)">查看提示词</n-button>
+              <div class="source-ops-right">
+                <n-button size="small" secondary :disabled="s.status === 'syncing'" @click="openSourceEditor(s)"><template #icon><Pencil :size="13" /></template>编辑</n-button>
+                <n-button size="small" quaternary type="error" :disabled="s.status === 'syncing'" title="删除来源" @click="openDeleteSource(s)"><template #icon><Trash2 :size="13" /></template>删除</n-button>
+              </div>
+            </div>
           </article>
         </div>
         <p v-if="sourcesError && sources.length" class="inline-error">{{ sourcesError }} <n-button size="tiny" text @click="loadSources()">重试</n-button></p>
@@ -223,9 +249,16 @@
     <!-- 编辑/新建模板弹窗 -->
     <n-modal v-model:show="editorShow" preset="card" :title="editForm.id ? '编辑提示词' : '新增提示词'" style="width: min(680px, 94vw)">
       <div style="display:flex; flex-direction:column; gap:12px">
-        <div style="display:grid; grid-template-columns: 1fr 160px; gap:10px">
+        <div style="display:grid; grid-template-columns: 1fr 180px; gap:10px">
           <n-input v-model:value="editForm.title" placeholder="模板标题" />
-          <n-input v-model:value="editForm.category" placeholder="分类（如 人像/海报）" />
+          <n-select
+            v-model:value="editForm.category"
+            filterable
+            tag
+            clearable
+            :options="categoryOptions"
+            placeholder="选择或输入分类"
+          />
         </div>
         <div>
           <div class="muted" style="font-size: 12px; margin-bottom:4px">提示词内容（支持 <code v-pre>{{变量名}}</code> 语法自动生成变量表单）</div>
@@ -287,6 +320,60 @@
       </template>
     </n-modal>
 
+    <!-- 新增/编辑来源弹窗 -->
+    <n-modal v-model:show="sourceEditorShow" preset="card" :title="sourceForm.id ? '编辑来源' : '新增来源'" style="width: min(620px, 94vw)">
+      <div class="source-form">
+        <div class="form-field">
+          <label for="source-name">来源名称</label>
+          <n-input id="source-name" v-model:value="sourceForm.name" maxlength="60" show-count placeholder="例如：我的 GitHub 提示词仓库" />
+        </div>
+        <div class="form-field">
+          <label for="source-url">来源链接</label>
+          <n-input id="source-url" v-model:value="sourceForm.url" placeholder="https://github.com/owner/repo 或 https://yafeng.me/" />
+          <p class="field-hint">支持 GitHub 提示词仓库、YaFeng（yafeng.me）站点与 JSON 数据地址。修改内置来源的链接后会按新地址重新识别类型。</p>
+        </div>
+        <div class="form-row">
+          <div class="form-field">
+            <label>来源类型</label>
+            <n-select v-model:value="sourceForm.type" :options="sourceTypeOptions" />
+          </div>
+          <div class="form-field">
+            <label>拉取上限</label>
+            <n-input-number v-model:value="sourceForm.maxItems" :min="0" :step="50" placeholder="0 表示全部" style="width: 100%" />
+            <p class="field-hint">0 表示拉取全部；例如填 200 只拉取最新 200 条。</p>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="source-note">备注（可选）</label>
+          <n-input id="source-note" v-model:value="sourceForm.note" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="显示在来源卡片上的说明" />
+        </div>
+        <p v-if="sourceForm.id && sourceForm.builtin" class="field-hint">这是内置来源，同样可以修改名称、链接、备注或删除。拉取时提示词会写入本地库，图片会下载到本机缓存目录。</p>
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="sourceEditorShow = false">取消</n-button>
+          <n-button type="primary" :loading="savingSource" @click="saveSource">保存</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <!-- 删除来源确认 -->
+    <n-modal v-model:show="deleteSourceShow" preset="card" title="删除提示词来源" style="width: min(480px, 94vw)">
+      <div v-if="deleteSourceTarget" class="delete-source">
+        <p>确定删除来源「{{ deleteSourceTarget.name }}」？</p>
+        <p class="field-hint">删除后无法再从此来源拉取更新。默认保留已导入到本地的提示词与图片缓存，仍可在提示词库中查看和使用。</p>
+        <n-checkbox v-if="deleteSourceTarget.totalCount > 0" v-model:checked="deleteSourceWithPrompts">
+          同时删除已导入的 {{ deleteSourceTarget.totalCount }} 条提示词及其版本历史
+        </n-checkbox>
+      </div>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <n-button @click="deleteSourceShow = false">取消</n-button>
+          <n-button type="error" :loading="deletingSource" @click="confirmDeleteSource">删除</n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- 版本历史弹窗 -->
     <n-modal v-model:show="versionShow" preset="card" :title="`版本历史 · ${versionTarget?.title || ''}`" style="width: 640px">
       <div class="ver-list">
@@ -313,7 +400,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
-import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X } from 'lucide-vue-next';
+import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X, Pencil } from 'lucide-vue-next';
 import { get, post, patch, del, fmtTime, copyToClipboard, fileToDataUrl } from '@/api';
 import EmptyState from '@/components/EmptyState.vue';
 import { useStudioStore } from '@/stores/studio';
@@ -361,6 +448,30 @@ const versionShow = ref(false);
 const versionTarget = ref<PromptTemplate | null>(null);
 const versions = ref<PromptVersion[]>([]);
 
+const BROAD_CATEGORIES = ['人像摄影', '插画动漫', '海报设计', '电商产品', '信息图表', '界面设计', '场景建筑', '3D 潮玩', '创意综合'];
+const categoryOptions = computed(() => {
+  const names = new Set<string>(BROAD_CATEGORIES);
+  for (const item of categories.value) if (item.v) names.add(item.v);
+  for (const prompt of prompts.value) if (prompt.category) names.add(prompt.category);
+  return [...names].map((value) => ({ label: value, value }));
+});
+
+const sourceTypeOptions = [
+  { label: '自动识别', value: 'auto' },
+  { label: 'GitHub 仓库', value: 'github' },
+  { label: 'YaFeng 提示词库', value: 'yafeng' },
+  { label: '通用 JSON', value: 'json' },
+  { label: 'Banana Prompt Quicker', value: 'banana' },
+  { label: 'ComfyUI 提示词', value: 'comfyui' },
+];
+const sourceEditorShow = ref(false);
+const savingSource = ref(false);
+const sourceForm = reactive({ id: '', name: '', url: '', type: 'auto', note: '', maxItems: 0, builtin: false });
+const deleteSourceShow = ref(false);
+const deleteSourceTarget = ref<PromptSource | null>(null);
+const deleteSourceWithPrompts = ref(false);
+const deletingSource = ref(false);
+
 const sourceOptions = computed(() => [
   { label: '全部来源', value: '' },
   { label: '个人提示词', value: 'local' },
@@ -388,6 +499,88 @@ function sourceStatus(status: PromptSource['status']): string {
 
 function sourceTagType(status: PromptSource['status']): 'default' | 'info' | 'success' | 'warning' | 'error' {
   return { idle: 'default', syncing: 'info', success: 'success', partial: 'warning', failed: 'error' }[status] as 'default' | 'info' | 'success' | 'warning' | 'error';
+}
+
+function sourceProgress(source: PromptSource): string {
+  const done = Math.max(0, Number(source.progressDone) || 0);
+  const total = Math.max(0, Number(source.progressTotal) || 0);
+  if (source.phase === 'fetching') {
+    return total > 0 ? `正在抓取来源条目 ${done} / ${total}…` : '正在连接来源…';
+  }
+  if (source.phase === 'saving') {
+    return total > 0 ? `正在缓存图片与提示词 ${done} / ${total}…` : `正在缓存图片与提示词…已完成 ${source.lastCount || 0} 条`;
+  }
+  return `正在拉取图片与提示词…已完成 ${source.lastCount || 0} 条`;
+}
+
+function openSourceEditor(source?: PromptSource) {
+  if (source) {
+    Object.assign(sourceForm, {
+      id: source.id, name: source.name, url: source.url,
+      type: source.typeGroup || 'auto', note: source.note || '',
+      maxItems: source.maxItems || 0, builtin: Boolean(source.builtin),
+    });
+  } else {
+    Object.assign(sourceForm, { id: '', name: '', url: '', type: 'auto', note: '', maxItems: 0, builtin: false });
+  }
+  sourceEditorShow.value = true;
+}
+
+async function saveSource() {
+  if (savingSource.value) return;
+  const name = sourceForm.name.trim();
+  const url = sourceForm.url.trim();
+  if (!name) return msg.warning('请填写来源名称');
+  if (!url) return msg.warning('请填写来源链接');
+  savingSource.value = true;
+  try {
+    const body = {
+      name, url, type: sourceForm.type || 'auto',
+      note: sourceForm.note.trim(),
+      maxItems: Math.max(0, Math.floor(Number(sourceForm.maxItems) || 0)),
+    };
+    if (sourceForm.id) {
+      await patch(`/api/prompt-sources/${encodeURIComponent(sourceForm.id)}`, body);
+      msg.success('来源已更新');
+    } else {
+      await post('/api/prompt-sources', body);
+      msg.success('来源已添加，可点击「首次拉取」缓存提示词与图片');
+    }
+    sourceEditorShow.value = false;
+    await loadSources();
+    await loadPrompts();
+  } catch (error: any) {
+    if (!unmounted) msg.error(error.message || '来源保存失败');
+  } finally {
+    savingSource.value = false;
+  }
+}
+
+function openDeleteSource(source: PromptSource) {
+  deleteSourceTarget.value = source;
+  deleteSourceWithPrompts.value = false;
+  deleteSourceShow.value = true;
+}
+
+async function confirmDeleteSource() {
+  const source = deleteSourceTarget.value;
+  if (!source || deletingSource.value) return;
+  deletingSource.value = true;
+  try {
+    const result = await del<{ ok: boolean; deletedPrompts: number }>(
+      `/api/prompt-sources/${encodeURIComponent(source.id)}?deletePrompts=${deleteSourceWithPrompts.value ? '1' : '0'}`,
+    );
+    deleteSourceShow.value = false;
+    if (!unmounted) {
+      msg.success(result.deletedPrompts ? `已删除来源及 ${result.deletedPrompts} 条提示词` : '已删除来源，已导入的提示词保留在本地');
+    }
+    await loadSources();
+    await loadPrompts();
+  } catch (error: any) {
+    if (!unmounted) msg.error(error.message || '来源删除失败');
+  } finally {
+    deletingSource.value = false;
+  }
 }
 
 function clearFilters() {
@@ -570,7 +763,7 @@ function openEditor(p?: PromptTemplate) {
   if (p) {
     Object.assign(editForm, { id: p.id, title: p.title, category: p.category, content: p.content, negative: p.negative, versionNote: '', images: [...(p.images || [])] });
   } else {
-    Object.assign(editForm, { id: '', title: '', category: category.value || '常用', content: '', negative: '', versionNote: '', images: [] });
+    Object.assign(editForm, { id: '', title: '', category: category.value || '创意综合', content: '', negative: '', versionNote: '', images: [] });
   }
   detailShow.value = false;
   editorShow.value = true;
@@ -616,7 +809,7 @@ async function savePrompt() {
   if (savingPrompt.value || imagesUploading.value) return;
   savingPrompt.value = true;
   try {
-    const body = { title: editForm.title.trim() || '未命名提示词', category: editForm.category.trim() || '默认', content: editForm.content, negative: editForm.negative, images: editForm.images };
+    const body = { title: editForm.title.trim() || '未命名提示词', category: editForm.category?.trim() || '创意综合', content: editForm.content, negative: editForm.negative, images: editForm.images };
     if (editForm.id) {
       await patch(`/api/prompts/${editForm.id}`, { ...body, versionNote: editForm.versionNote || '编辑更新' });
       msg.success('提示词已更新（已记录新版本）');
@@ -772,14 +965,17 @@ onUnmounted(() => {
 .source-intro { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 4px 0 10px; }
 .source-intro b { font-size: 14px; }
 .source-intro p { font-size: 12px; color: var(--pc-text-3); margin: 6px 0 0; line-height: 1.6; }
+.source-intro-side { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 .source-total { font-size: 12px; color: var(--pc-text-2); white-space: nowrap; }
 .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 .source-card { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .source-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .source-heading a { color: var(--pc-text); font-weight: 600; font-size: 14px; line-height: 1.5; }
-.source-count { display: flex; align-items: baseline; gap: 8px; }
+.source-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+.source-count { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .source-count strong { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .source-count span { font-size: 12px; color: var(--pc-text-3); }
+.source-count .source-limit { font-size: 11px; color: var(--pc-text-3); background: var(--pc-surface-2); border: 1px solid var(--pc-border); padding: 1px 7px; border-radius: 999px; }
 .source-stats { margin: 0; display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
 .source-stats div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .source-stats dt { color: var(--pc-text-3); flex-shrink: 0; }
@@ -788,7 +984,14 @@ onUnmounted(() => {
 .source-progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--pc-primary); margin: 0; }
 .source-error { font-size: 12px; line-height: 1.5; color: #fb7185; margin: 0; overflow-wrap: anywhere; }
 .source-note { font-size: 12px; line-height: 1.5; color: var(--pc-text-3); margin: 0; }
-.source-ops { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; }
+.source-ops { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; flex-wrap: wrap; align-items: center; }
+.source-ops-right { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.source-form, .delete-source { display: flex; flex-direction: column; gap: 14px; }
+.form-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.form-field > label { font-size: 12px; font-weight: 600; color: var(--pc-text-2); }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field-hint { margin: 0; font-size: 11px; line-height: 1.6; color: var(--pc-text-3); }
+.delete-source p { margin: 0; font-size: 14px; }
 .editor-image-section { display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
 .editor-images-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .editor-images { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -1019,8 +1222,11 @@ onUnmounted(() => {
   .page-title-row { flex-wrap: wrap; gap: 10px; }
   .header-ops { margin-left: auto; }
   .source-intro { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .source-intro-side { justify-content: flex-start; }
   .source-grid, .tpl-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-row { grid-template-columns: 1fr; }
   .detail-images img { max-height: 250px; }
   .source-stats div { flex-wrap: wrap; gap: 3px; }
+  .source-ops-right { margin-left: 0; }
 }
 </style>

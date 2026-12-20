@@ -27,8 +27,8 @@ async function fetchJson(fetcher: SourceFetcher, url: string, init?: RequestInit
   catch { throw new Error(`来源返回了无效 JSON：${url}`); }
 }
 
-async function bananaSource(fetcher: SourceFetcher): Promise<SourceSnapshot> {
-  const data = await fetchJson(fetcher, BANANA_DATA);
+async function bananaSource(fetcher: SourceFetcher, dataUrl = BANANA_DATA): Promise<SourceSnapshot> {
+  const data = await fetchJson(fetcher, dataUrl);
   if (!Array.isArray(data)) throw new Error('Banana Prompt Quicker 数据格式已变化：预期提示词数组');
   const entries: SourceEntry[] = [];
   const seen = new Set<string>();
@@ -60,7 +60,8 @@ function comfyResult(json: any, description: string): any {
   return json.result;
 }
 
-async function comfySource(fetcher: SourceFetcher): Promise<SourceSnapshot> {
+async function comfySource(fetcher: SourceFetcher, apiBase = COMFY_API): Promise<SourceSnapshot> {
+  const COMFY_API = apiBase.replace(/\/+$/, '');
   const rows = new Map<string, any>();
   const pageSize = 50;
   let total: number | undefined;
@@ -115,6 +116,12 @@ async function comfySource(fetcher: SourceFetcher): Promise<SourceSnapshot> {
     : [];
   if (total !== undefined && rows.size < total) warnings.push(`来源分页本次取得 ${rows.size}/${total} 条，更新期间可能有条目变化`);
   return { entries, warnings, failedCount: failures.length } as SourceSnapshot & { failedCount: number };
+}
+
+export async function fetchWebConfig(adapter: string, config: Record<string, any>, fetcher: SourceFetcher): Promise<SourceSnapshot> {
+  if (adapter === 'banana') return bananaSource(fetcher, String(config.dataUrl || BANANA_DATA));
+  if (adapter === 'comfyui') return comfySource(fetcher, String(config.apiBase || COMFY_API));
+  throw new Error(`不支持的网页提示词来源类型：${adapter}`);
 }
 
 export async function fetchWebSource(sourceId: string, fetcher: SourceFetcher): Promise<SourceSnapshot> {

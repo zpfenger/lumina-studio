@@ -1,4 +1,4 @@
-import type { SourceEntry, SourceFetcher, SourceSnapshot } from './types.ts';
+import type { SourceAdapterId, SourceEntry, SourceFetcher, SourceSnapshot } from './types.ts';
 
 const repositories: Record<string, { repo: string; file: string; format: 'david' | 'freestyle' | 'markdown' }> = {
   'davidwu-gpt-image2': { repo: 'davidwuw0811-boop/awesome-gpt-image2-prompts', file: 'prompts.json', format: 'david' },
@@ -113,9 +113,9 @@ function markdownField(body: string, label: string): { text: string; url: string
   return { text: plainLabel(link?.[1] ?? line), url: link?.[2] ? validUrl(link[2], 'https://github.com/') : null };
 }
 
-export function parseGithubMarkdown(markdown: string, repo: string, file = 'README.md'): SourceSnapshot {
-  const rawBase = `https://raw.githubusercontent.com/${repo}/main/${file}`;
-  const pageBase = `https://github.com/${repo}/blob/main/${file}`;
+export function parseGithubMarkdown(markdown: string, repo: string, file = 'README.md', branch = 'main'): SourceSnapshot {
+  const rawBase = `https://raw.githubusercontent.com/${repo}/${branch}/${file}`;
+  const pageBase = `https://github.com/${repo}/blob/${branch}/${file}`;
   const entries: SourceEntry[] = [];
   const byId = new Map<string, SourceEntry>();
   const postOccurrences = new Map<string, number>();
@@ -155,7 +155,7 @@ export function parseGithubMarkdown(markdown: string, repo: string, file = 'READ
   return { entries, failedCount };
 }
 
-export function parseGithubJson(value: unknown, repo: string, format: 'david' | 'freestyle'): SourceSnapshot {
+export function parseGithubJson(value: unknown, repo: string, format: 'david' | 'freestyle', branch = 'main'): SourceSnapshot {
   const rows: unknown = format === 'david' ? value : (value as any)?.cases;
   if (!Array.isArray(rows)) throw new Error('提示词数据格式发生变化：未找到条目数组');
   const entries: SourceEntry[] = [];
@@ -171,7 +171,7 @@ export function parseGithubJson(value: unknown, repo: string, format: 'david' | 
     const images = imageValues.map((image: unknown) => {
       if (typeof image !== 'string') return null;
       const path = format === 'freestyle' && /^\/images\//.test(image) ? `data${image}` : image.replace(/^\//, '');
-      return validUrl(path, `https://raw.githubusercontent.com/${repo}/main/`);
+      return validUrl(path, `https://raw.githubusercontent.com/${repo}/${branch}/`);
     }).filter((image): image is string => Boolean(image));
     const title = format === 'david' ? row.title_cn || row.title_en : row.title;
     if (typeof title !== 'string' || !title.trim()) { failedCount += 1; continue; }
@@ -184,14 +184,27 @@ export function parseGithubJson(value: unknown, repo: string, format: 'david' | 
   return { entries, failedCount };
 }
 
+export async function fetchGithubConfig(
+  adapter: 'github-markdown' | 'github-json' | SourceAdapterId,
+  config: Record<string, any>,
+  fetcher: SourceFetcher,
+): Promise<SourceSnapshot> {
+  const repo = String(config.repo || '').trim();
+  if (!/^[^/]+\/[^/]+$/.test(repo)) throw new Error('GitHub 来源配置缺少有效的仓库地址');
+  const isJson = adapter === 'github-json';
+  const file = String(config.file || (isJson ? 'prompts.json' : 'README.md')).replace(/^\/+/, '');
+  const branch = String(config.branch || 'main').replace(/^\/+/, '') || 'main';
+  const response = await fetcher(`https://raw.githubusercontent.com/${repo}/${branch}/${file}`);
+  if (!response.ok) throw new Error(`拉取 ${file} 失败：HTTP ${response.status}`);
+  const snapshot = isJson
+    ? parseGithubJson(await response.json(), repo, config.format === 'freestyle' ? 'freestyle' : 'david', branch)
+    : parseGithubMarkdown(await response.text(), repo, file, branch);
+  if (!snapshot.entries.length) throw new Error('未解析到提示词，来源数据格式可能发生变化');
+  return snapshot;
+}
+
 export async function fetchGithubSource(sourceId: string, fetcher: SourceFetcher): Promise<SourceSnapshot> {
   const source = repositories[sourceId];
   if (!source) throw new Error(`未知 GitHub 提示词来源：${sourceId}`);
-  const response = await fetcher(`https://raw.githubusercontent.com/${source.repo}/main/${source.file}`);
-  if (!response.ok) throw new Error(`拉取 ${source.file} 失败：HTTP ${response.status}`);
-  const snapshot = source.format === 'markdown'
-    ? parseGithubMarkdown(await response.text(), source.repo, source.file)
-    : parseGithubJson(await response.json(), source.repo, source.format);
-  if (!snapshot.entries.length) throw new Error('未解析到提示词，来源数据格式可能发生变化');
-  return snapshot;
+  return fetchGithubConfig(source.format === 'markdown' ? 'github-markdown' : 'github-json', { repo: source.repo, file: source.file, format: source.format }, fetcher);
 }

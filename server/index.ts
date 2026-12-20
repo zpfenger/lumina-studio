@@ -740,19 +740,21 @@ app.post('/api/images/download-zip', wrap((req, res) => {
 /* ------------------------------------------------------------------
  * 提示词管理 & 版本历史 & 常用参数预设
  * ------------------------------------------------------------------ */
+const promptSourceFetcher = Object.assign((url: string, init: RequestInit = {}) => {
+  const requestHeaders = new Headers(init.headers);
+  if (!requestHeaders.has('User-Agent')) requestHeaders.set('User-Agent', 'Lumina-Studio');
+  const headers: Record<string, string> = {};
+  requestHeaders.forEach((value, key) => { headers[key] = value; });
+  return upstreamFetch(url, {
+    ...init, headers,
+    signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+  }, { label: '提示词来源', attempts: 1 });
+}, { useSystemCurl: true });
+
 registerPromptCenter(app, {
   db,
   mediaDir: path.join(DATA_DIR, 'prompt-images'),
-  fetcher: (url, init = {}) => {
-    const requestHeaders = new Headers(init.headers);
-    requestHeaders.set('User-Agent', 'Lumina-Studio');
-    const headers: Record<string, string> = {};
-    requestHeaders.forEach((value, key) => { headers[key] = value; });
-    return upstreamFetch(url, {
-      ...init, headers,
-      signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
-    }, { label: '提示词来源', attempts: 1 });
-  },
+  fetcher: promptSourceFetcher,
 });
 
 /** 常用参数组合（Presets） */
