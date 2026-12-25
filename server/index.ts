@@ -27,6 +27,7 @@ import {
 import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
 import { registerPromptCenter } from './prompt-center.ts';
+import { registerDataTransfer } from './data-transfer.ts';
 import { listComfyLoras } from './comfyui.ts';
 import { getComfyPreset } from './comfyui-presets.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
@@ -751,10 +752,19 @@ const promptSourceFetcher = Object.assign((url: string, init: RequestInit = {}) 
   }, { label: '提示词来源', attempts: 1 });
 }, { useSystemCurl: true });
 
-registerPromptCenter(app, {
+const promptCenter = registerPromptCenter(app, {
   db,
   mediaDir: path.join(DATA_DIR, 'prompt-images'),
   fetcher: promptSourceFetcher,
+});
+
+registerDataTransfer(app, {
+  db,
+  dirs: { out: OUT_DIR, refs: REFS_DIR, backgrounds: BG_DIR, 'prompt-images': path.join(DATA_DIR, 'prompt-images') },
+  onImported: (type) => {
+    if (type === 'config') { promptCenter.refreshSources(); setImmediate(tick); }
+    broadcast('data-imported', { type });
+  },
 });
 
 /** 常用参数组合（Presets） */

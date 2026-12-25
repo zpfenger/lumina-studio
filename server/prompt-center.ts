@@ -187,6 +187,7 @@ export class PromptCenter {
     for (const row of rows) map.set(String(row.id), publicSourceRecord(row));
     this.sourceMap = map;
   }
+  refreshSources() { this.refreshSourceMap(); }
   private sourceRecord(sourceId: string): PromptSourceRecord | null {
     if (this.sourceMap.has(sourceId)) return this.sourceMap.get(sourceId)!;
     const row = this.db.prepare('SELECT * FROM prompt_sources WHERE id = ?').get(sourceId);

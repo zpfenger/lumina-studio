@@ -7,6 +7,8 @@ import type {
   ImageFacets, TaskItem, TaskStats, HandoffDraft, ImageItem,
 } from '@/types';
 
+export type DataImportType = 'config' | 'images' | 'prompts' | 'canvases';
+
 const DEFAULT_THEME: ThemeConfig = {
   mode: 'dark',
   primaryColor: '#6366f1',
@@ -154,6 +156,7 @@ export const useStudioStore = defineStore('studio', () => {
   const activeTaskCount = computed(() => (stats.value.counts.running || 0) + (stats.value.counts.queued || 0));
 
   async function bootstrap() {
+    clearTimeout(themeSaveTimer);
     const data = await get('/api/bootstrap');
     if (data.theme && Object.keys(data.theme).length) {
       theme.value = { ...DEFAULT_THEME, ...data.theme };
@@ -204,10 +207,28 @@ export const useStudioStore = defineStore('studio', () => {
     return () => imageListeners.delete(fn);
   }
 
+  const dataImportListeners = new Set<(type: DataImportType) => void>();
+  function onDataImported(fn: (type: DataImportType) => void) {
+    dataImportListeners.add(fn);
+    return () => dataImportListeners.delete(fn);
+  }
+  function notifyDataImported(type: DataImportType) {
+    if (type === 'config') clearTimeout(themeSaveTimer);
+    for (const fn of dataImportListeners) fn(type);
+  }
+
   let es: EventSource | null = null;
   function connectEvents() {
     if (es) return;
     es = new EventSource('/api/events');
+    es.addEventListener('data-imported', (e: MessageEvent) => {
+      try {
+        const { type } = JSON.parse(e.data);
+        if (!['config', 'images', 'prompts', 'canvases'].includes(type)) return;
+        notifyDataImported(type);
+        bootstrap().catch(() => {});
+      } catch { /* ignore malformed events */ }
+    });
     es.addEventListener('task', (e: MessageEvent) => {
       try {
         const t = JSON.parse(e.data) as TaskItem;
@@ -276,6 +297,6 @@ export const useStudioStore = defineStore('studio', () => {
     isDark, naiveTheme, themeOverrides, activeTaskCount, providerMap, modelMap,
     bootstrap, updateTheme, resetTheme,
     refreshProviders, refreshModels, refreshProjects, refreshTasks, refreshStats,
-    onImagesCreated, sendToCreate, consumeDraft, sendToCanvas, consumeCanvasImages,
+    onImagesCreated, onDataImported, notifyDataImported, sendToCreate, consumeDraft, sendToCanvas, consumeCanvasImages,
   };
 });

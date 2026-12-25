@@ -726,8 +726,15 @@ async function removeProject(id: string) {
 }
 
 let offImg: (() => void) | null = null;
+let offDataImport: (() => void) | null = null;
 
 onMounted(async () => {
+  offDataImport = studio.onDataImported((type) => {
+    if (type !== 'images' && type !== 'canvases') return;
+    selectedIds.value = new Set();
+    if (isActiveView) load();
+    else dirtyWhileAway = true;
+  });
   if (scrollRef.value) {
     containerWidth.value = scrollRef.value.clientWidth || 1100;
     ro = new ResizeObserver((entries) => {
@@ -754,7 +761,7 @@ onDeactivated(() => {
 
 onActivated(() => {
   isActiveView = true;
-  if (dirtyWhileAway && !filters.trash) {
+  if (dirtyWhileAway) {
     dirtyWhileAway = false;
     load().then(() => {
       nextTick(() => {
@@ -778,6 +785,7 @@ onUnmounted(() => {
   ro?.disconnect();
   io?.disconnect();
   offImg?.();
+  offDataImport?.();
 });
 </script>
 

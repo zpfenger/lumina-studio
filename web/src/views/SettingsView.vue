@@ -9,6 +9,7 @@
     </div>
 
     <div class="page-scroll">
+      <DataTransferPanel @imported="refreshImportedSettings" />
       <div class="settings-grid">
         <!-- 卡片 1：明暗模式与主题色 -->
         <section class="set-card glass-subtle">
@@ -238,6 +239,7 @@ import { useStudioStore, COLOR_SWATCHES, BG_PRESETS } from '@/stores/studio';
 import { get, post, put, del, fileToDataUrl } from '@/api';
 import type { ImageItem } from '@/types';
 import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
+import DataTransferPanel from '@/components/DataTransferPanel.vue';
 
 const studio = useStudioStore();
 const msg = useMessage();
@@ -337,20 +339,22 @@ async function saveQueue() {
   studio.queue = next;
 }
 
-onMounted(() => {
+function refreshImportedSettings() {
   bgUrlInput.value = studio.theme.bgImage || '';
   proxyForm.url = studio.proxy.url;
   proxyForm.enabled = studio.proxy.enabled;
   queueForm.maxConcurrency = studio.queue.maxConcurrency || 4;
   queueForm.autoRetry = studio.queue.autoRetry || 0;
   loadBgs();
-});
+}
+
+onMounted(refreshImportedSettings);
 </script>
 
 <style scoped>
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
   gap: 12px;
   align-items: start;
 }

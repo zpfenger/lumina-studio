@@ -888,6 +888,9 @@ let assetLoadSeq = 0;
 let assetSearchTimer: any = null;
 let canvasActive = true;
 let assetsDirtyWhileAway = false;
+let canvasDirtyWhileAway = false;
+let canvasReloading: Promise<void> | null = null;
+let canvasLoadSeq = 0;
 
 // 画布核心状态
 const stageRef = ref<HTMLElement | null>(null);
@@ -3349,13 +3352,14 @@ function seedStarterBoard(force = false) {
 /* 画布持久化 */
 let saveTimer: any = null;
 function scheduleSave() {
-  if (!activeCanvasId.value) return;
+  if (!activeCanvasId.value || canvasDirtyWhileAway || canvasReloading) return;
   saving.value = true;
   clearTimeout(saveTimer);
+  const canvasId = activeCanvasId.value;
+  const data: CanvasData = { viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value };
   saveTimer = setTimeout(async () => {
     try {
-      const data: CanvasData = { viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value };
-      await put(`/api/canvases/${activeCanvasId.value}`, { data });
+      await put(`/api/canvases/${canvasId}`, { data });
     } catch { /* ignore */ } finally {
       saving.value = false;
     }
@@ -3421,8 +3425,11 @@ async function loadCanvasList() {
 }
 
 async function switchCanvas(id: string) {
+  const seq = ++canvasLoadSeq;
+  saving.value = false;
   activeCanvasId.value = id;
   const r = await get(`/api/canvases/${id}`);
+  if (seq !== canvasLoadSeq || activeCanvasId.value !== id) return;
   const d: CanvasData = r.item?.data || { viewport: { x: 80, y: 80, zoom: 1 }, nodes: [], groups: [], edges: [], edgeMeta: {} };
   viewport.value = d.viewport || { x: 80, y: 80, zoom: 1 };
   nodes.value = d.nodes || [];
@@ -3503,8 +3510,41 @@ function absorbPendingImages() {
 }
 
 let offImg: (() => void) | null = null;
+let offDataImport: (() => void) | null = null;
+
+async function reloadImportedCanvas() {
+  if (canvasReloading) return canvasReloading;
+  canvasReloading = (async () => {
+    try {
+      while (canvasDirtyWhileAway && canvasActive) {
+        canvasDirtyWhileAway = false;
+        await loadCanvasList();
+        if (activeCanvasId.value) await switchCanvas(activeCanvasId.value);
+      }
+    } catch (error: any) {
+      canvasDirtyWhileAway = true;
+      msg.error(error.message || '导入后刷新画布失败，请重新进入画布或刷新页面');
+    } finally {
+      canvasReloading = null;
+    }
+  })();
+  return canvasReloading;
+}
 
 onMounted(async () => {
+  offDataImport = studio.onDataImported((type) => {
+    if (type !== 'images' && type !== 'canvases') return;
+    clearTimeout(saveTimer);
+    saving.value = false;
+    canvasLoadSeq += 1;
+    canvasDirtyWhileAway = true;
+    assetsDirtyWhileAway = true;
+    if (canvasActive) {
+      reloadImportedCanvas();
+      loadAssets(false);
+      assetsDirtyWhileAway = false;
+    }
+  });
   await loadAssets();
   await loadCanvasList();
   absorbPendingImages();
@@ -3547,8 +3587,10 @@ onMounted(async () => {
   });
 });
 
-onActivated(() => {
+onActivated(async () => {
   canvasActive = true;
+  if (canvasDirtyWhileAway) await reloadImportedCanvas();
+  if (!canvasActive || canvasDirtyWhileAway) return;
   absorbPendingImages();
   if (assetsDirtyWhileAway) {
     assetsDirtyWhileAway = false;
@@ -3562,6 +3604,9 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   offImg?.();
+  offDataImport?.();
+  clearTimeout(saveTimer);
+  clearTimeout(assetSearchTimer);
 });
 </script>
 
