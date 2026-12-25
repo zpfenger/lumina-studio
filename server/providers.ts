@@ -601,7 +601,8 @@ export async function runGeneration(p: Provider, input: GenInput): Promise<GenRe
   const useEdits = refs.length > 0 && editMode === 'multipart';
   if (refs.length && editMode === 'none') throw new GenError(`${p.name} 不支持参考图生图`);
 
-  const n = Math.min(Math.max(Number(params.n) || 1, 1), o.maxN || caps.maxCount || 4);
+  const isMuseImage = /^muse-image/i.test(String(input.upstreamModel || ''));
+  const n = isMuseImage ? 1 : Math.min(Math.max(Number(params.n) || 1, 1), o.maxN || caps.maxCount || 4);
 
   // 尺寸
   let size = String(params.size || '').trim();

@@ -314,4 +314,138 @@ export async function runMigration() {
       run('UPDATE providers SET options = ?, updated_at = ? WHERE id = ?', JSON.stringify(opts), nowIso(), row.id);
     }
   }
+
+  // 5. 补全 smallbanana生图（api.freeshengtu.com）通道与模型路由（幂等升级，不覆盖已有配置）
+  const nowSb = nowIso();
+  if (!get('SELECT id FROM providers WHERE id = ?', 'smallbanana')) {
+    insert('providers', {
+      id: 'smallbanana',
+      name: 'smallbanana生图',
+      base_url: 'https://api.freeshengtu.com',
+      api_path: '/v1',
+      api_key: '',
+      enabled: 1,
+      concurrency: 2,
+      use_proxy: 1,
+      options: {
+        modelsPath: '/v1/models',
+        probePath: '/v1/models',
+        sizeStyle: 'pixel',
+        editMode: 'multipart',
+        sendModel: true,
+        sendN: true,
+        maxN: 4,
+        quotaText: '完全免费 · 每日额度 50（图片 1 / 视频 10）· 每日凌晨重置并清空图片',
+      },
+      note: '完全免费，无需签到与 LDC，遵守站点规则即可。每日额度 50（图片消耗 1，视频消耗 10），每日凌晨重置额度并清空图片（Muse 03:00 清理，请及时保存本地）。支持 GPT Image 2.6/2.5 与 Muse 2.0 生图/改图。',
+      sort: 4,
+      created_at: nowSb,
+      updated_at: nowSb,
+    });
+  }
+
+  const gptSizes = [
+    { group: '1K', value: '1024x1024', label: '1:1', w: 1, h: 1 },
+    { group: '1K', value: '864x1152', label: '3:4', w: 3, h: 4 },
+    { group: '1K', value: '1152x864', label: '4:3', w: 4, h: 3 },
+    { group: '1K', value: '1280x720', label: '16:9', w: 16, h: 9 },
+    { group: '1K', value: '720x1280', label: '9:16', w: 9, h: 16 },
+    { group: '1K', value: '1152x768', label: '3:2', w: 3, h: 2 },
+    { group: '1K', value: '768x1152', label: '2:3', w: 2, h: 3 },
+    { group: '1K', value: '1344x576', label: '21:9', w: 21, h: 9 },
+    { group: '2K', value: '2048x2048', label: '1:1', w: 1, h: 1 },
+    { group: '2K', value: '1728x2304', label: '3:4', w: 3, h: 4 },
+    { group: '2K', value: '2304x1728', label: '4:3', w: 4, h: 3 },
+    { group: '2K', value: '2560x1440', label: '16:9', w: 16, h: 9 },
+    { group: '2K', value: '1440x2560', label: '9:16', w: 9, h: 16 },
+    { group: '2K', value: '2304x1536', label: '3:2', w: 3, h: 2 },
+    { group: '2K', value: '1536x2304', label: '2:3', w: 2, h: 3 },
+    { group: '2K', value: '2688x1152', label: '21:9', w: 21, h: 9 },
+  ];
+
+  const museSizes = [
+    { group: '自动', value: 'auto', label: '自动画幅', w: 0, h: 0 },
+    { group: '1K', value: '1024x1024', label: '1:1', w: 1, h: 1 },
+    { group: '1K', value: '1280x720', label: '16:9', w: 16, h: 9 },
+    { group: '1K', value: '720x1280', label: '9:16', w: 9, h: 16 },
+    { group: '1K', value: '1152x864', label: '4:3', w: 4, h: 3 },
+    { group: '1K', value: '864x1152', label: '3:4', w: 3, h: 4 },
+    { group: '1K', value: '1344x576', label: '21:9', w: 21, h: 9 },
+    { group: '2K', value: '1536x1024', label: '3:2', w: 3, h: 2 },
+    { group: '2K', value: '1024x1536', label: '2:3', w: 2, h: 3 },
+  ];
+
+  const ensureModel = (
+    id: string,
+    name: string,
+    description: string,
+    tag: string,
+    groupName: string,
+    sort: number,
+    caps: Record<string, unknown>,
+  ) => {
+    if (!get('SELECT id FROM models WHERE id = ? OR name = ?', id, name)) {
+      insert('models', {
+        id,
+        name,
+        description,
+        tag,
+        group_name: groupName,
+        enabled: 1,
+        sort,
+        caps,
+        created_at: nowSb,
+      });
+    }
+  };
+
+  ensureModel('m_gpt-image-2.6', 'gpt-image-2.6', 'GPT Image 2.6 生图与改图（支持 PNG/JPEG/WebP/GIF）', '推荐', 'GPT-Image', 3, {
+    sizes: gptSizes,
+    customSize: false,
+    qualities: ['auto', 'low', 'medium', 'high'],
+    formats: ['auto', 'png', 'jpeg', 'webp', 'gif'],
+    backgrounds: ['auto', 'opaque', 'transparent'],
+    maxCount: 4,
+    edit: true,
+    maxRefs: 6,
+    negativePrompt: false,
+  });
+
+  ensureModel('m_muse-image-2.0', 'muse-image-2.0', 'Muse 2.0 生图与参考图编辑（单次 1 张，最多 6 张参考图）', '免费', 'Muse', 12, {
+    sizes: museSizes,
+    customSize: false,
+    qualities: [],
+    formats: [],
+    backgrounds: [],
+    maxCount: 1,
+    edit: true,
+    maxRefs: 6,
+    negativePrompt: false,
+  });
+
+  const sbModels = [
+    'gpt-image-2.6',
+    'gpt-image-2.6-flare',
+    'gpt-image-2.6-sunburst',
+    'gpt-image-2.5',
+    'gpt-image-2.5-flare',
+    'gpt-image-2.5-sunburst',
+    'muse-image-2.0',
+  ];
+  for (const modelName of sbModels) {
+    const m = get<{ id: string }>('SELECT id FROM models WHERE name = ?', modelName);
+    if (!m) continue;
+    const hasEp = get('SELECT id FROM model_endpoints WHERE model_id = ? AND provider_id = ?', m.id, 'smallbanana');
+    if (!hasEp) {
+      const cnt = get<{ n: number }>('SELECT COUNT(*) AS n FROM model_endpoints WHERE model_id = ?', m.id)?.n || 0;
+      insert('model_endpoints', {
+        id: uid('ep_'),
+        model_id: m.id,
+        provider_id: 'smallbanana',
+        upstream_model: modelName,
+        priority: cnt + 1,
+        enabled: 1,
+      });
+    }
+  }
 }
