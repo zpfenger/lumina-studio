@@ -155,6 +155,39 @@ test('legacy categories are migrated to broad categories on startup', (t) => {
   assert.equal(restarted.getPrompt('p_personal').category, '人像摄影');
 });
 
+test('v4 reclassifies imported broad categories once while preserving manual edits and timestamps', (t) => {
+  const { db, mediaDir } = setup(t);
+  const stamp = '2026-01-02T00:00:00.000Z';
+  const insert = db.prepare(`INSERT INTO prompts (id,title,category,content,source_id,external_id,local_edited,favorite,use_count,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+  insert.run('p_building', '现代博物馆建筑摄影', '人像摄影', 'Photorealistic wide-angle architecture photograph of a modern museum facade, concrete walls, no people.', 'awesome-gpt-image', 'building', 0, 1, 7, stamp, stamp);
+  insert.run('p_portrait', '雨夜人像写真', '场景建筑', 'A cinematic portrait of a young woman standing on a city street, detailed face and skin, blurred buildings in the background.', 'awesome-gpt-image', 'portrait', 0, 0, 0, stamp, stamp);
+  insert.run('p_edited', '雨夜人像写真', '场景建筑', 'Portrait of a young woman', 'awesome-gpt-image', 'edited', 1, 1, 3, stamp, stamp);
+  insert.run('p_local', '雨夜人像写真', '自定义分类', 'Portrait of a young woman', null, '', 0, 0, 0, stamp, stamp);
+  db.prepare('DELETE FROM prompt_meta WHERE key = ?').run('prompt_categories_v4');
+  const restarted = new PromptCenter({ db, mediaDir, fetcher: async () => new Response(null, { status: 404 }) });
+  const building = restarted.getPrompt('p_building');
+  assert.equal(building.category, '场景建筑'); assert.equal(building.favorite, true); assert.equal(building.use_count, 7);
+  assert.equal(building.created_at, stamp); assert.equal(building.updated_at, stamp);
+  assert.equal(restarted.getPrompt('p_portrait').category, '人像摄影');
+  assert.equal(restarted.getPrompt('p_edited').category, '场景建筑'); assert.equal(restarted.getPrompt('p_edited').localEdited, true);
+  assert.equal(restarted.getPrompt('p_local').category, '自定义分类');
+  assert.ok(db.prepare('SELECT value FROM prompt_meta WHERE key=?').get('prompt_categories_v4'));
+  db.prepare('UPDATE prompts SET category=? WHERE id=?').run('海报设计', 'p_building');
+  const again = new PromptCenter({ db, mediaDir, fetcher: async () => new Response(null, { status: 404 }) });
+  assert.equal(again.getPrompt('p_building').category, '海报设计');
+});
+
+test('category migrations preserve locally edited imports even without earlier migration markers', (t) => {
+  const { db, mediaDir } = setup(t);
+  const stamp = '2026-01-02T00:00:00.000Z';
+  db.prepare(`INSERT INTO prompts (id,title,category,content,source_id,external_id,local_edited,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run('p_manually_categorized', '人物写真', '我的自定义分类', 'Portrait of a woman', 'awesome-gpt-image', 'edited', 1, stamp, stamp);
+  db.prepare('DELETE FROM prompt_meta WHERE key IN (?,?)').run('prompt_categories_v3', 'prompt_categories_v4');
+  const restarted = new PromptCenter({ db, mediaDir, fetcher: async () => new Response(null, { status: 404 }) });
+  assert.equal(restarted.getPrompt('p_manually_categorized').category, '我的自定义分类');
+});
+
 test('source config inference supports GitHub repos/files, YaFeng, JSON feeds and rejects unknown pages', () => {
   assert.deepEqual(inferSourceConfig('https://github.com/ZeroLu/awesome-gpt-image'), { adapter: 'github-markdown', config: { repo: 'ZeroLu/awesome-gpt-image', file: 'README.md' } });
   assert.deepEqual(inferSourceConfig('https://github.com/davidwuw0811-boop/awesome-gpt-image2-prompts'), { adapter: 'github-json', config: { repo: 'davidwuw0811-boop/awesome-gpt-image2-prompts', file: 'prompts.json', format: 'david' } });

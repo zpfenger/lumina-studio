@@ -12,12 +12,12 @@ const sample = (externalId = 'first'): SourceEntry => ({ externalId, title: `提
 function setup(t: any, snapshot: SourceSnapshot = { entries: [sample()] }) {
   const db = new DatabaseSync(':memory:');
   const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-prompts-'));
-  let current = snapshot; let failure: Error | null = null; let imageFails = false; let fetches = 0; let loads = 0;
+  let current = snapshot; let failure: Error | null = null; let imageStatus = 200; let fetches = 0; let loads = 0;
   const center = new PromptCenter({ db, mediaDir, fetcher: async (url) => {
-    fetches += 1; return imageFails ? new Response('unavailable', { status: 503 }) : new Response(url.includes('second.png') ? Buffer.concat([PNG, Buffer.from([0])]) : PNG, { headers: { 'Content-Type': 'image/png' } });
+    fetches += 1; return imageStatus !== 200 ? new Response('unavailable', { status: imageStatus }) : new Response(url.includes('second.png') ? Buffer.concat([PNG, Buffer.from([0])]) : PNG, { headers: { 'Content-Type': 'image/png' } });
   }, loadSnapshot: async () => { loads += 1; if (failure) throw failure; return current; } });
   t.after(() => { db.close(); fs.rmSync(mediaDir, { recursive: true, force: true }); });
-  return { center, db, mediaDir, setSnapshot: (value: SourceSnapshot) => { current = value; }, fail: (value: Error | null) => { failure = value; }, failImages: (value: boolean) => { imageFails = value; }, fetches: () => fetches, loads: () => loads };
+  return { center, db, mediaDir, setSnapshot: (value: SourceSnapshot) => { current = value; }, fail: (value: Error | null) => { failure = value; }, failImages: (value: boolean) => { imageStatus = value ? 503 : 200; }, imageStatus: (value: number) => { imageStatus = value; }, fetches: () => fetches, loads: () => loads };
 }
 async function sync(center: PromptCenter, source = 'banana-prompt-quicker') { center.startSync(source); await center.waitForSync(source); return center.listSources().find((entry) => entry.id === source)!; }
 
@@ -97,6 +97,50 @@ test('image failure preserves text but cannot be reported as a successful comple
   assert.equal(retry.status, 'success'); assert.equal(retry.updatedCount, 1); assert.equal(center.getPrompt(prompt.id).images.length, 1);
 });
 
+test('403 example images are skipped without failing text imports, and a later pull can fill them', async (t) => {
+  const { center, imageStatus, setSnapshot } = setup(t, { entries: [sample('a'), sample('b')] });
+  imageStatus(403);
+  const first = await sync(center);
+  assert.equal(first.status, 'success'); assert.equal(first.lastCount, 2); assert.equal(first.failedCount, 0); assert.equal(first.error, '');
+  assert.equal(first.addedCount, 2); assert.ok(first.lastSuccessAt);
+  const prompt = center.listPrompts().items.find((item) => item.externalId === 'a')!;
+  assert.equal(prompt.content, sample('a').content); assert.deepEqual(prompt.images, []);
+  setSnapshot({ entries: [sample('a')] }); imageStatus(200);
+  const retry = await sync(center);
+  assert.equal(retry.status, 'success'); assert.equal(retry.updatedCount, 1);
+  assert.equal(center.getPrompt(prompt.id).images.length, 1);
+});
+
+test('403 image revalidation keeps cached examples while updating text and preserving creation time', async (t) => {
+  const { center, imageStatus, setSnapshot } = setup(t);
+  await sync(center);
+  const original = center.listPrompts().items[0]!;
+  imageStatus(403); setSnapshot({ entries: [{ ...sample(), content: 'Updated text with a forbidden example' }] });
+  const updated = await sync(center);
+  assert.equal(updated.status, 'success'); assert.equal(updated.failedCount, 0); assert.equal(updated.error, ''); assert.equal(updated.updatedCount, 1);
+  const prompt = center.getPrompt(original.id);
+  assert.equal(prompt.content, 'Updated text with a forbidden example'); assert.deepEqual(prompt.images, original.images);
+  assert.equal(prompt.created_at, original.created_at);
+});
+
+test('skipping a 403 example keeps other downloaded images and non-403 failures visible', async (t) => {
+  const db = new DatabaseSync(':memory:'); const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-prompt-mixed-'));
+  t.after(() => { db.close(); fs.rmSync(mediaDir, { recursive: true, force: true }); });
+  let unavailable = false;
+  const center = new PromptCenter({ db, mediaDir, fetcher: async (url) => {
+    if (url.endsWith('forbidden.png')) return new Response(null, { status: 403 });
+    if (unavailable) return new Response(null, { status: 503 });
+    return new Response(PNG);
+  }, loadSnapshot: async () => ({ entries: [{ ...sample(), images: ['https://example.com/forbidden.png', 'https://example.com/valid.png'] }] }) });
+  const first = await sync(center);
+  assert.equal(first.status, 'success'); assert.equal(first.failedCount, 0); assert.equal(center.listPrompts().items[0]!.images.length, 1);
+  unavailable = true;
+  const second = await sync(center);
+  assert.equal(second.status, 'failed'); assert.equal(second.failedCount, 1); assert.match(second.error, /HTTP 503/); assert.doesNotMatch(second.error, /403/);
+  assert.equal(center.listPrompts().items[0]!.images.length, 1);
+  await assert.rejects(center.cacheImage('https://example.com/forbidden.png'), /HTTP 403/);
+});
+
 test('a failed pull keeps the previous success count/time and already imported entries', async (t) => {
   const { center, fail } = setup(t);
   const first = await sync(center); fail(new Error('source offline'));
@@ -111,15 +155,31 @@ test('duplicate sync requests share one job and the empty adapter result is a fa
   setSnapshot({ entries: [] }); const result = await sync(center); assert.equal(result.status, 'failed'); assert.match(result.error, /没有返回/);
 });
 
-test('pagination and source/favorite filters retain complete counts, while old menus prioritize personal templates', async (t) => {
-  const { center } = setup(t, { entries: [sample('a'), sample('b'), sample('c')] });
+test('pagination and source/favorite filters retain complete counts in creation order', async (t) => {
+  const { center, db } = setup(t, { entries: [sample('a'), sample('b'), sample('c')] });
   const personal = await center.createPrompt({ title: '个人', content: 'Personal prompt', images: [] });
+  db.prepare('UPDATE prompts SET created_at=? WHERE id=?').run('2025-01-01T00:00:00.000Z', personal.id);
   await sync(center);
   const page = center.listPrompts({ source: 'banana-prompt-quicker', limit: 2, offset: 0 });
   assert.equal(page.total, 3); assert.equal(page.items.length, 2); assert.equal(page.hasMore, true);
   const last = center.listPrompts({ source: 'banana-prompt-quicker', limit: 2, offset: 2 }); assert.equal(last.items.length, 1); assert.equal(last.hasMore, false);
-  assert.equal(center.listPrompts({ source: 'local' }).total, 1); assert.equal(center.listPrompts().items[0]!.id, personal.id);
+  assert.equal(center.listPrompts({ source: 'local' }).total, 1); assert.equal(center.listPrompts().items.at(-1)!.id, personal.id);
   await center.patchPrompt(personal.id, { favorite: true }); assert.equal(center.listPrompts({ favorite: true }).total, 1);
+  assert.equal(center.listPrompts().items.at(-1)!.id, personal.id);
+});
+
+test('creation order is stable across pagination, edits, favorites and usage updates', async (t) => {
+  const { center, db } = setup(t);
+  const older = await center.createPrompt({ title: '旧提示词', content: 'older', favorite: true });
+  const newer = await center.createPrompt({ title: '新提示词', content: 'newer' });
+  const tied = await center.createPrompt({ title: '同时间提示词', content: 'tied' });
+  db.prepare('UPDATE prompts SET created_at=? WHERE id=?').run('2026-01-01T00:00:00.000Z', older.id);
+  for (const prompt of [newer, tied]) db.prepare('UPDATE prompts SET created_at=? WHERE id=?').run('2026-02-01T00:00:00.000Z', prompt.id);
+  await center.patchPrompt(older.id, { content: 'edited', bumpUse: true });
+  const expected = [newer.id, tied.id].sort().concat(older.id);
+  assert.deepEqual(center.listPrompts().items.map((item) => item.id), expected);
+  const pages = [0, 1, 2].map((offset) => center.listPrompts({ limit: 1, offset }).items[0]!.id);
+  assert.deepEqual(pages, expected);
 });
 
 test('source warnings produce partial success and a restarted syncing state retains earlier success', async (t) => {

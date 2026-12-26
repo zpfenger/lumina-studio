@@ -33,6 +33,7 @@
         </n-input>
         <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="loadPrompts()" />
         <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; loadPrompts()"><Star :size="12" />我的收藏</button>
+        <span class="prompt-sort-hint">创建时间 · 最新在前</span>
       </div>
       <div v-if="categories.length" class="category-bar">
         <div class="cat-pills">
@@ -92,6 +93,7 @@
               <span v-else>{{ p.sourceName || '个人提示词' }}</span>
               <span v-if="p.localEdited" class="local-edited">已本地编辑</span>
             </div>
+            <time class="prompt-created" :datetime="p.created_at">创建于 {{ fmtTime(p.created_at) }}</time>
 
             <div class="tpl-foot">
               <span class="muted-3" style="font-size: 11px">使用 {{ p.use_count || 0 }} 次</span>
@@ -293,10 +295,11 @@
       <div v-if="detailPrompt" class="prompt-detail">
         <div v-if="detailPrompt.images?.length" class="detail-images"><img v-for="(image, i) in detailPrompt.images" :key="`${image}-${i}`" :src="image" :alt="`${detailPrompt.title} · ${i + 1}`" loading="lazy" @error="onImageError" /></div>
         <div class="detail-meta"><n-tag v-if="detailPrompt.category" size="small" :bordered="false">{{ detailPrompt.category }}</n-tag><span>{{ detailPrompt.sourceName || '个人提示词' }}</span><span v-if="detailPrompt.author">{{ detailPrompt.author }}</span><span v-if="detailPrompt.localEdited">已本地编辑</span><a v-if="safeExternalUrl(detailPrompt.sourceUrl)" :href="safeExternalUrl(detailPrompt.sourceUrl)" target="_blank" rel="noopener noreferrer">查看原始来源<ExternalLink :size="12" /></a></div>
+        <div class="detail-meta"><time :datetime="detailPrompt.created_at">创建于 {{ fmtTime(detailPrompt.created_at) }}</time></div>
         <div class="detail-content">{{ detailPrompt.content }}</div>
         <div v-if="detailPrompt.negative" class="detail-negative"><b>负面提示词</b><div>{{ detailPrompt.negative }}</div></div>
       </div>
-      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(detailPrompt.content)">复制</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑</n-button><n-button size="small" type="primary" @click="useTemplate(detailPrompt)">带入创作</n-button></div></template>
+      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · 更新于 {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(detailPrompt.content)">复制</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑</n-button><n-button size="small" type="primary" @click="useTemplate(detailPrompt)">带入创作</n-button></div></template>
     </n-modal>
 
     <!-- 变量替换并带入创作 -->
@@ -948,6 +951,8 @@ onUnmounted(() => {
 }
 
 .header-ops { display: flex; align-items: center; gap: 8px; }
+.prompt-sort-hint { margin-left: auto; color: var(--pc-text-3); font-size: 12px; }
+.prompt-created { color: var(--pc-text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .category-bar { padding-top: 2px; }
 .cat-pill { display: inline-flex; align-items: center; gap: 5px; }
 .loading-wrap { min-height: 260px; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--pc-text-3); }

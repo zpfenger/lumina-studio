@@ -47,6 +47,11 @@ export class PromptCenterError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
+class PromptImageDownloadError extends Error {
+  status: number;
+  constructor(status: number) { super(`图片下载失败（HTTP ${status}）`); this.status = status; }
+}
+
 interface PromptCenterOptions {
   db: DatabaseSync;
   mediaDir: string;
@@ -128,7 +133,7 @@ export class PromptCenter {
     for (const [column, definition] of Object.entries(sourceAdditions)) {
       if (!sourceColumns.has(column)) this.db.exec(`ALTER TABLE prompt_sources ADD COLUMN ${column} ${definition}`);
     }
-    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_source_external ON prompts(source_id, external_id) WHERE source_id IS NOT NULL; CREATE INDEX IF NOT EXISTS idx_prompts_updated ON prompts(updated_at DESC, id);');
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_source_external ON prompts(source_id, external_id) WHERE source_id IS NOT NULL; CREATE INDEX IF NOT EXISTS idx_prompts_updated ON prompts(updated_at DESC, id); CREATE INDEX IF NOT EXISTS idx_prompts_created ON prompts(created_at DESC, id);');
 
     const seeded = this.meta('sources_seeded_v2');
     if (!seeded) {
@@ -161,6 +166,10 @@ export class PromptCenter {
       this.normalizeLegacyCategories();
       this.setMeta('prompt_categories_v3', now());
     }
+    if (!this.meta('prompt_categories_v4')) {
+      this.normalizeLegacyCategories(true);
+      this.setMeta('prompt_categories_v4', now());
+    }
     this.refreshSourceMap();
   }
 
@@ -171,8 +180,8 @@ export class PromptCenter {
   private setMeta(key: string, value: string) {
     this.db.prepare('INSERT INTO prompt_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
   }
-  private normalizeLegacyCategories() {
-    const rows = this.db.prepare('SELECT id, category, title, content FROM prompts').all() as any[];
+  private normalizeLegacyCategories(importedOnly = false) {
+    const rows = this.db.prepare(`SELECT id, category, title, content FROM prompts WHERE local_edited = 0${importedOnly ? ' AND source_id IS NOT NULL' : ''}`).all() as any[];
     const update = this.db.prepare('UPDATE prompts SET category = ? WHERE id = ?');
     this.transaction(() => {
       for (const row of rows) {
@@ -234,8 +243,7 @@ export class PromptCenter {
     const limit = Number.isFinite(query.limit) ? Math.min(200, Math.max(1, Math.floor(query.limit!))) : 200;
     const offset = Number.isFinite(query.offset) ? Math.max(0, Math.floor(query.offset!)) : 0;
     const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM prompts WHERE ${sql}`).get(...args) as any)?.n ?? 0);
-    const personalFirst = query.limit === undefined ? 'CASE WHEN source_id IS NULL THEN 0 ELSE 1 END,' : '';
-    const items = (this.db.prepare(`SELECT * FROM prompts WHERE ${sql} ORDER BY favorite DESC, ${personalFirst} updated_at DESC, id LIMIT ? OFFSET ?`).all(...args, limit, offset) as any[]).map((row) => this.row(row));
+    const items = (this.db.prepare(`SELECT * FROM prompts WHERE ${sql} ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?`).all(...args, limit, offset) as any[]).map((row) => this.row(row));
     const categories = this.db.prepare("SELECT category AS v, COUNT(*) AS n FROM prompts WHERE category != '' GROUP BY category ORDER BY n DESC").all();
     return { items, categories, total, hasMore: offset + items.length < total };
   }
@@ -429,7 +437,7 @@ export class PromptCenter {
       if (entry.externalId && entry.content?.trim()) unique.set(entry.externalId, entry);
       else invalidEntries += 1;
     }
-    let failedCount = sourceFailures + invalidEntries;
+    const failedCount = sourceFailures + invalidEntries;
     this.saveState(sourceId, { ...this.state(sourceId), failedCount, lastCount: unchanged, addedCount: 0, updatedCount: 0,
       phase: 'saving', progressDone: unchanged, progressTotal: unchanged + unique.size });
     if (!unique.size) {
@@ -448,7 +456,7 @@ export class PromptCenter {
     const checkedImages = new Map<string, Promise<string>>();
     for (const entry of unique.values()) {
       if (!this.validSourceId(sourceId)) throw new PromptCenterError(404, '提示词来源不存在');
-      const images: string[] = []; let complete = true;
+      const images: string[] = []; let complete = true; let imagesComplete = true;
       const remoteImages = [...new Set(entry.images ?? [])];
       for (let i = 0; i < remoteImages.length; i += 4) {
         const batch = await Promise.allSettled(remoteImages.slice(i, i + 4).map((url) => {
@@ -458,13 +466,15 @@ export class PromptCenter {
         for (const result of batch) {
           if (result.status === 'fulfilled') images.push(result.value);
           else {
+            imagesComplete = false;
+            // A forbidden example image is optional; keep importing the prompt text.
+            if (result.reason instanceof PromptImageDownloadError && result.reason.status === 403) continue;
             complete = false;
-            failedCount += 1;
             if (failures.length < 5) failures.push(`${entry.title}：${result.reason instanceof Error ? result.reason.message : '图片下载失败'}`);
           }
         }
       }
-      const change = this.upsertSource(sourceId, entry, images, complete);
+      const change = this.upsertSource(sourceId, entry, images, imagesComplete);
       const state = this.state(sourceId);
       this.saveState(sourceId, { ...state, lastCount: state.lastCount + (complete ? 1 : 0),
         addedCount: state.addedCount + (change === 'added' ? 1 : 0), updatedCount: state.updatedCount + (change === 'updated' ? 1 : 0),
@@ -558,7 +568,7 @@ export class PromptCenter {
       }
       const response = await this.fetcher(url, { headers });
       if (response.status === 304 && cachedExists) return cached.local_url;
-      if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）`);
+      if (!response.ok) throw new PromptImageDownloadError(response.status);
       if (Number(response.headers.get('content-length')) > 20 * 1024 * 1024) throw new Error('图片超过 20MB');
       const localUrl = this.saveImage(Buffer.from(await response.arrayBuffer()));
       this.db.prepare('INSERT INTO prompt_image_cache (url,local_url,etag,last_modified) VALUES (?,?,?,?) ON CONFLICT(url) DO UPDATE SET local_url=excluded.local_url,etag=excluded.etag,last_modified=excluded.last_modified')
