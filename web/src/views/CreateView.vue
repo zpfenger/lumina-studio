@@ -283,7 +283,6 @@
         </div>
       </div>
       <div v-if="referenceCaps.requiresRefs && !refs.length" class="muted">当前模型需要至少一张参考图</div>
-      <label v-if="refs.length && !caps.requireRefs" class="creation-prompt-only"><input v-model="primaryPromptOnly" type="checkbox" />主渠道仅使用提示词</label>
       <p v-for="error in channelErrors" :key="error" class="creation-channel-error" role="alert">{{ error }}</p>
     </section>
 
@@ -884,14 +883,14 @@ watch(currentModel, (m) => {
   if (c.edit && refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请修改该渠道或参考图后提交`);
 }, { immediate: true });
 
-watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, aspectRatio, megapixels, secondaryChannels, primaryPromptOnly, primaryChannelId, refs, useCustomSize, customW, customH], () => {
+watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, aspectRatio, megapixels, secondaryChannels, primaryChannelId, refs, useCustomSize, customW, customH], () => {
   try {
     localStorage.setItem('lumina.create.v2', JSON.stringify({
       selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
       quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
       seed: seed.value, loras: loras.value,
       aspectRatio: aspectRatio.value, megapixels: megapixels.value,
-      negativePrompt: negativePrompt.value, secondaryChannels: secondaryChannels.value, primaryPromptOnly: primaryPromptOnly.value,
+      negativePrompt: negativePrompt.value, secondaryChannels: secondaryChannels.value,
       primaryChannelId: primaryChannelId.value, refs: refs.value, useCustomSize: useCustomSize.value, customW: customW.value, customH: customH.value,
     }));
   } catch { /* ignore */ }
@@ -1554,7 +1553,7 @@ onMounted(() => {
     if (saved.projectId) projectId.value = saved.projectId;
     if (typeof saved.negativePrompt === 'string') negativePrompt.value = saved.negativePrompt;
     if (Array.isArray(saved.secondaryChannels)) secondaryChannels.value = saved.secondaryChannels;
-    primaryPromptOnly.value = Boolean(saved.primaryPromptOnly);
+    primaryPromptOnly.value = false;
     if (typeof saved.primaryChannelId === 'string') primaryChannelId.value = saved.primaryChannelId;
     if (Array.isArray(saved.refs)) refs.value = saved.refs;
     useCustomSize.value = Boolean(saved.useCustomSize);
@@ -1619,8 +1618,6 @@ onUnmounted(() => {
 .creation-channel-summary,.creation-pending { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--pc-text-3); }
 .creation-channel-summary { border-top: 1px solid var(--pc-border); padding-top: 10px; }
 .creation-pending { padding: 12px; margin-bottom: 14px; border: 1px solid var(--pc-border); border-radius: 10px; }
-.creation-prompt-only { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--pc-text-3); }
-.creation-prompt-only input { accent-color: var(--pc-primary); }
 .creation-channel-error { color: var(--pc-danger, #d64e5a); font-size: 12px; margin: 4px 0; overflow-wrap: anywhere; }
 .assistant-conflict { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .assistant-conflict pre { white-space: pre-wrap; font-family: inherit; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
