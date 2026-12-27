@@ -5,6 +5,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import { zipSync, unzipSync } from 'fflate';
 import { ReferenceLibrary } from './references.ts';
+import { initializeLlmSchema, isLocalLlmAddress } from './llm-schema.ts';
 
 export type TransferType = 'config' | 'images' | 'prompts' | 'canvases';
 type Row = Record<string, any>;
@@ -15,10 +16,18 @@ interface Options { db: DatabaseSync; dirs: Record<Kind, string>; thumbDir?: str
 interface ExportPart { tables: Record<string, Row[]>; paths: Set<string>; records: number; bytes: number; sources: Map<string, string>; warnings: string[] }
 interface Operation { table: string; row: Row; existing?: Row; skipped: boolean }
 const TABLES: Record<TransferType, string[]> = {
-  config: ['providers', 'models', 'model_endpoints', 'presets', 'prompt_sources', 'settings'],
-  images: ['projects', 'reference_assets', 'images'], prompts: ['prompts', 'prompt_versions'], canvases: ['projects', 'reference_assets', 'images', 'canvases'],
+  config: ['providers', 'models', 'model_endpoints', 'presets', 'prompt_sources', 'settings', 'llm_connections', 'llm_models', 'llm_preferences'],
+  images: ['projects', 'reference_assets', 'images'], prompts: ['prompts', 'prompt_versions', 'prompt_localizations'], canvases: ['projects', 'reference_assets', 'images', 'canvases'],
 };
-const LABELS: Record<string, string> = { settings: '系统设置', providers: '供应商', models: '模型', model_endpoints: '模型路由', presets: '参数预设', prompt_sources: '提示词来源', projects: '图片项目', reference_assets: '参考图资产', images: '图片', prompts: '提示词', prompt_versions: '提示词版本', canvases: '画布' };
+const LABELS: Record<string, string> = { settings: '系统设置', providers: '供应商', models: '模型', model_endpoints: '模型路由', presets: '参数预设', prompt_sources: '提示词来源', projects: '图片项目', reference_assets: '参考图资产', images: '图片', prompts: '提示词', prompt_versions: '提示词版本', prompt_localizations: '提示词译文', llm_connections: 'LLM 服务', llm_models: 'LLM 模型', llm_preferences: 'LLM 默认模型', canvases: '画布' };
+const OPTIONAL_TABLES = new Set(['reference_assets', 'llm_connections', 'llm_models', 'llm_preferences', 'prompt_localizations']);
+function keyColumns(table: string): string[] {
+  if (table === 'settings' || table === 'llm_preferences') return ['key'];
+  if (table === 'llm_models') return ['connection_id', 'model_id'];
+  if (table === 'prompt_localizations') return ['prompt_id', 'language'];
+  return ['id'];
+}
+function rowKey(table: string, row: Row): string { return JSON.stringify(keyColumns(table).map(key => row[key])); }
 const MAX_ZIP = 200 * 1024 * 1024;
 const MAX_UNPACKED = 512 * 1024 * 1024;
 const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
@@ -63,7 +72,7 @@ function mediaValue(table: string, column: string, row: Row, fn: (value: string)
 /** Portable, typed packages. Validation and planning do not mutate SQLite or media. */
 export class DataTransfer {
   private options: Options;
-  constructor(options: Options) { this.options = options; new ReferenceLibrary({ db: options.db, refsDir: options.dirs.refs, outDir: options.dirs.out }); }
+  constructor(options: Options) { this.options = options; new ReferenceLibrary({ db: options.db, refsDir: options.dirs.refs, outDir: options.dirs.out }); initializeLlmSchema(options.db); }
   private rows(table: string): Row[] { return this.options.db.prepare(`SELECT * FROM ${table}`).all() as Row[]; }
   private full(assetPath: string): string { const [kind, name] = assetParts(assetPath); return path.join(this.options.dirs[kind], name); }
 
@@ -89,6 +98,7 @@ export class DataTransfer {
     if (type === 'config') {
       tables.settings = tables.settings!.filter((row) => !/^migrated|^sources_seeded|^prompt_categories/.test(row.key) && (includeSecrets || !row.key.startsWith('account.')));
       if (!includeSecrets) tables.providers = tables.providers!.map(({ api_key: _key, ...rest }) => rest);
+      if (!includeSecrets) tables.llm_connections = tables.llm_connections!.map(({ api_key: _key, ...rest }) => rest);
       tables.prompt_sources = tables.prompt_sources!.map((row) => ({ ...row, state: JSON.stringify({ status: 'idle' }) }));
     }
     if (type === 'images' || type === 'canvases') {
@@ -134,6 +144,8 @@ export class DataTransfer {
     const projects = new Map((tables.projects ?? []).map((row) => [row.id, row]));
     const versions = new Map<string, Row[]>();
     for (const row of tables.prompt_versions ?? []) versions.set(row.prompt_id, [...(versions.get(row.prompt_id) ?? []), row]);
+    const localizations = new Map<string, Row[]>();
+    for (const row of tables.prompt_localizations ?? []) localizations.set(row.prompt_id, [...(localizations.get(row.prompt_id) ?? []), row]);
     const sizes = new Map<string, number>();
     const fileSize = (assetPath: string) => {
       if (!sizes.has(assetPath)) {
@@ -153,7 +165,7 @@ export class DataTransfer {
     for (const primaryRow of primaryRows) {
       const atom = empty();
       if (type === 'config') atom.tables = tables;
-      else if (type === 'prompts') { atom.tables.prompts = [primaryRow!]; atom.tables.prompt_versions = versions.get(primaryRow!.id) ?? []; }
+      else if (type === 'prompts') { atom.tables.prompts = [primaryRow!]; atom.tables.prompt_versions = versions.get(primaryRow!.id) ?? []; atom.tables.prompt_localizations = localizations.get(primaryRow!.id) ?? []; }
       else if (primaryRow!.__referenceAsset) { atom.tables.reference_assets = [primaryRow!.__referenceAsset]; }
       else {
         atom.tables[primary] = [primaryRow!];
@@ -177,7 +189,7 @@ export class DataTransfer {
       }
       const additions = () => {
         let bytes = 0; let metadata = 0;
-        for (const [table, rows] of Object.entries(atom.tables)) for (const row of rows) if (!currentKeys.get(table)?.has(row.id ?? row.key)) {
+        for (const [table, rows] of Object.entries(atom.tables)) for (const row of rows) if (!currentKeys.get(table)?.has(rowKey(table, row))) {
           const size = Buffer.byteLength(JSON.stringify(row)) + 8; bytes += size; metadata += size;
         }
         for (const assetPath of atom.paths) if (!current.paths.has(assetPath)) bytes += fileSize(assetPath);
@@ -191,7 +203,7 @@ export class DataTransfer {
       current.bytes += extra.bytes; metadataBytes += extra.metadata; current.records += type === 'config' ? Object.values(tables).reduce((n, rows) => n + rows.length, 0) : 1;
       for (const [table, rows] of Object.entries(atom.tables)) {
         const keys = currentKeys.get(table) ?? new Set(); currentKeys.set(table, keys);
-        for (const row of rows) if (!keys.has(row.id ?? row.key)) { current.tables[table]!.push(row); keys.add(row.id ?? row.key); }
+        for (const row of rows) if (!keys.has(rowKey(table, row))) { current.tables[table]!.push(row); keys.add(rowKey(table, row)); }
       }
       for (const assetPath of atom.paths) current.paths.add(assetPath);
     }
@@ -250,8 +262,8 @@ export class DataTransfer {
     if (!manifest.tables || typeof manifest.tables !== 'object' || Array.isArray(manifest.tables) || !Array.isArray(manifest.assets)) fail('数据包结构不合法');
     if (Object.keys(manifest.tables).some((table) => !TABLES[type].includes(table))) fail('数据包包含不属于此类型的数据表');
     for (const table of TABLES[type]) {
-      const rows = manifest.tables[table] ?? (table === 'reference_assets' ? [] : undefined);
-      if (table === 'reference_assets' && !manifest.tables[table]) manifest.tables[table] = rows;
+      const rows = manifest.tables[table] ?? (OPTIONAL_TABLES.has(table) ? [] : undefined);
+      if (OPTIONAL_TABLES.has(table) && !manifest.tables[table]) manifest.tables[table] = rows;
       if (!Array.isArray(rows) || rows.length > 100000) fail(`${LABELS[table]} 数据列表不合法`);
       const schema = this.options.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
       if (!schema.length) fail('本地数据库版本不支持此数据包');
@@ -268,7 +280,7 @@ export class DataTransfer {
           if (JSON_COLUMNS.has(key) && typeof value === 'string') parsed(value, LABELS[table]!);
         }
         for (const col of schema) if ((col.pk || (col.notnull && col.dflt_value === null)) && row[col.name] === undefined) fail(`${LABELS[table]} 缺少必填字段：${col.name}`);
-        if (table !== 'images' && !String(table === 'settings' ? row.key : row.id).trim()) fail(`${LABELS[table]} 记录标识不能为空`);
+        if (table !== 'images' && keyColumns(table).some(key => !String(row[key]).trim())) fail(`${LABELS[table]} 记录标识不能为空`);
         if (table === 'providers' && (!row.name.trim() || !/^https?:\/\//i.test(row.base_url) || row.concurrency < 1)) fail('供应商名称、地址或并发数不合法');
         if (table === 'reference_assets') {
           filename(row.file); if (!/^[a-f0-9]{64}$/.test(row.hash) || !['0', '1'].includes(String(row.missing)) || !['0', '1'].includes(String(row.favorite)) || !Array.isArray(parsed(row.tags, '参考图标签'))) fail('参考图资产字段不合法');
@@ -281,6 +293,19 @@ export class DataTransfer {
         if (table === 'settings' && ['theme', 'queue', 'proxy'].includes(row.key)) {
           const value = parsed(row.value, '系统设置'); if (!value || typeof value !== 'object' || Array.isArray(value)) fail('系统设置必须为 JSON 对象');
         }
+        if (table === 'llm_connections') {
+          let validUrl = false; try { const url = new URL(row.base_url); validUrl = ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash; } catch { /* reject below */ }
+          if (!String(row.name).trim() || !['openai-compatible','glm','deepseek','ollama'].includes(row.protocol) || !validUrl || (row.timeout ?? 120) < 10 || (row.timeout ?? 120) > 1800 || (row.concurrency ?? 2) < 1 || (row.concurrency ?? 2) > 16) fail('LLM 服务名称、地址、协议或并发参数不合法');
+          if (['api_prefix','chat_path','models_path'].some(key => /[?#\\]|\.\.|^\/\/|^[a-z][a-z0-9+.-]*:/i.test(row[key] ?? ''))) fail('LLM 接口路径不合法');
+          if (/[\r\n]/.test(row.api_key ?? '') || ![0,1].includes(row.enabled ?? 1) || ![0,1].includes(row.use_proxy ?? 0) || ![0,1].includes(row.allow_no_key ?? 0) || !['unknown','local','cloud'].includes(row.location ?? 'unknown')) fail('LLM 服务配置不合法');
+        }
+        if (table === 'llm_models' && (!['unknown','supported','unsupported'].includes(row.text_capability ?? 'unknown') || !['unknown','supported','unsupported'].includes(row.vision_capability ?? 'unknown'))) fail('LLM 模型能力不合法');
+        if (table === 'llm_preferences') {
+          const value = parsed(row.value, 'LLM 默认模型');
+          if (row.key !== 'defaults' || !value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['text','vision','translate','optimize','generate','concurrency'].includes(key)) || !Number.isSafeInteger(value.concurrency) || value.concurrency < 1 || value.concurrency > 16) fail('LLM 默认模型配置不合法');
+          for (const purpose of ['text','vision','translate','optimize','generate']) if (value[purpose] !== null && value[purpose] !== undefined && (!value[purpose] || typeof value[purpose] !== 'object' || Array.isArray(value[purpose]) || typeof value[purpose].connectionId !== 'string' || !value[purpose].connectionId || typeof value[purpose].modelId !== 'string' || !value[purpose].modelId || Object.keys(value[purpose]).some(key => !['connectionId','modelId'].includes(key)))) fail('LLM 默认模型绑定不合法');
+        }
+        if (table === 'prompt_localizations' && (!String(row.content).trim() || !/^[a-z]{2}(?:-[A-Za-z0-9]{2,8})*$/.test(row.language) || !/^[a-f0-9]{64}$/.test(row.original_hash))) fail('提示词译文内容、语言或原文哈希不合法');
         if (table === 'images') {
           filename(row.file);
           if (row.deleted_at) fail('图片包不支持导入回收站记录');
@@ -371,7 +396,14 @@ export class DataTransfer {
           if (!states.get('projects')!.some((entry) => entry.id === row.project_id)) fail('图片引用了不存在的项目');
         }
         if (table === 'prompt_versions') { row.prompt_id = maps.get('prompts')?.get(row.prompt_id) ?? row.prompt_id; if (!states.get('prompts')!.some((entry) => entry.id === row.prompt_id)) fail('提示词版本引用了不存在的提示词'); }
-        const identityMatches = state.filter((entry) => table === 'images' ? entry.file.toLowerCase() === row.file.toLowerCase() : table === 'settings' ? entry.key === row.key : entry.id === row.id);
+        if (table === 'prompt_localizations') { row.prompt_id = maps.get('prompts')?.get(row.prompt_id) ?? row.prompt_id; if (!states.get('prompts')!.some(entry => entry.id === row.prompt_id)) fail('提示词译文引用了不存在的提示词'); }
+        if (table === 'llm_models') { row.connection_id = maps.get('llm_connections')?.get(row.connection_id) ?? row.connection_id; if (!states.get('llm_connections')!.some(entry => entry.id === row.connection_id)) fail('LLM 模型引用了不存在的服务'); }
+        if (table === 'llm_preferences') {
+          const value = parsed(row.value, 'LLM 默认模型');
+          for (const purpose of ['text','vision','translate','optimize','generate']) if (value[purpose]) { const binding = value[purpose]; binding.connectionId = maps.get('llm_connections')?.get(binding.connectionId) ?? binding.connectionId; if (!states.get('llm_connections')!.some(entry => entry.id === binding.connectionId) || !states.get('llm_models')!.some(entry => entry.connection_id === binding.connectionId && entry.model_id === binding.modelId)) fail('LLM 默认模型引用了不存在的服务或模型'); }
+          row.value = JSON.stringify(value);
+        }
+        const identityMatches = state.filter((entry) => table === 'images' ? entry.file.toLowerCase() === row.file.toLowerCase() : rowKey(table, entry) === rowKey(table, row));
         let matches = [...identityMatches];
         if (table === 'providers') matches.push(...state.filter((entry) => entry.name === row.name && entry.base_url.replace(/\/+$/, '') === row.base_url.replace(/\/+$/, '') && entry.api_path === row.api_path));
         if (table === 'prompt_sources') matches.push(...state.filter((entry) => entry.adapter === row.adapter && entry.url === row.url && entry.config === row.config));
@@ -379,12 +411,14 @@ export class DataTransfer {
         if (table === 'model_endpoints') matches.push(...state.filter((entry) => entry.model_id === row.model_id && entry.provider_id === row.provider_id && entry.upstream_model === row.upstream_model));
         if (table === 'prompts') matches.push(...state.filter((entry) => (row.source_id && entry.source_id === row.source_id && entry.external_id === row.external_id) || (entry.content.trim() === row.content.trim() && entry.negative.trim() === row.negative.trim())));
         if (table === 'reference_assets') matches.push(...state.filter((entry) => entry.hash === row.hash));
+        if (table === 'llm_connections') matches.push(...state.filter(entry => entry.name === row.name && entry.protocol === row.protocol && entry.base_url.replace(/\/+$/, '') === row.base_url.replace(/\/+$/, '') && entry.api_prefix === row.api_prefix));
         let digest = '';
         if (table === 'images') { digest = hash(files[`files/out/${row.file}`]!); matches.push(...(hashes.get(digest) ?? [])); }
         matches = identityMatches.length ? identityMatches : [...new Set(matches)];
         if (matches.length > 1 && strategy === 'overwrite') fail(`${LABELS[table]} 存在多个重复匹配，请先整理冲突数据或选择跳过`);
         const existing = matches[0]; const skipped = Boolean(existing && strategy === 'skip');
-        const sourceId = row.id;
+        if (table === 'llm_connections' && row.allow_no_key === undefined) row.allow_no_key = existing?.allow_no_key ?? (isLocalLlmAddress(row.base_url) ? 1 : 0);
+        const identity = keyColumns(table); const sourceId = identity.length === 1 ? original[identity[0]!] : rowKey(table, original);
         if (table === 'images') {
           row.id = existing?.id ?? nextImage++;
           const originalPath = `files/out/${row.file}`;
@@ -393,13 +427,13 @@ export class DataTransfer {
           row.file = existing && !different ? existing.file : assetParts(remaps.get(originalPath)!)[1];
           if (!skipped) remaps.set(originalPath, `files/out/${row.file}`);
           row.deleted_at = null; row.trash_path = null; row.task_id = null; row.bytes = files[originalPath]!.length;
-        } else if (table !== 'settings') row.id = existing?.id ?? row.id;
+        } else if (identity.length === 1 && identity[0] === 'id') row.id = existing?.id ?? row.id;
         if (table === 'reference_assets' && !row.missing) row.file = assetParts(remaps.get(`files/refs/${original.file}`)!)[1];
         if (table === 'prompt_sources') {
           if (existing && parsed(existing.state, '提示词来源状态').status === 'syncing') fail('提示词来源正在拉取，请结束拉取后再导入配置');
           row.state = existing?.state ?? JSON.stringify({ status: 'idle' });
         }
-        mapping.set(sourceId ?? original.key, row.id ?? row.key);
+        mapping.set(sourceId, identity.length === 1 ? row[identity[0]!] : rowKey(table, row));
         if (table === 'canvases') {
           const data = parsed(row.data, '画布');
           for (const node of data.nodes) if (typeof node.imageId === 'number') { const mapped = maps.get('images')?.get(node.imageId); if (mapped === undefined) fail('画布引用的图库图片未包含在数据包中'); node.imageId = mapped; }
@@ -464,11 +498,11 @@ export class DataTransfer {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const op of operations) if (!op.skipped) {
-        const { tags, ...imageRow } = op.row; const row = op.table === 'images' ? imageRow : op.row; const key = op.table === 'settings' ? 'key' : 'id';
+        const { tags, ...imageRow } = op.row; const row = op.table === 'images' ? imageRow : op.row; const identity = keyColumns(op.table);
         const keys = Object.keys(row);
         if (op.existing) {
-          const fields = keys.filter((column) => column !== key);
-          db.prepare(`UPDATE ${op.table} SET ${fields.map((column) => `${column}=?`).join(',')} WHERE ${key}=?`).run(...fields.map((column) => row[column] as SQLInputValue), row[key]);
+          const fields = keys.filter((column) => !identity.includes(column));
+          if (fields.length) db.prepare(`UPDATE ${op.table} SET ${fields.map((column) => `${column}=?`).join(',')} WHERE ${identity.map(key => `${key}=?`).join(' AND ')}`).run(...fields.map((column) => row[column] as SQLInputValue), ...identity.map(key => row[key] as SQLInputValue));
         } else db.prepare(`INSERT INTO ${op.table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((column) => row[column] as SQLInputValue));
         if (op.table === 'images') {
           db.prepare('DELETE FROM image_tags WHERE image_id=?').run(row.id);
