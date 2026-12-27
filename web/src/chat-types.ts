@@ -1,3 +1,5 @@
+export const CHAT_ATTACHMENTS_MAX = 4;
+
 export interface ChatConversationSummary {
   id: string;
   title: string;
@@ -14,10 +16,26 @@ export interface ChatConversationSummary {
 export type ChatMessageRole = 'user' | 'assistant';
 export type ChatMessageStatus = 'done' | 'generating' | 'failed';
 
+export interface ChatMessageImage {
+  /** 服务端保存的 PNG 快照文件名；本地乐观消息使用 dataUrl 预览 */
+  file?: string;
+  name: string;
+  width?: number;
+  height?: number;
+  dataUrl?: string;
+}
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  dataUrl: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatMessageRole;
   content: string;
+  images: ChatMessageImage[];
   status: ChatMessageStatus;
   error: string;
   createdAt: string;

@@ -39,10 +39,14 @@ const protocols = new Set(['openai-compatible', 'glm', 'deepseek', 'ollama']);
 const operations = new Set(['optimize', 'translate', 'generate', 'reverse']);
 const purposes = ['text', 'vision', 'translate', 'optimize', 'generate'] as const;
 const CHAT_TITLE_DEFAULT = '新对话';
-const CHAT_SYSTEM_PROMPT = '你是 Lumina Studio 的 AI 助手，帮助用户进行图像创作相关的对话、提示词优化与翻译、创意构思和一般问答。请使用与用户相同的语言回答，表达清晰、简洁，可使用简单的列表，避免冗长客套。不要虚构已经执行的操作或工具结果。';
+const CHAT_SYSTEM_PROMPT = '你是 Lumina Studio 的 AI 助手，帮助用户进行图像创作相关的对话、提示词优化与翻译、创意构思、图片反推和一般问答。请使用与用户相同的语言回答，表达清晰、简洁，可使用简单的列表，避免冗长客套。不要虚构已经执行的操作或工具结果。当用户发送图片时，请根据图片中实际可见的主体、场景、构图、色彩、光线和风格进行分析或反推提示词；不确定的细节不要当作事实，不能声称恢复原始提示词、种子、模型或 LoRA。';
 const CHAT_MESSAGE_MAX = 20000;
 const CHAT_HISTORY_LIMIT = 40;
 const CHAT_HISTORY_CHARS = 28000;
+const CHAT_IMAGES_MAX = 4;
+const CHAT_HISTORY_IMAGE_LIMIT = 6;
+const CHAT_IMAGE_DEFAULT_PROMPT = '请分析这张图片，并反推为可直接用于生图的提示词；如果画面有多个主体或复杂场景，请分点说明。';
+const CHAT_IMAGE_TITLE = '图片反推';
 export const LLM_PRESETS = {
   'openai-compatible': { baseUrl: 'https://api.openai.com', apiPrefix: '/v1' },
   glm: { baseUrl: 'https://open.bigmodel.cn', apiPrefix: '/api/paas/v4' },
@@ -399,19 +403,52 @@ export class LlmService {
     if (!clean) return CHAT_TITLE_DEFAULT;
     return clean.length > 24 ? clean.slice(0, 24) + '…' : clean;
   }
+  private chatImages(raw: unknown): Row[] {
+    const list = Array.isArray(raw) ? raw : json<unknown[]>(raw, []);
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((item) => {
+      if (!item || typeof item !== 'object') return [];
+      const value = item as Row;
+      const file = String(value.file ?? '');
+      if (!/^[a-f0-9]{64}\.png$/.test(file)) return [];
+      return [{ file, name: String(value.name ?? '图片').slice(0, 120), width: Number(value.width) || 0, height: Number(value.height) || 0 }];
+    });
+  }
   private chatSummary(row: Row) {
     const connection = this.db.prepare('SELECT name FROM llm_connections WHERE id=?').get(row.connection_id) as Row | undefined;
-    const last = this.db.prepare("SELECT content FROM chat_messages WHERE conversation_id=? AND content!='' ORDER BY rowid DESC LIMIT 1").get(row.id) as Row | undefined;
+    const last = this.db.prepare("SELECT content,images FROM chat_messages WHERE conversation_id=? AND (content!='' OR images NOT IN ('','[]')) ORDER BY rowid DESC LIMIT 1").get(row.id) as Row | undefined;
     const generating = Boolean(this.db.prepare("SELECT 1 AS busy FROM chat_messages WHERE conversation_id=? AND status='generating' LIMIT 1").get(row.id));
     const count = this.db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id=?').get(row.id) as Row;
+    const lastText = String(last?.content ?? '').replace(/[#*`>\-\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const preview = lastText ? lastText.slice(0, 80) : (last && this.chatImages(last.images).length ? '发送了图片' : '');
     return {
       id: row.id, title: row.title, connectionId: row.connection_id, connectionName: connection?.name ?? '', modelId: row.model_id,
-      preview: String(last?.content ?? '').replace(/[#*`>\-\s]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80),
-      messageCount: Number(count?.n ?? 0), generating, createdAt: row.created_at, updatedAt: row.updated_at,
+      preview, messageCount: Number(count?.n ?? 0), generating, createdAt: row.created_at, updatedAt: row.updated_at,
     };
   }
   private chatMessage(row: Row) {
-    return { id: row.id, role: row.role, content: row.content, status: row.status, error: row.error, createdAt: row.created_at };
+    return { id: row.id, role: row.role, content: row.content, images: this.chatImages(row.images), status: row.status, error: row.error, createdAt: row.created_at };
+  }
+  private chatModelMessage(protocol: string, role: string, text: string, images: Row[] = []): Row {
+    if (!images.length) return { role, content: text };
+    const files = images.map((image) => {
+      const file = String(image.file ?? '');
+      if (!/^[a-f0-9]{64}\.png$/.test(file)) throw new LlmError(400, '图片快照无效，请重新上传');
+      const full = path.join(this.mediaDir, file);
+      if (!fs.existsSync(full)) throw new LlmError(400, '图片快照已丢失，请重新上传');
+      return fs.readFileSync(full);
+    });
+    if (protocol === 'ollama') return { role, content: text, images: files.map(buffer => buffer.toString('base64')) };
+    const content: Row[] = [];
+    if (text) content.push({ type: 'text', text });
+    for (const buffer of files) content.push({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + buffer.toString('base64') } });
+    return { role, content };
+  }
+  chatImageFile(file: string) {
+    if (!/^[a-f0-9]{64}\.png$/.test(file)) throw new LlmError(404, '图片不存在');
+    const full = path.join(this.mediaDir, file);
+    if (!fs.existsSync(full)) throw new LlmError(404, '图片不存在');
+    return full;
   }
   private conversationRow(id: string) {
     const row = this.db.prepare('SELECT * FROM chat_conversations WHERE id=?').get(id) as Row | undefined;
@@ -586,35 +623,73 @@ export class LlmService {
   async sendChatMessage(id: string, body: Row, res: ExpressResponse) {
     const conv = this.conversationRow(id);
     if (this.activeChats.has(id)) throw new LlmError(409, '该对话正在回复中，请稍候');
+    const rawImages: unknown[] = body.images === undefined || body.images === null ? [] : body.images;
+    if (!Array.isArray(rawImages)) throw new LlmError(400, '图片参数格式错误');
+    if (rawImages.length > CHAT_IMAGES_MAX) throw new LlmError(400, `每条消息最多添加 ${CHAT_IMAGES_MAX} 张图片`);
     const content = String(body.content ?? '').trim();
-    if (!content) throw new LlmError(400, '请输入消息内容');
+    if (!content && !rawImages.length) throw new LlmError(400, '请输入消息内容或添加图片');
     if (content.length > CHAT_MESSAGE_MAX) throw new LlmError(400, `消息过长（最多 ${CHAT_MESSAGE_MAX} 字）`);
     const { connection, model } = this.validateChatTarget(conv.connection_id, conv.model_id);
+    if (rawImages.length && model.vision === 'unsupported') throw new LlmError(400, '当前模型不支持图片输入，请切换支持视觉的模型');
     this.assertCredentials(connection);
 
-    const rows = this.db.prepare('SELECT role,content,status FROM chat_messages WHERE conversation_id=? ORDER BY rowid').all(id) as Row[];
+    // 图片在发送前统一归一化为最长边 2048 的 PNG 快照，会话消息只保存快照文件名与展示名。
+    const imageSnapshots: Row[] = [];
+    for (const item of rawImages) {
+      const source = typeof item === 'string' ? { dataUrl: item } : (item && typeof item === 'object' ? item as Row : null);
+      const dataUrl = String(source?.dataUrl ?? '');
+      if (!dataUrl) throw new LlmError(400, '图片数据不完整，请重新选择图片');
+      const snapshot = await this.imageSnapshot({ dataUrl });
+      const name = String(source?.name ?? '图片').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) || '图片';
+      imageSnapshots.push({ file: snapshot.file, name, width: snapshot.width, height: snapshot.height });
+    }
+    if (imageSnapshots.length && this.activeChats.has(id)) throw new LlmError(409, '该对话正在回复中，请稍候');
+
+    const rows = this.db.prepare('SELECT role,content,status,images FROM chat_messages WHERE conversation_id=? ORDER BY rowid').all(id) as Row[];
     const history: Row[] = [];
     let budget = CHAT_HISTORY_CHARS;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       const r = rows[i]!;
-      if (r.status !== 'done' || !String(r.content ?? '').trim()) continue;
-      const text = String(r.content).trim();
+      if (r.status !== 'done') continue;
+      const text = String(r.content ?? '').trim();
+      const images = this.chatImages(r.images);
+      if (!text && !images.length) continue;
       if (history.length >= CHAT_HISTORY_LIMIT || text.length > budget) break;
-      history.unshift({ role: r.role === 'assistant' ? 'assistant' : 'user', content: text });
+      history.unshift({ role: r.role === 'assistant' ? 'assistant' : 'user', content: text, images });
       budget -= text.length;
     }
-    const messages: Row[] = [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...history, { role: 'user', content }];
+    const protocol = String(connection.protocol);
+    const remainingHistoryImages = Math.max(0, CHAT_HISTORY_IMAGE_LIMIT - imageSnapshots.length);
+    const historyImageCounts = new Array<number>(history.length).fill(0);
+    let imageBudget = remainingHistoryImages;
+    for (let i = history.length - 1; i >= 0 && imageBudget > 0; i -= 1) {
+      const images = history[i]!.images as Row[];
+      const take = Math.min(images.length, imageBudget);
+      historyImageCounts[i] = take;
+      imageBudget -= take;
+    }
+    const modelMessages: Row[] = [{ role: 'system', content: CHAT_SYSTEM_PROMPT }];
+    for (let i = 0; i < history.length; i += 1) {
+      const entry = history[i]!;
+      const images = (entry.images as Row[]).slice(0, historyImageCounts[i]!);
+      const text = String(entry.content || '') || (images.length ? CHAT_IMAGE_DEFAULT_PROMPT : '');
+      if (!text && !images.length) continue;
+      modelMessages.push(this.chatModelMessage(protocol, String(entry.role), text, images));
+    }
+    const userText = content || (imageSnapshots.length ? CHAT_IMAGE_DEFAULT_PROMPT : '');
+    modelMessages.push(this.chatModelMessage(protocol, 'user', userText, imageSnapshots));
 
     const now = stamp();
     const userId = uid('cm_'), assistantId = uid('cm_');
-    const nextTitle = conv.title === CHAT_TITLE_DEFAULT || !String(conv.title).trim() ? this.chatTitleFrom(content) : conv.title;
-    this.db.prepare('INSERT INTO chat_messages(id,conversation_id,role,content,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-      .run(userId, id, 'user', content, 'done', '', now, now);
-    this.db.prepare('INSERT INTO chat_messages(id,conversation_id,role,content,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-      .run(assistantId, id, 'assistant', '', 'generating', '', now, now);
+    const nextTitle = conv.title === CHAT_TITLE_DEFAULT || !String(conv.title).trim() ? (content ? this.chatTitleFrom(content) : CHAT_IMAGE_TITLE) : conv.title;
+    const imagesJson = JSON.stringify(imageSnapshots);
+    this.db.prepare('INSERT INTO chat_messages(id,conversation_id,role,content,images,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(userId, id, 'user', content, imagesJson, 'done', '', now, now);
+    this.db.prepare('INSERT INTO chat_messages(id,conversation_id,role,content,images,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(assistantId, id, 'assistant', '', '[]', 'generating', '', now, now);
     this.db.prepare('UPDATE chat_conversations SET title=?,updated_at=? WHERE id=?').run(nextTitle, now, id);
-    const userMessage = { id: userId, role: 'user', content, status: 'done', error: '', createdAt: now };
-    const assistantMessage = { id: assistantId, role: 'assistant', content: '', status: 'generating', error: '', createdAt: now };
+    const userMessage = { id: userId, role: 'user', content, images: imageSnapshots, status: 'done', error: '', createdAt: now };
+    const assistantMessage = { id: assistantId, role: 'assistant', content: '', images: [], status: 'generating', error: '', createdAt: now };
 
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -648,7 +723,7 @@ export class LlmService {
     let finalStatus: 'done' | 'failed' = 'done';
     let finalError = '';
     try {
-      const text = await this.streamChatCompletion(connection, model.id, messages, controller.signal, (chunk) => {
+      const text = await this.streamChatCompletion(connection, model.id, modelMessages, controller.signal, (chunk) => {
         full += chunk; persist(); write('delta', { text: chunk });
       });
       full = text;
@@ -671,7 +746,7 @@ export class LlmService {
       this.db.prepare('UPDATE chat_conversations SET updated_at=? WHERE id=?').run(finished, id);
       summaryAfter = refreshSummary();
     } catch { /* 对话可能在流式输出期间被删除 */ }
-    const finalMessage = { id: assistantId, role: 'assistant', content: full, status: finalStatus, error: finalStatus === 'failed' ? finalError : '', createdAt: now };
+    const finalMessage = { id: assistantId, role: 'assistant', content: full, images: [], status: finalStatus, error: finalStatus === 'failed' ? finalError : '', createdAt: now };
     if (finalStatus === 'done') {
       this.markChatModelAvailable(connection, model.id);
       write('done', { conversation: summaryAfter, assistantMessage: finalMessage });
@@ -723,5 +798,9 @@ export function registerLlm(app: Express, options: LlmOptions) {
   app.patch('/api/chat/conversations/:id', wrap((req, res) => res.json({ item: service.updateConversation(String(req.params.id), req.body ?? {}) })));
   app.delete('/api/chat/conversations/:id', wrap((req, res) => res.json(service.deleteConversation(String(req.params.id)))));
   app.post('/api/chat/conversations/:id/messages', wrap((req, res) => service.sendChatMessage(String(req.params.id), req.body ?? {}, res)));
+  app.get('/api/chat/images/:file', wrap((req, res) => {
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.sendFile(service.chatImageFile(String(req.params.file)), { dotfiles: 'allow' });
+  }));
   return service;
 }

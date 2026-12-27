@@ -37,10 +37,15 @@ export function initializeLlmSchema(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS idx_chat_conversations_updated ON chat_conversations(updated_at DESC);
     CREATE TABLE IF NOT EXISTS chat_messages (
       id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL,role TEXT NOT NULL,content TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'done',error TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL
+      images TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'done',error TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id,created_at);
   `);
+  const chatMessageColumns = db.prepare('PRAGMA table_info(chat_messages)').all() as { name: string }[];
+  if (!chatMessageColumns.some(column => column.name === 'images')) {
+    db.exec("ALTER TABLE chat_messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]'");
+  }
   const columns = db.prepare('PRAGMA table_info(llm_connections)').all() as { name: string }[];
   if (!columns.some(column => column.name === 'allow_no_key')) {
     db.exec('ALTER TABLE llm_connections ADD COLUMN allow_no_key INTEGER NOT NULL DEFAULT 0');

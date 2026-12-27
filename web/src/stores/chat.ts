@@ -1,16 +1,19 @@
 import { defineStore } from 'pinia';
 import { computed, reactive, ref } from 'vue';
-import { del, get, patch, post } from '@/api';
+import { del, fileToDataUrl, get, patch, post } from '@/api';
 import type { LlmConnection, LlmDefaults } from '@/llm-types';
-import type { ChatConversationDetail, ChatConversationSummary, ChatMessage, ChatModelGroup } from '@/chat-types';
+import { CHAT_ATTACHMENTS_MAX, type ChatAttachment, type ChatConversationDetail, type ChatConversationSummary, type ChatMessage, type ChatModelGroup } from '@/chat-types';
 import { createSseDecoder } from '@/chat-sse';
 
 const OPEN_KEY = 'lumina.chat.open';
 const ACTIVE_KEY = 'lumina.chat.active';
 const EMPTY_PREFS: LlmDefaults = { text: null, vision: null, concurrency: 2 };
+const ATTACHMENT_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 interface ChatRuntime {
   messages: ChatMessage[];
+  attachments: ChatAttachment[];
   draft: string;
   loaded: boolean;
   loading: boolean;
@@ -26,7 +29,7 @@ function readActive(): string | null { try { return localStorage.getItem(ACTIVE_
 function writeActive(id: string | null) { try { if (id) localStorage.setItem(ACTIVE_KEY, id); else localStorage.removeItem(ACTIVE_KEY); } catch { /* ignore */ } }
 
 function newRuntime(): ChatRuntime {
-  return { messages: [], draft: '', loaded: false, loading: false, streaming: false, error: '', controller: null, refreshTimer: null };
+  return { messages: [], attachments: [], draft: '', loaded: false, loading: false, streaming: false, error: '', controller: null, refreshTimer: null };
 }
 
 export const useChatStore = defineStore('chat', () => {
@@ -83,6 +86,17 @@ export const useChatStore = defineStore('chat', () => {
     const conversation = activeConversation.value;
     return Boolean(conversation && isBindingAvailable(conversation.connectionId, conversation.modelId));
   });
+  const activeModel = computed(() => {
+    const conversation = activeConversation.value;
+    if (!conversation) return null;
+    for (const group of modelGroups.value) {
+      if (group.connectionId !== conversation.connectionId) continue;
+      const model = group.models.find(item => item.id === conversation.modelId);
+      if (model) return model;
+    }
+    return null;
+  });
+  const activeModelVisionAllowed = computed(() => Boolean(activeModel.value && activeModel.value.vision !== 'unsupported'));
 
   function isBindingAvailable(connectionId: string, modelId: string): boolean {
     return modelGroups.value.some(group => group.connectionId === connectionId && group.models.some(model => model.id === modelId));
@@ -145,7 +159,7 @@ export const useChatStore = defineStore('chat', () => {
     try {
       const data = await get<{ item: ChatConversationDetail }>(`/api/chat/conversations/${id}`);
       const { messages, ...summary } = data.item;
-      runtime.messages = messages || [];
+      runtime.messages = (messages || []).map(message => ({ ...message, images: message.images || [] }));
       runtime.loaded = true;
       runtime.error = '';
       upsertSummary(summary);
@@ -165,6 +179,7 @@ export const useChatStore = defineStore('chat', () => {
     writeActive(item.id);
     const runtime = ensureRuntime(item.id);
     runtime.messages = [];
+    runtime.attachments = [];
     runtime.loaded = true;
     runtime.loading = false;
     runtime.streaming = false;
@@ -276,6 +291,59 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function renameConversation(id: string, title: string): Promise<{ ok: boolean; error?: string; item?: ChatConversationSummary }> {
+    const value = String(title).replace(/\s+/g, ' ').trim();
+    if (!value) return { ok: false, error: '对话标题不能为空' };
+    if (value.length > 80) return { ok: false, error: '对话标题不能超过 80 个字符' };
+    const existing = conversations.value.find(item => item.id === id);
+    if (!existing) return { ok: false, error: '对话不存在或已删除' };
+    if (existing.title === value) return { ok: true, item: existing };
+    try {
+      const data = await patch<{ item: ChatConversationSummary }>(`/api/chat/conversations/${id}`, { title: value });
+      upsertSummary(data.item);
+      return { ok: true, item: data.item };
+    } catch (error: any) {
+      return { ok: false, error: error?.message || '修改标题失败' };
+    }
+  }
+
+  async function addImageFiles(files: File[], options: { pasted?: boolean } = {}): Promise<{ ok: boolean; added: number; error?: string }> {
+    const conversation = activeConversation.value;
+    if (!conversation) return { ok: false, added: 0, error: '请先新建对话' };
+    const runtime = ensureRuntime(conversation.id);
+    if (!runtime.loaded) return { ok: false, added: 0, error: '对话仍在加载，请稍候' };
+    if (!activeModelVisionAllowed.value) return { ok: false, added: 0, error: '当前模型不支持图片输入，请先切换支持视觉的模型' };
+    const list = files.filter(Boolean);
+    if (!list.length) return { ok: true, added: 0 };
+    if (runtime.attachments.length + list.length > CHAT_ATTACHMENTS_MAX) return { ok: false, added: 0, error: `每条消息最多添加 ${CHAT_ATTACHMENTS_MAX} 张图片` };
+    for (const file of list) {
+      if (!ATTACHMENT_TYPES.has(file.type)) return { ok: false, added: 0, error: '仅支持 PNG、JPEG、WebP 或 GIF 图片' };
+      if (!file.size) return { ok: false, added: 0, error: '图片内容为空' };
+      if (file.size > MAX_ATTACHMENT_BYTES) return { ok: false, added: 0, error: '单张图片不能超过 20 MB' };
+    }
+    try {
+      const added = await Promise.all(list.map(async (file, index) => ({
+        id: `att_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 8)}`,
+        name: (file.name || (options.pasted ? '粘贴图片' : '图片')).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) || '图片',
+        dataUrl: await fileToDataUrl(file),
+      })));
+      if (!conversations.value.some(item => item.id === conversation.id)) return { ok: false, added: 0, error: '对话已删除，图片未添加' };
+      const target = ensureRuntime(conversation.id);
+      if (target.attachments.length + added.length > CHAT_ATTACHMENTS_MAX) return { ok: false, added: 0, error: `每条消息最多添加 ${CHAT_ATTACHMENTS_MAX} 张图片` };
+      target.attachments.push(...added);
+      return { ok: true, added: added.length };
+    } catch {
+      return { ok: false, added: 0, error: '读取图片失败，请重试' };
+    }
+  }
+
+  function removeAttachment(id: string) {
+    const conversation = activeConversation.value;
+    if (!conversation) return;
+    const runtime = ensureRuntime(conversation.id);
+    runtime.attachments = runtime.attachments.filter(item => item.id !== id);
+  }
+
   function setDraft(value: string) {
     if (!activeId.value) return;
     ensureRuntime(activeId.value).draft = value;
@@ -295,17 +363,20 @@ export const useChatStore = defineStore('chat', () => {
     const runtime = ensureRuntime(conversation.id);
     if (runtime.streaming) return { ok: false, error: '正在回复中，请稍候' };
     if (!runtime.loaded) return { ok: false, error: '对话仍在加载，请稍候' };
+    const attachments = runtime.attachments.slice();
     const content = String(contentOverride ?? runtime.draft ?? '').trim();
-    if (!content) return { ok: false, error: '请输入消息内容' };
+    if (!content && !attachments.length) return { ok: false, error: '请输入消息内容或添加图片' };
     if (!isBindingAvailable(conversation.connectionId, conversation.modelId)) return { ok: false, error: '当前模型不可用，请先切换到已启用的模型' };
+    if (attachments.length && !activeModelVisionAllowed.value) return { ok: false, error: '当前模型不支持图片输入，请先切换支持视觉的模型' };
 
     const localUserId = `local_u_${Date.now()}`;
     const localAssistantId = `local_a_${Date.now()}`;
     const nowIso = new Date().toISOString();
     runtime.error = '';
     runtime.draft = '';
-    runtime.messages.push({ id: localUserId, role: 'user', content, status: 'done', error: '', createdAt: nowIso });
-    runtime.messages.push({ id: localAssistantId, role: 'assistant', content: '', status: 'generating', error: '', createdAt: nowIso });
+    runtime.attachments = [];
+    runtime.messages.push({ id: localUserId, role: 'user', content, images: attachments.map(item => ({ name: item.name, dataUrl: item.dataUrl })), status: 'done', error: '', createdAt: nowIso });
+    runtime.messages.push({ id: localAssistantId, role: 'assistant', content: '', images: [], status: 'generating', error: '', createdAt: nowIso });
     runtime.streaming = true;
     const controller = new AbortController();
     runtime.controller = controller;
@@ -316,7 +387,7 @@ export const useChatStore = defineStore('chat', () => {
       const response = await fetch(`/api/chat/conversations/${conversation.id}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, ...(attachments.length ? { images: attachments.map(item => ({ dataUrl: item.dataUrl, name: item.name })) } : {}) }),
         signal: controller.signal,
       });
       if (!response.ok) {
@@ -383,6 +454,7 @@ export const useChatStore = defineStore('chat', () => {
         if (!metaReceived) {
           current.messages = current.messages.filter(message => message.id !== localUserId && message.id !== localAssistantId);
           if (!current.draft) current.draft = content;
+          if (!current.attachments.length) current.attachments = attachments;
           if (!aborted) current.error = error?.message || '发送失败，请检查 LLM 服务配置';
         } else {
           const message = current.messages.find(item => item.id === assistantId);
@@ -407,8 +479,8 @@ export const useChatStore = defineStore('chat', () => {
 
   return {
     open, conversations, activeId, runtimes, connections, preferences, connectionsLoaded, loadingList, creating, listError,
-    activeConversation, activeRuntime, modelGroups, totalModelCount, resolvedDefaultBinding, activeBindingAvailable,
+    activeConversation, activeRuntime, activeModel, activeModelVisionAllowed, modelGroups, totalModelCount, resolvedDefaultBinding, activeBindingAvailable,
     isBindingAvailable, isConversationBusy, refreshConnections, syncOnOpen, selectConversation, loadConversation, newConversation,
-    deleteConversation, selectModel, setDraft, clearError, stopMessage, sendMessage, openDrawer, closeDrawer, toggleDrawer,
+    deleteConversation, selectModel, renameConversation, addImageFiles, removeAttachment, setDraft, clearError, stopMessage, sendMessage, openDrawer, closeDrawer, toggleDrawer,
   };
 });
