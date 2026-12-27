@@ -45,12 +45,14 @@
       </template>
       <template #footer><div v-if="detail" class="reference-actions">
         <n-button v-if="!detail.deletedAt" size="small" :disabled="detail.missing" type="primary" @click="useAsset(detail); detailVisible = false">{{ selectable ? '选择参考图' : '带入创作' }}</n-button>
+        <n-button v-if="!selectable && !detail.deletedAt" size="small" :disabled="detail.missing" secondary @click="openReverse(detail)">反推提示词</n-button>
         <n-button v-if="detail.missing && /^https?:\/\//i.test(detail.sourceUrl)" size="small" :loading="caching === detail.id" @click="cacheAsset(detail)">重新缓存</n-button>
         <n-button size="small" secondary @click="change(detail, { favorite: !detail.favorite })">{{ detail.favorite ? '取消常用' : '设为常用' }}</n-button>
         <n-button v-if="!selectable" size="small" secondary :type="detail.deletedAt ? 'primary' : 'error'" @click="change(detail, { trash: !detail.deletedAt }); detailVisible = false">{{ detail.deletedAt ? '恢复参考图' : '移入回收站' }}</n-button>
         <n-button size="small" @click="detailVisible = false">关闭</n-button>
       </div></template>
     </n-modal>
+    <PromptAssistantModal v-model:show="reverseShow" operation="reverse" :image="reverseImage" @apply="applyReverse" />
   </section>
 </template>
 
@@ -61,9 +63,14 @@ import { useMessage } from 'naive-ui';
 import { get, post, patch, fileToDataUrl } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ReferenceAsset, RefItem } from '@/types';
+import type { LlmImageInput } from '@/llm-types';
+import PromptAssistantModal from './PromptAssistantModal.vue';
 const props = withDefaults(defineProps<{ selectable?: boolean; max?: number; initialFilter?: string; existing?: RefItem[] }>(), { selectable: false, max: 6, initialFilter: 'all', existing: () => [] });
 const emit = defineEmits<{ select: [refs: RefItem[]] }>();
 const router = useRouter(); const studio = useStudioStore(); const msg = useMessage();
+const reverseShow = ref(false), reverseImage = ref<LlmImageInput | null>(null);
+function openReverse(asset: ReferenceAsset) { reverseImage.value = { ...toRef(asset) }; detailVisible.value = false; reverseShow.value = true; }
+async function applyReverse(prompt: string, _original: string, image?: LlmImageInput) { let refs: RefItem[] = []; if (image) { try { const response = await post<{ ref: RefItem }>('/api/references', image.dataUrl ? { data: image.dataUrl, name: image.name } : { ref: image }); refs = [response.ref]; } catch (failure: any) { msg.error(`参考图添加失败：${failure.message}，提示词仍可使用`); } } studio.sendToCreate({ prompt, ...(refs.length ? { refs } : {}) }); router.push('/create'); }
 const tabs = props.selectable ? [{ value: 'favorite', label: '常用' }, { value: 'recent', label: '最近使用' }, { value: 'all', label: '全部参考图' }] : [{ value: 'all', label: '全部' }, { value: 'recent', label: '最近使用' }, { value: 'favorite', label: '常用' }, { value: 'trash', label: '回收站' }];
 const filter = ref(props.initialFilter); const search = ref(''); const items = ref<ReferenceAsset[]>([]); const total = ref(0); const hasMore = ref(false); const loading = ref(false);
 const selected = ref<RefItem[]>([]); const fileInput = ref<HTMLInputElement | null>(null); const uploading = ref(false); const saving = ref(false);

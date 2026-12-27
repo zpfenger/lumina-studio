@@ -6,6 +6,8 @@
         <span>提示词中心</span>
       </div>
       <div class="header-ops">
+        <n-button v-if="tab === 'templates'" size="small" secondary @click="openAssistant('generate')">AI 生成提示词</n-button>
+        <n-button v-if="tab === 'templates'" size="small" secondary @click="openAssistant('reverse')">从图片反推</n-button>
         <n-button v-if="tab === 'sources'" size="small" secondary @click="openSourceEditor()">
           <template #icon><Plus :size="14" /></template>新增来源
         </n-button>
@@ -33,6 +35,8 @@
         </n-input>
         <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="loadPrompts()" />
         <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; loadPrompts()"><Star :size="12" />我的收藏</button>
+        <n-button size="small" secondary :disabled="!prompts.length" @click="selectVisiblePrompts">{{ selectedPromptIds.size === prompts.length && prompts.length ? '取消本页选择' : '选择已显示' }}</n-button>
+        <n-button size="small" secondary :disabled="!selectedPrompts.length" @click="bulkTranslationShow = true">翻译所选 ({{ selectedPrompts.length }})</n-button>
         <span class="prompt-sort-hint">创建时间 · 最新在前</span>
       </div>
       <div v-if="categories.length" class="category-bar">
@@ -74,6 +78,7 @@
               <span v-if="p.images.length > 1" class="image-count">{{ p.images.length }} 张图片</span>
             </button>
             <div class="tpl-top">
+              <n-checkbox :checked="selectedPromptIds.has(p.id)" :aria-label="`选择${p.title}`" @update:checked="(value: boolean) => togglePromptSelection(p.id, value)" />
               <div class="tpl-title-wrap">
                 <button class="tpl-title title-button" :title="p.title" @click="openDetail(p)">{{ p.title }}</button>
                 <n-tag v-if="p.category && p.category !== p.title" size="tiny" :bordered="false">{{ p.category }}</n-tag>
@@ -100,6 +105,7 @@
               <div class="tpl-ops">
                 <n-button size="tiny" type="primary" @click="useTemplate(p)">使用</n-button>
                 <n-button size="tiny" secondary @click="openDetail(p)">详情</n-button>
+                <n-button size="tiny" secondary @click="openAssistant('translate', p)">翻译中文</n-button>
                 <n-button size="tiny" secondary @click="openEditor(p)">编辑</n-button>
                 <n-button size="tiny" secondary @click="openVersions(p)">版本</n-button>
                 <n-button size="tiny" secondary title="复制提示词内容" @click="copy(p.content)">复制</n-button>
@@ -296,10 +302,19 @@
         <div v-if="detailPrompt.images?.length" class="detail-images"><img v-for="(image, i) in detailPrompt.images" :key="`${image}-${i}`" :src="image" :alt="`${detailPrompt.title} · ${i + 1}`" loading="lazy" @error="onImageError" /></div>
         <div class="detail-meta"><n-tag v-if="detailPrompt.category" size="small" :bordered="false">{{ detailPrompt.category }}</n-tag><span>{{ detailPrompt.sourceName || '个人提示词' }}</span><span v-if="detailPrompt.author">{{ detailPrompt.author }}</span><span v-if="detailPrompt.localEdited">已本地编辑</span><a v-if="safeExternalUrl(detailPrompt.sourceUrl)" :href="safeExternalUrl(detailPrompt.sourceUrl)" target="_blank" rel="noopener noreferrer">查看原始来源<ExternalLink :size="12" /></a></div>
         <div class="detail-meta"><time :datetime="detailPrompt.created_at">创建于 {{ fmtTime(detailPrompt.created_at) }}</time></div>
-        <div class="detail-content">{{ detailPrompt.content }}</div>
+        <div class="translation-tools">
+          <n-button size="small" :type="detailLanguage === 'original' ? 'primary' : 'default'" secondary @click="detailLanguage = 'original'">原文</n-button>
+          <n-button size="small" :type="detailLanguage === 'zh' ? 'primary' : 'default'" secondary :disabled="!chineseTranslation" @click="detailLanguage = 'zh'">中文译文</n-button>
+          <n-button size="small" secondary @click="openAssistant('translate', detailPrompt)">{{ chineseTranslation ? '重新翻译' : '翻译为中文' }}</n-button>
+          <span v-if="translationsLoading" class="muted-3">加载译文…</span>
+          <span v-if="translationsError" class="inline-error">{{ translationsError }}</span>
+        </div>
+        <n-alert v-if="detailLanguage === 'zh' && chineseTranslation?.stale" type="warning">原文已更新，当前译文对应旧版本，可重新翻译。英文原文仍保留。</n-alert>
+        <div class="detail-content">{{ displayedDetailText }}</div>
+        <div v-if="detailLanguage === 'zh' && chineseTranslation" class="detail-meta"><span>译文模型：{{ chineseTranslation.modelId }}</span><time :datetime="chineseTranslation.updatedAt">翻译于 {{ fmtTime(chineseTranslation.updatedAt) }}</time></div>
         <div v-if="detailPrompt.negative" class="detail-negative"><b>负面提示词</b><div>{{ detailPrompt.negative }}</div></div>
       </div>
-      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · 更新于 {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(detailPrompt.content)">复制</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑</n-button><n-button size="small" type="primary" @click="useTemplate(detailPrompt)">带入创作</n-button></div></template>
+      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · 更新于 {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(displayedDetailText)">复制{{ detailLanguage === 'zh' ? '译文' : '原文' }}</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑原文</n-button><n-button size="small" type="primary" @click="useTemplate({ ...detailPrompt, content: displayedDetailText })">带入创作</n-button></div></template>
     </n-modal>
 
     <!-- 变量替换并带入创作 -->
@@ -397,6 +412,8 @@
       </div>
     </n-modal>
   </div>
+    <PromptAssistantModal v-model:show="assistantShow" :operation="assistantOperation" :text="assistantTarget?.content || ''" :prompt-id="assistantOperation === 'translate' ? assistantTarget?.id : null" :category="assistantTarget?.category || category" @apply="applyAssistant" @saved="loadPrompts()" @completed="assistantCompleted" />
+    <BulkTranslationModal v-model:show="bulkTranslationShow" :prompts="selectedPrompts" @completed="detailPrompt && loadTranslations(detailPrompt.id)" />
 </template>
 
 <script setup lang="ts">
@@ -406,8 +423,11 @@ import { useMessage } from 'naive-ui';
 import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X, Pencil } from 'lucide-vue-next';
 import { get, post, patch, del, fmtTime, copyToClipboard, fileToDataUrl } from '@/api';
 import EmptyState from '@/components/EmptyState.vue';
+import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
+import BulkTranslationModal from '@/components/BulkTranslationModal.vue';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion, PromptSource } from '@/types';
+import type { LlmJob, PromptLocalization } from '@/llm-types';
 
 const studio = useStudioStore();
 const router = useRouter();
@@ -441,6 +461,16 @@ const imageUrl = ref('');
 const imagesUploading = ref(false);
 const detailPrompt = ref<PromptTemplate | null>(null);
 const detailShow = ref(false);
+const detailLanguage = ref<'original' | 'zh'>('original');
+const translations = ref<PromptLocalization[]>([]), translationsLoading = ref(false), translationsError = ref('');
+const chineseTranslation = computed(() => translations.value.find(item => item.language === 'zh'));
+const displayedDetailText = computed(() => detailLanguage.value === 'zh' && chineseTranslation.value ? chineseTranslation.value.content : detailPrompt.value?.content || '');
+const assistantShow = ref(false), assistantOperation = ref<'translate' | 'generate' | 'reverse'>('generate'), assistantTarget = ref<PromptTemplate | null>(null);
+let translationRequest = 0;
+const selectedPromptIds = ref(new Set<string>()), bulkTranslationShow = ref(false);
+const selectedPrompts = computed(() => prompts.value.filter(prompt => selectedPromptIds.value.has(prompt.id)).map(prompt => ({ id: prompt.id, title: prompt.title })));
+function togglePromptSelection(id: string, checked: boolean) { const next = new Set(selectedPromptIds.value); if (checked) next.add(id); else next.delete(id); selectedPromptIds.value = next; }
+function selectVisiblePrompts() { selectedPromptIds.value = prompts.value.every(prompt => selectedPromptIds.value.has(prompt.id)) ? new Set() : new Set(prompts.value.map(prompt => prompt.id)); }
 
 const varShow = ref(false);
 const activeTpl = ref<PromptTemplate | null>(null);
@@ -695,6 +725,7 @@ async function loadPrompts(append = false) {
     if (unmounted || sequence !== promptsRequest) return;
     const items = r.items || [];
     prompts.value = append ? [...prompts.value, ...items.filter((item) => !prompts.value.some((old) => old.id === item.id))] : items;
+    if (!append) selectedPromptIds.value = new Set([...selectedPromptIds.value].filter(id => items.some(prompt => prompt.id === id)));
     categories.value = r.categories || [];
     promptTotal.value = r.total ?? items.length;
     hasMore.value = Boolean(r.hasMore);
@@ -774,8 +805,25 @@ function openEditor(p?: PromptTemplate) {
 
 function openDetail(p: PromptTemplate) {
   detailPrompt.value = p;
+  detailLanguage.value = 'original';
+  translations.value = [];
   detailShow.value = true;
+  loadTranslations(p.id);
 }
+
+async function loadTranslations(id: string) {
+  const request = ++translationRequest; translationsLoading.value = true; translationsError.value = '';
+  try { const data = await get<{ items: PromptLocalization[] }>(`/api/prompts/${id}/translations`); if (request === translationRequest && detailPrompt.value?.id === id) translations.value = data.items; }
+  catch (failure: any) { if (request === translationRequest) translationsError.value = failure.message; }
+  finally { if (request === translationRequest) translationsLoading.value = false; }
+}
+function openAssistant(operation: 'translate' | 'generate' | 'reverse', target?: PromptTemplate) { assistantOperation.value = operation; assistantTarget.value = target || null; detailShow.value = false; assistantShow.value = true; }
+async function applyAssistant(content: string, _original: string, image?: import('@/llm-types').LlmImageInput) {
+  const target = assistantTarget.value;
+  if (target) useTemplate({ ...target, content });
+  else { let refs: import('@/types').RefItem[] = []; if (image) { try { const response = await post<{ ref: import('@/types').RefItem }>('/api/references', image.dataUrl ? { data: image.dataUrl, name: image.name } : { ref: image }); refs = [response.ref]; } catch (failure: any) { msg.error(`参考图添加失败：${failure.message}，提示词仍可使用`); } } studio.sendToCreate({ prompt: content, ...(refs.length ? { refs } : {}) }); router.push('/create'); }
+}
+function assistantCompleted(job: LlmJob) { if (job.operation === 'translate' && assistantTarget.value && detailPrompt.value?.id === assistantTarget.value.id) loadTranslations(assistantTarget.value.id); }
 
 function addImageUrl() {
   const url = safeExternalUrl(imageUrl.value.trim());
@@ -935,6 +983,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   unmounted = true;
+  translationRequest += 1;
   sourcesRequest += 1;
   promptsRequest += 1;
   clearTimeout(searchTimer);
@@ -1012,6 +1061,7 @@ onUnmounted(() => {
 .detail-negative { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #fb7185; white-space: pre-wrap; }
 .detail-ops { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .detail-ops > span { margin-right: auto; font-size: 11px; }
+.translation-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .cat-pills {
   display: flex;

@@ -202,6 +202,7 @@
             <template #icon><ImagePlus :size="14" /></template>
             用作参考图
           </n-button>
+          <n-button size="small" secondary :disabled="Boolean(detail.deletedAt)" @click="openReverse">反推提示词</n-button>
           <n-button size="small" secondary @click="sendCanvas">
             <template #icon><InfinityIcon :size="14" /></template>
             发送到画布
@@ -359,6 +360,7 @@
     </div>
     <div v-else class="detail-fallback" aria-hidden="true" />
   </n-modal>
+  <PromptAssistantModal v-model:show="reverseShow" operation="reverse" :image="reverseImage" @apply="applyReverse" />
 </template>
 
 <script setup lang="ts">
@@ -373,6 +375,8 @@ import {
 import { get, post, patch, fmtBytes, fmtDuration, fmtTime, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem } from '@/types';
+import type { LlmImageInput } from '@/llm-types';
+import PromptAssistantModal from './PromptAssistantModal.vue';
 
 const props = defineProps<{
   show: boolean;
@@ -397,6 +401,9 @@ const visible = computed({
 const studio = useStudioStore();
 const router = useRouter();
 const msg = useMessage();
+const reverseShow = ref(false), reverseImage = ref<LlmImageInput | null>(null);
+function openReverse() { if (!detail.value) return; reverseImage.value = { imageId: detail.value.id, kind: 'image', file: detail.value.file, url: detail.value.url, name: detail.value.file }; reverseShow.value = true; }
+async function applyReverse(prompt: string, _original: string, image?: LlmImageInput) { let refs: import('@/types').RefItem[] = []; if (image) { try { const response = await post<{ ref: import('@/types').RefItem }>('/api/references', image.dataUrl ? { data: image.dataUrl, name: image.name } : { ref: image }); refs = [response.ref]; } catch (failure: any) { msg.error(`参考图添加失败：${failure.message}，提示词仍可使用`); } } studio.sendToCreate({ prompt, ...(refs.length ? { refs } : {}) }); visible.value = false; router.push('/create'); }
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 8;
@@ -687,7 +694,7 @@ function toggleInfoPanel() {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (!visible.value) return;
+  if (!visible.value || reverseShow.value) return;
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return;
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); goPrev(); }

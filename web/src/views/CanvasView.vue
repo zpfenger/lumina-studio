@@ -873,6 +873,7 @@
       </section>
     </n-modal>
     <ReferencePickerModal v-model:show="showReferencePicker" :max="20" @select="addReferenceNodes" />
+    <PromptAssistantModal v-model:show="reverseShow" operation="reverse" :image="reverseImage" @apply="applyReverseToCanvas" />
   </div>
 </template>
 
@@ -894,6 +895,8 @@ import type {
 } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
+import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
+import type { LlmImageInput } from '@/llm-types';
 import GenerationChannels from '@/components/GenerationChannels.vue';
 import { channelFromEntry, channelEntryOptions, plannedChannelImages, newSubmissionKey, syncBatchTasks, validateGenerationChannel, type GenerationChannel, type GenerationBatch, type GenerationBatchItem } from '@/generation-channels';
 import { canvasBatchSummary, recoverCanvasBatch, reserveCanvasBatchLayout, legacyCanvasBatch } from '@/canvas-batches';
@@ -906,6 +909,34 @@ const router = useRouter();
 const msg = useMessage();
 const dialog = useDialog();
 const showReferencePicker = ref(false);
+const reverseShow = ref(false), reverseImage = ref<LlmImageInput | null>(null);
+let reverseCanvasId = '';
+function openReverse(node: CanvasNode) { reverseCanvasId = activeCanvasId.value; reverseImage.value = { imageId: node.imageId, assetId: node.referenceAssetId, kind: node.refKind || (node.imageId ? 'image' : 'ref'), file: node.file, url: node.url, name: node.title }; reverseShow.value = true; }
+async function applyReverseToCanvas(prompt: string, _original: string, image?: LlmImageInput) {
+  const canvasId = reverseCanvasId;
+  const targetId = nodes.value.find(node => node.type === 'prompt' && selectedIds.value.has(node.id))?.id;
+  let reference: RefItem | undefined;
+  if (image) {
+    try {
+      let source = image;
+      if (image.imageId && !image.file && !image.assetId) { const item = (await get<{ item: ImageItem }>(`/api/images/${image.imageId}`)).item; source = { ...image, kind: 'image', file: item.file, url: item.url, name: item.file }; }
+      reference = (await post<{ ref: RefItem }>('/api/references', source.dataUrl ? { data: source.dataUrl, name: source.name } : { ref: source })).ref;
+    } catch (failure: any) { msg.error(`参考图添加失败：${failure.message}，提示词仍可使用`); }
+  }
+  if (canvasId !== activeCanvasId.value) { studio.sendToCreate({ prompt, ...(reference ? { refs: [reference] } : {}) }); router.push('/create'); msg.info('画布已切换，反推提示词已带入创作'); return; }
+  const selected = targetId ? nodeById(targetId) : undefined;
+  const target = selected?.type === 'prompt' ? selected : addPromptNode([], undefined, false);
+  target.prompt = prompt;
+  if (reference) {
+    let referenceNode = nodes.value.find(node => node.type === 'image' && (Boolean(reference!.assetId && node.referenceAssetId === reference!.assetId) || Boolean(image?.imageId && node.imageId === image.imageId) || Boolean(reference!.file && node.file === reference!.file && (node.refKind || (node.imageId ? 'image' : 'ref')) === reference!.kind)));
+    if (!referenceNode) {
+      referenceNode = { id: nid('ref_'), type: 'image', x: target.x - 310, y: target.y, w: 230, h: 220, z: maxZ() + 1, file: reference.file, url: reference.url, thumb: reference.url, refKind: 'ref', referenceAssetId: reference.assetId, title: reference.name || reference.file };
+      nodes.value.push(referenceNode);
+    }
+    target.refNodeIds = [...new Set([...(target.refNodeIds || []), referenceNode.id])];
+  }
+  commitHistory(); msg.success(selected?.type === 'prompt' ? '反推提示词已应用到选中的生图节点' : '已创建包含反推提示词的生图节点');
+}
 
 const GROUP_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9', '#8b5cf6'];
 const NOTE_COLORS = [
@@ -1385,6 +1416,7 @@ const ctxMenuOptions = computed(() => {
   if (node.type === 'image') {
     if (node.imageId) opts.push({ label: '查看大图', key: 'view-detail' });
     opts.push({ label: '以此图创建生图节点', key: 'prompt-from-node' });
+    opts.push({ label: '反推提示词', key: 'reverse-prompt' });
     opts.push({ label: '还原原始比例', key: 'restore-ratio' });
     opts.push({ type: 'divider', key: 'd-img' });
   } else if (node.type === 'prompt') {
@@ -1497,6 +1529,7 @@ function onCtxMenuSelect(key: string) {
     if (key === 'view-detail' && node.imageId) openNodeDetail(node.imageId);
     else if (key === 'pick-template') openTemplatePicker(node);
     else if (key === 'prompt-from-node') addPromptNode([node]);
+    else if (key === 'reverse-prompt') openReverse(node);
     else if (key === 'restore-ratio') restoreImageNodeRatio(node);
     else if (key === 'duplicate-node') duplicateSelected();
     else if (key === 'bring-front') { bringToFront(node); commitHistory(); }
