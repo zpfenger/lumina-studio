@@ -38,6 +38,11 @@ const maxImageBytes = 20 * 1024 * 1024;
 const protocols = new Set(['openai-compatible', 'glm', 'deepseek', 'ollama']);
 const operations = new Set(['optimize', 'translate', 'generate', 'reverse']);
 const purposes = ['text', 'vision', 'translate', 'optimize', 'generate'] as const;
+const CHAT_TITLE_DEFAULT = '新对话';
+const CHAT_SYSTEM_PROMPT = '你是 Lumina Studio 的 AI 助手，帮助用户进行图像创作相关的对话、提示词优化与翻译、创意构思和一般问答。请使用与用户相同的语言回答，表达清晰、简洁，可使用简单的列表，避免冗长客套。不要虚构已经执行的操作或工具结果。';
+const CHAT_MESSAGE_MAX = 20000;
+const CHAT_HISTORY_LIMIT = 40;
+const CHAT_HISTORY_CHARS = 28000;
 export const LLM_PRESETS = {
   'openai-compatible': { baseUrl: 'https://api.openai.com', apiPrefix: '/v1' },
   glm: { baseUrl: 'https://open.bigmodel.cn', apiPrefix: '/api/paas/v4' },
@@ -76,6 +81,7 @@ export class LlmService {
   private readImage?: LlmOptions['readImage'];
   private broadcast: NonNullable<LlmOptions['broadcast']>;
   private running = new Map<string, { controller: AbortController; connectionId: string }>();
+  private activeChats = new Map<string, { controller: AbortController; connectionId: string }>();
   private enabled: boolean;
   private scheduled = false;
 
@@ -87,6 +93,7 @@ export class LlmService {
     fs.mkdirSync(this.mediaDir, { recursive: true });
     initializeLlmSchema(this.db);
     this.db.prepare("UPDATE llm_jobs SET status='failed',error='服务重启，LLM 调用中断；可手动重试',finished_at=? WHERE status='running'").run(stamp());
+    this.db.prepare("UPDATE chat_messages SET status='failed',error='回复已中断，请重新发送',updated_at=? WHERE status='generating'").run(stamp());
     this.schedule();
   }
 
@@ -137,6 +144,7 @@ export class LlmService {
   deleteConnection(id: string) {
     this.row(id);
     for (const r of this.db.prepare("SELECT id FROM llm_jobs WHERE connection_id=? AND status IN ('queued','running')").all(id) as Row[]) this.cancelJob(r.id);
+    for (const active of this.activeChats.values()) if (active.connectionId === id) active.controller.abort(new LlmError(409, 'LLM 服务已删除，回复中断'));
     this.db.prepare('DELETE FROM llm_models WHERE connection_id=?').run(id);
     this.db.prepare('DELETE FROM llm_connections WHERE id=?').run(id);
     const settings = this.preferences();
@@ -385,6 +393,295 @@ export class LlmService {
     if (!result.trim()) throw new LlmError(502, 'LLM 未返回文本内容，请检查模型是否支持对话');
     return result.trim();
   }
+  /* ------------------------------ AI 对话 ------------------------------ */
+  private chatTitleFrom(content: string) {
+    const clean = content.replace(/\s+/g, ' ').trim();
+    if (!clean) return CHAT_TITLE_DEFAULT;
+    return clean.length > 24 ? clean.slice(0, 24) + '…' : clean;
+  }
+  private chatSummary(row: Row) {
+    const connection = this.db.prepare('SELECT name FROM llm_connections WHERE id=?').get(row.connection_id) as Row | undefined;
+    const last = this.db.prepare("SELECT content FROM chat_messages WHERE conversation_id=? AND content!='' ORDER BY rowid DESC LIMIT 1").get(row.id) as Row | undefined;
+    const generating = Boolean(this.db.prepare("SELECT 1 AS busy FROM chat_messages WHERE conversation_id=? AND status='generating' LIMIT 1").get(row.id));
+    const count = this.db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id=?').get(row.id) as Row;
+    return {
+      id: row.id, title: row.title, connectionId: row.connection_id, connectionName: connection?.name ?? '', modelId: row.model_id,
+      preview: String(last?.content ?? '').replace(/[#*`>\-\s]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80),
+      messageCount: Number(count?.n ?? 0), generating, createdAt: row.created_at, updatedAt: row.updated_at,
+    };
+  }
+  private chatMessage(row: Row) {
+    return { id: row.id, role: row.role, content: row.content, status: row.status, error: row.error, createdAt: row.created_at };
+  }
+  private conversationRow(id: string) {
+    const row = this.db.prepare('SELECT * FROM chat_conversations WHERE id=?').get(id) as Row | undefined;
+    if (!row) throw new LlmError(404, '对话不存在或已删除');
+    return row;
+  }
+  private validateChatTarget(connectionId: string, modelId: string) {
+    const connection = this.row(connectionId);
+    if (!connection.enabled) throw new LlmError(400, '所选 LLM 服务已停用');
+    const model = this.models(connectionId).find(m => m.id === modelId);
+    if (!model) throw new LlmError(400, '模型未添加到该 LLM 服务');
+    if (model.text === 'unsupported') throw new LlmError(400, '该模型不支持文本对话，请选择其他模型');
+    return { connection, model };
+  }
+  private defaultChatBinding(): LlmModelBinding {
+    const prefs = this.preferences();
+    if (prefs.text) {
+      try { this.validateChatTarget(prefs.text.connectionId, prefs.text.modelId); return { connectionId: prefs.text.connectionId, modelId: prefs.text.modelId }; } catch { /* 默认模型已不可用时尝试其他已启用服务 */ }
+    }
+    for (const row of this.db.prepare('SELECT * FROM llm_connections WHERE enabled=1 ORDER BY created_at,id').all() as Row[]) {
+      const model = this.models(row.id).find(m => m.text !== 'unsupported');
+      if (model) return { connectionId: row.id, modelId: model.id };
+    }
+    throw new LlmError(400, '尚未配置可用的文本模型，请先到 设置 → LLM 服务 添加服务与模型');
+  }
+  listConversations() {
+    const rows = this.db.prepare('SELECT * FROM chat_conversations ORDER BY updated_at DESC, rowid DESC').all() as Row[];
+    return rows.map(row => this.chatSummary(row));
+  }
+  createConversation(body: Row) {
+    const hasConnection = body.connectionId !== undefined && body.connectionId !== null && String(body.connectionId).trim() !== '';
+    const hasModel = body.modelId !== undefined && body.modelId !== null && String(body.modelId).trim() !== '';
+    let connectionId: string, modelId: string;
+    if (hasConnection || hasModel) {
+      if (!hasConnection || !hasModel) throw new LlmError(400, '请同时指定 LLM 服务与模型');
+      connectionId = String(body.connectionId).trim(); modelId = String(body.modelId).trim();
+      this.validateChatTarget(connectionId, modelId);
+    } else {
+      const binding = this.defaultChatBinding(); connectionId = binding.connectionId; modelId = binding.modelId;
+    }
+    const title = String(body.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || CHAT_TITLE_DEFAULT;
+    const id = uid('chat_'), now = stamp();
+    this.db.prepare('INSERT INTO chat_conversations(id,title,connection_id,model_id,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id, title, connectionId, modelId, now, now);
+    return this.chatSummary(this.conversationRow(id));
+  }
+  getConversation(id: string) {
+    const row = this.conversationRow(id);
+    const messages = (this.db.prepare('SELECT * FROM chat_messages WHERE conversation_id=? ORDER BY rowid').all(id) as Row[]).map(m => this.chatMessage(m));
+    return { ...this.chatSummary(row), messages };
+  }
+  updateConversation(id: string, body: Row) {
+    const row = this.conversationRow(id);
+    let title = row.title as string;
+    if (body.title !== undefined) {
+      title = String(body.title).replace(/\s+/g, ' ').trim();
+      if (!title) throw new LlmError(400, '对话标题不能为空');
+      if (title.length > 80) throw new LlmError(400, '对话标题不能超过 80 个字符');
+    }
+    let connectionId = row.connection_id as string, modelId = row.model_id as string;
+    if (body.connectionId !== undefined || body.modelId !== undefined) {
+      connectionId = String(body.connectionId ?? row.connection_id).trim();
+      modelId = String(body.modelId ?? row.model_id).trim();
+      this.validateChatTarget(connectionId, modelId);
+    }
+    this.db.prepare('UPDATE chat_conversations SET title=?,connection_id=?,model_id=? WHERE id=?').run(title, connectionId, modelId, id);
+    return this.chatSummary(this.conversationRow(id));
+  }
+  deleteConversation(id: string) {
+    this.conversationRow(id);
+    const active = this.activeChats.get(id);
+    if (active) active.controller.abort(new LlmError(499, '对话已删除'));
+    this.db.prepare('DELETE FROM chat_messages WHERE conversation_id=?').run(id);
+    this.db.prepare('DELETE FROM chat_conversations WHERE id=?').run(id);
+    return { ok: true };
+  }
+  private markChatModelAvailable(connection: Row, modelId: string) {
+    try {
+      const current = this.row(connection.id);
+      if (current.api_key !== connection.api_key || llmEndpoint(current, 'chat') !== llmEndpoint(connection, 'chat')) return;
+      this.db.prepare("UPDATE llm_models SET text_capability='supported',capability_source='tested',verified_at=?,updated_at=? WHERE connection_id=? AND model_id=?").run(stamp(), stamp(), connection.id, modelId);
+    } catch { /* 服务已被修改或删除时，已完成的回复仍然保留 */ }
+  }
+  private async streamChatCompletion(connection: Row, modelId: string, messages: Row[], signal: AbortSignal, onDelta: (text: string) => void) {
+    this.assertCredentials(connection);
+    const protocol = String(connection.protocol);
+    const controller = new AbortController();
+    const abortFromOuter = () => controller.abort(signal.reason);
+    if (signal.aborted) abortFromOuter(); else signal.addEventListener('abort', abortFromOuter, { once: true });
+    const timeoutMs = Math.max(1, Number(connection.timeout) || 120) * 1000;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timedOut = true; controller.abort(new Error('LLM 请求超时')); }, timeoutMs);
+    };
+    arm();
+    let full = '';
+    const pieceOf = (value: unknown): string => {
+      if (typeof value === 'string') return value;
+      if (Array.isArray(value)) return value.map(part => typeof part === 'string' ? part : String((part as Row | null)?.text ?? '')).join('');
+      return '';
+    };
+    const pushPiece = (value: unknown) => {
+      const piece = pieceOf(value);
+      if (!piece) return;
+      full += piece; arm(); onDelta(piece);
+    };
+    const consume = (payload: string) => {
+      const trimmed = payload.trim();
+      if (!trimmed || trimmed === '[DONE]') return;
+      let obj: any;
+      try { obj = JSON.parse(trimmed); } catch { return; }
+      if (obj?.error) throw new LlmError(502, this.cleanError(new Error(String(obj.error?.message ?? obj.error)), connection.api_key));
+      if (protocol === 'ollama') { pushPiece(obj?.message?.content ?? obj?.response); return; }
+      const choice = obj?.choices?.[0];
+      pushPiece(choice?.delta?.content ?? choice?.message?.content ?? choice?.text);
+    };
+    try {
+      const headers: Record<string, string> = { Accept: 'text/event-stream', 'Content-Type': 'application/json' };
+      if (connection.api_key) headers.Authorization = `Bearer ${connection.api_key}`;
+      const response = await this.fetcher(llmEndpoint(connection, 'chat'), { method: 'POST', headers, body: JSON.stringify({ model: modelId, messages, stream: true }), signal: controller.signal }, { useProxy: Boolean(connection.use_proxy), attempts: 1, label: 'LLM' });
+      if (!response.ok) {
+        const raw = await response.text(); let detail = '';
+        try { const result = JSON.parse(raw); detail = String(result?.error?.message ?? result?.error ?? result?.message ?? ''); } catch { detail = raw.slice(0, 300); }
+        const reasons: Record<number, string> = { 401: 'LLM 鉴权失败，请检查密钥', 403: 'LLM 服务拒绝访问', 404: 'LLM 接口或模型不存在', 429: 'LLM 请求限流，请稍后重试' };
+        throw new LlmError(response.status, (reasons[response.status] || `LLM 请求失败（HTTP ${response.status}）`) + (detail ? `：${this.cleanError(new Error(detail), connection.api_key)}` : ''));
+      }
+      const type = String(response.headers.get('content-type') || '').toLowerCase();
+      if (!response.body || type.includes('application/json')) {
+        const raw = await response.text();
+        let result: any;
+        try { result = JSON.parse(raw); } catch { throw new LlmError(502, `LLM 接口返回非 JSON 响应（HTTP ${response.status}）`); }
+        consume(JSON.stringify(result));
+        if (!full.trim()) throw new LlmError(502, 'LLM 未返回文本内容，请检查模型是否支持对话');
+        return full;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const processLine = (rawLine: string) => {
+        const trimmed = rawLine.replace(/\r$/, '').trim();
+        if (!trimmed) return;
+        if (trimmed.startsWith('data:')) consume(trimmed.slice(5));
+        else if (trimmed.startsWith('{')) consume(trimmed);
+      };
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = -1;
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); processLine(line);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) processLine(buffer);
+      if (!full.trim()) throw new LlmError(502, 'LLM 未返回文本内容，请检查模型是否支持对话');
+      return full;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        if (signal.aborted) throw new LlmError(499, signal.reason instanceof Error ? signal.reason.message : '回复已中断');
+        if (timedOut) throw new LlmError(408, 'LLM 请求超时');
+        throw new LlmError(408, 'LLM 请求已取消');
+      }
+      if (error instanceof LlmError) throw error;
+      throw new LlmError(502, this.cleanError(error, connection.api_key));
+    } finally {
+      if (timer) clearTimeout(timer);
+      signal.removeEventListener('abort', abortFromOuter);
+    }
+  }
+  async sendChatMessage(id: string, body: Row, res: ExpressResponse) {
+    const conv = this.conversationRow(id);
+    if (this.activeChats.has(id)) throw new LlmError(409, '该对话正在回复中，请稍候');
+    const content = String(body.content ?? '').trim();
+    if (!content) throw new LlmError(400, '请输入消息内容');
+    if (content.length > CHAT_MESSAGE_MAX) throw new LlmError(400, `消息过长（最多 ${CHAT_MESSAGE_MAX} 字）`);
+    const { connection, model } = this.validateChatTarget(conv.connection_id, conv.model_id);
+    this.assertCredentials(connection);
+
+    const rows = this.db.prepare('SELECT role,content,status FROM chat_messages WHERE conversation_id=? ORDER BY rowid').all(id) as Row[];
+    const history: Row[] = [];
+    let budget = CHAT_HISTORY_CHARS;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const r = rows[i]!;
+      if (r.status !== 'done' || !String(r.content ?? '').trim()) continue;
+      const text = String(r.content).trim();
+      if (history.length >= CHAT_HISTORY_LIMIT || text.length > budget) break;
+      history.unshift({ role: r.role === 'assistant' ? 'assistant' : 'user', content: text });
+      budget -= text.length;
+    }
+    const messages: Row[] = [{ role: 'system', content: CHAT_SYSTEM_PROMPT }, ...history, { role: 'user', content }];
+
+    const now = stamp();
+    const userId = uid('cm_'), assistantId = uid('cm_');
+    const nextTitle = conv.title === CHAT_TITLE_DEFAULT || !String(conv.title).trim() ? this.chatTitleFrom(content) : conv.title;
+    this.db.prepare('INSERT INTO chat_messages(id,conversation_id,role,content,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(userId, id, 'user', content, 'done', '', now, now);
+    this.db.prepare('INSERT INTO chat_messages(id,conversation_id,role,content,status,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(assistantId, id, 'assistant', '', 'generating', '', now, now);
+    this.db.prepare('UPDATE chat_conversations SET title=?,updated_at=? WHERE id=?').run(nextTitle, now, id);
+    const userMessage = { id: userId, role: 'user', content, status: 'done', error: '', createdAt: now };
+    const assistantMessage = { id: assistantId, role: 'assistant', content: '', status: 'generating', error: '', createdAt: now };
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    const controller = new AbortController();
+    this.activeChats.set(id, { controller, connectionId: connection.id });
+    let clientGone = false;
+    const onClose = () => {
+      if (!res.writableEnded) { clientGone = true; controller.abort(new LlmError(499, '回复已中断')); }
+    };
+    res.on('close', onClose);
+    const write = (event: string, data: unknown) => {
+      if (clientGone || res.writableEnded) return;
+      try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { clientGone = true; }
+    };
+    const refreshSummary = (): Row | null => { try { return this.chatSummary(this.conversationRow(id)); } catch { return null; } };
+    write('meta', { conversation: refreshSummary(), userMessage, assistantMessage });
+
+    let full = '';
+    let lastPersist = 0;
+    const persist = (force = false) => {
+      const t = Date.now();
+      if (!force && t - lastPersist < 220) return;
+      lastPersist = t;
+      this.db.prepare('UPDATE chat_messages SET content=?,updated_at=? WHERE id=?').run(full, stamp(), assistantId);
+    };
+    let finalStatus: 'done' | 'failed' = 'done';
+    let finalError = '';
+    try {
+      const text = await this.streamChatCompletion(connection, model.id, messages, controller.signal, (chunk) => {
+        full += chunk; persist(); write('delta', { text: chunk });
+      });
+      full = text;
+      if (!full.trim()) throw new LlmError(502, 'LLM 未返回文本内容，请检查模型是否支持对话');
+    } catch (error) {
+      finalStatus = 'failed';
+      if (controller.signal.aborted) {
+        finalError = clientGone ? '回复已中断' : this.cleanError(controller.signal.reason, connection.api_key) || '回复已中断';
+        if (this.activeChats.get(id)?.controller !== controller) finalError = '对话已取消';
+      } else {
+        finalError = this.cleanError(error, connection.api_key);
+      }
+      if (!finalError) finalError = '模型回复失败';
+    }
+
+    let summaryAfter: Row | null = null;
+    try {
+      const finished = stamp();
+      this.db.prepare('UPDATE chat_messages SET content=?,status=?,error=?,updated_at=? WHERE id=?').run(full, finalStatus, finalStatus === 'failed' ? finalError : '', finished, assistantId);
+      this.db.prepare('UPDATE chat_conversations SET updated_at=? WHERE id=?').run(finished, id);
+      summaryAfter = refreshSummary();
+    } catch { /* 对话可能在流式输出期间被删除 */ }
+    const finalMessage = { id: assistantId, role: 'assistant', content: full, status: finalStatus, error: finalStatus === 'failed' ? finalError : '', createdAt: now };
+    if (finalStatus === 'done') {
+      this.markChatModelAvailable(connection, model.id);
+      write('done', { conversation: summaryAfter, assistantMessage: finalMessage });
+    } else {
+      write('error', { conversation: summaryAfter, message: finalError, assistantMessage: finalMessage });
+    }
+    res.off('close', onClose);
+    if (this.activeChats.get(id)?.controller === controller) this.activeChats.delete(id);
+    if (!res.writableEnded) { try { res.end(); } catch { /* 连接已关闭 */ } }
+  }
   async testModel(id: string, body: Row) {
     const modelId = String(body.modelId ?? '').trim(); if (!modelId) throw new LlmError(400, '请选择模型');
     const operation = body.image ? 'reverse' : 'optimize';
@@ -392,7 +689,7 @@ export class LlmService {
   }
   startQueue() { this.enabled = true; this.schedule(); }
   refresh() { this.schedule(); }
-  dispose() { this.enabled = false; for (const id of this.running.keys()) this.cancelJob(id); }
+  dispose() { this.enabled = false; for (const id of this.running.keys()) this.cancelJob(id); for (const active of this.activeChats.values()) active.controller.abort(new LlmError(499, '服务已停止')); }
 }
 
 export function registerLlm(app: Express, options: LlmOptions) {
@@ -420,5 +717,11 @@ export function registerLlm(app: Express, options: LlmOptions) {
   app.post('/api/llm/jobs/:id/cancel', wrap((req, res) => res.json({ item: service.cancelJob(String(req.params.id)) })));
   app.post('/api/llm/jobs/:id/retry', wrap((req, res) => res.json({ item: service.retryJob(String(req.params.id)) })));
   app.get('/api/prompts/:id/translations', wrap((req, res) => res.json({ items: service.translations(String(req.params.id)) })));
+  app.get('/api/chat/conversations', wrap((_req, res) => res.json({ items: service.listConversations() })));
+  app.post('/api/chat/conversations', wrap((req, res) => res.json({ item: service.createConversation(req.body ?? {}) })));
+  app.get('/api/chat/conversations/:id', wrap((req, res) => res.json({ item: service.getConversation(String(req.params.id)) })));
+  app.patch('/api/chat/conversations/:id', wrap((req, res) => res.json({ item: service.updateConversation(String(req.params.id), req.body ?? {}) })));
+  app.delete('/api/chat/conversations/:id', wrap((req, res) => res.json(service.deleteConversation(String(req.params.id)))));
+  app.post('/api/chat/conversations/:id/messages', wrap((req, res) => service.sendChatMessage(String(req.params.id), req.body ?? {}, res)));
   return service;
 }

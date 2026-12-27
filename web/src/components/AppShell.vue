@@ -89,6 +89,9 @@
         </keep-alive>
       </router-view>
     </main>
+
+    <!-- 全局 AI 对话抽屉：悬浮入口 + 非模态右侧抽屉，跨页面保持 -->
+    <AiChatDrawer />
   </div>
 </template>
 
@@ -101,6 +104,7 @@ import {
   Settings, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-vue-next';
 import { useStudioStore, BG_PRESETS } from '@/stores/studio';
+import AiChatDrawer from '@/components/AiChatDrawer.vue';
 
 const studio = useStudioStore();
 const route = useRoute();
