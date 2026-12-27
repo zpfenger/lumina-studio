@@ -57,6 +57,7 @@ interface PromptCenterOptions {
   mediaDir: string;
   fetcher: SourceFetcher;
   loadSnapshot?: SnapshotLoader;
+  random?: () => number;
 }
 
 async function loadSnapshot(
@@ -88,6 +89,7 @@ export class PromptCenter {
   private mediaDir: string;
   private fetcher: SourceFetcher;
   private loader: SnapshotLoader;
+  private random: () => number;
   private pending: string[] = [];
   private active = new Set<string>();
   private completions = new Map<string, { promise: Promise<void>; resolve: () => void }>();
@@ -99,6 +101,7 @@ export class PromptCenter {
   constructor(options: PromptCenterOptions) {
     this.db = options.db; this.mediaDir = options.mediaDir; this.fetcher = options.fetcher;
     this.loader = options.loadSnapshot ?? loadSnapshot;
+    this.random = options.random ?? Math.random;
     fs.mkdirSync(this.mediaDir, { recursive: true });
     this.initialize();
   }
@@ -246,6 +249,30 @@ export class PromptCenter {
     const items = (this.db.prepare(`SELECT * FROM prompts WHERE ${sql} ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?`).all(...args, limit, offset) as any[]).map((row) => this.row(row));
     const categories = this.db.prepare("SELECT category AS v, COUNT(*) AS n FROM prompts WHERE category != '' GROUP BY category ORDER BY n DESC").all();
     return { items, categories, total, hasMore: offset + items.length < total };
+  }
+
+  /** Sample the entire filtered library, independently of list pagination. Preview is read-only. */
+  randomPrompt(query: { category?: string; source?: string; favorite?: boolean; exclude?: string[] } = {}) {
+    const where = ["TRIM(content) != ''"]; const args: SQLInputValue[] = [];
+    if (query.category) { where.push('category=?'); args.push(query.category); }
+    if (query.source === 'local') where.push('source_id IS NULL'); else if (query.source) { where.push('source_id=?'); args.push(query.source); }
+    if (query.favorite) where.push('favorite=1');
+    const base = where.join(' AND ');
+    const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM prompts WHERE ${base}`).get(...args) as any)?.n || 0);
+    if (!total) return { item: null, total: 0, available: 0 };
+    let exclude = [...new Set((query.exclude || []).filter(value => typeof value === 'string' && value.length <= 160).slice(-20))];
+    let sql = base; let params = args; let available = 0;
+    while (true) {
+      sql = exclude.length ? `${base} AND id NOT IN (${exclude.map(() => '?').join(',')})` : base;
+      params = [...args, ...exclude];
+      available = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM prompts WHERE ${sql}`).get(...params) as any)?.n || 0);
+      if (available || !exclude.length) break;
+      exclude = exclude.slice(1);
+    }
+    const random = Number(this.random()); const fraction = Number.isFinite(random) ? Math.max(0, Math.min(1 - Number.EPSILON, random)) : 0;
+    const offset = Math.floor(fraction * available);
+    const row = this.db.prepare(`SELECT * FROM prompts WHERE ${sql} ORDER BY created_at DESC,id ASC LIMIT 1 OFFSET ?`).get(...params, offset);
+    return { item: row ? this.row(row) : null, total, available };
   }
 
   listSources() {
@@ -645,6 +672,7 @@ export function registerPromptCenter(app: Express, options: PromptCenterOptions)
     res.json(center.deleteSource(String(req.params.id), flag === '1' || flag === 'true'));
   }));
   app.get('/api/prompts', wrap((req, res) => res.json(center.listPrompts({ q: String(req.query.q ?? ''), category: String(req.query.category ?? ''), source: String(req.query.source ?? ''), favorite: req.query.favorite === '1' || req.query.favorite === 'true', limit: req.query.limit === undefined ? undefined : Number(req.query.limit), offset: Number(req.query.offset ?? 0) }))));
+  app.get('/api/prompts/random', wrap((req, res) => res.json(center.randomPrompt({ category: String(req.query.category || ''), source: String(req.query.source || ''), favorite: req.query.favorite === '1' || req.query.favorite === 'true', exclude: String(req.query.exclude || '').split(',').filter(Boolean) }))));
   app.post('/api/prompts', wrap(async (req, res) => res.json({ item: await center.createPrompt(req.body ?? {}) })));
   app.patch('/api/prompts/:id', wrap(async (req, res) => res.json({ item: await center.patchPrompt(String(req.params.id), req.body ?? {}) })));
   app.delete('/api/prompts/:id', wrap((req, res) => { center.removePrompt(String(req.params.id)); res.json({ ok: true }); }));

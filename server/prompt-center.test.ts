@@ -9,11 +9,11 @@ import type { SourceEntry, SourceSnapshot } from './prompt-sources/types.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VioAAAAASUVORK5CYII=', 'base64');
 const sample = (externalId = 'first'): SourceEntry => ({ externalId, title: `提示词 ${externalId}`, content: 'A complete prompt\nwith another line.', images: ['https://example.com/preview.png'], sourceUrl: `https://example.com/${externalId}`, category: '海报' });
-function setup(t: any, snapshot: SourceSnapshot = { entries: [sample()] }) {
+function setup(t: any, snapshot: SourceSnapshot = { entries: [sample()] }, random?: () => number) {
   const db = new DatabaseSync(':memory:');
   const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-prompts-'));
   let current = snapshot; let failure: Error | null = null; let imageStatus = 200; let fetches = 0; let loads = 0;
-  const center = new PromptCenter({ db, mediaDir, fetcher: async (url) => {
+  const center = new PromptCenter({ db, mediaDir, random, fetcher: async (url) => {
     fetches += 1; return imageStatus !== 200 ? new Response('unavailable', { status: imageStatus }) : new Response(url.includes('second.png') ? Buffer.concat([PNG, Buffer.from([0])]) : PNG, { headers: { 'Content-Type': 'image/png' } });
   }, loadSnapshot: async () => { loads += 1; if (failure) throw failure; return current; } });
   t.after(() => { db.close(); fs.rmSync(mediaDir, { recursive: true, force: true }); });
@@ -223,4 +223,44 @@ test('source image revalidation accepts 304 and gives changed bytes at the same 
   await sync(center); assert.equal(center.getPrompt(original.id).images[0], original.images[0]);
   const changed = await sync(center); assert.equal(changed.updatedCount, 1); assert.notEqual(center.getPrompt(original.id).images[0], original.images[0]);
   assert.deepEqual(requestedEtags, ['', 'v1', 'v1']);
+});
+
+test('random inspiration includes templates beyond the first 200 list rows without changing usage', (t) => {
+  const { center, db } = setup(t, { entries: [] }, () => .999);
+  const insert = db.prepare('INSERT INTO prompts(id,title,content,created_at,updated_at) VALUES (?,?,?,?,?)');
+  for (let i = 0; i < 260; i += 1) insert.run(`p_${String(i).padStart(3,'0')}`, `Template ${i}`, `Prompt ${i}`, '2026-01-01', '2026-01-01');
+  const listed = center.listPrompts(); assert.equal(listed.items.length, 200);
+  const random = center.randomPrompt(); assert.equal(random.total, 260); assert.equal(random.available, 260); assert.equal(random.item!.id, 'p_259');
+  assert.ok(!listed.items.some(item => item.id === random.item!.id)); assert.equal(center.getPrompt('p_259').use_count, 0);
+});
+
+test('random inspiration respects category, source and favorite while preserving template variables', async (t) => {
+  const { center, db } = setup(t, { entries: [] }, () => 0);
+  const variable = await center.createPrompt({ title: '变量模板', content: 'A {{subject}} in {{place}}', negative: 'avoid {{object}}', category: '测试分类', params: {size:'1024x1024'}, favorite: true });
+  const remote = await center.createPrompt({ title: '来源模板', content: 'Remote prompt', category: '测试分类', favorite: true });
+  db.prepare('UPDATE prompts SET source_id=? WHERE id=?').run('banana-prompt-quicker', remote.id);
+  await center.createPrompt({ title: '其他分类', content: 'Other category', category: '另一分类', favorite: true });
+  await center.createPrompt({ title: '非收藏', content: 'Unfavored', category: '测试分类' });
+  const picked = center.randomPrompt({ category: '测试分类', source: 'local', favorite: true });
+  assert.equal(picked.total, 1); assert.equal(picked.item!.id, variable.id); assert.equal(picked.item!.content, 'A {{subject}} in {{place}}'); assert.equal(picked.item!.negative, 'avoid {{object}}'); assert.deepEqual(picked.item!.params,{size:'1024x1024'});
+  assert.equal(center.getPrompt(variable.id).use_count, 0);
+  assert.equal(center.randomPrompt({source:'banana-prompt-quicker',favorite:true}).item!.id,remote.id);
+  await center.patchPrompt(variable.id,{bumpUse:true}); assert.equal(center.getPrompt(variable.id).use_count,1);
+});
+
+test('random inspiration avoids recent candidates and relaxes oldest exclusions only when exhausted', (t) => {
+  const { center, db } = setup(t, { entries: [] }, () => 0);
+  const insert=db.prepare('INSERT INTO prompts(id,title,content,created_at,updated_at) VALUES (?,?,?,?,?)');
+  for(const id of ['a','b','c'])insert.run(id,id,`Prompt ${id}`,'2026-01-01','2026-01-01');
+  assert.equal(center.randomPrompt({exclude:['a','b']}).item!.id,'c');
+  const exhausted=center.randomPrompt({exclude:['a','b','c']}); assert.equal(exhausted.item!.id,'a'); assert.equal(exhausted.available,1); assert.equal(exhausted.total,3);
+  assert.equal(center.randomPrompt({exclude:['a','a','b']}).item!.id,'c');
+});
+
+test('random inspiration handles empty, filtered empty and single-candidate libraries', async (t) => {
+  const { center, db }=setup(t,{entries:[]},()=>1); assert.deepEqual(center.randomPrompt(),{item:null,total:0,available:0});
+  db.prepare('INSERT INTO prompts(id,title,content,created_at,updated_at) VALUES (?,?,?,?,?)').run('blank','Blank','   ','2026-01-01','2026-01-01');
+  assert.equal(center.randomPrompt().item,null);
+  const single=await center.createPrompt({title:'唯一模板',content:'Single prompt'}); assert.equal(center.randomPrompt({exclude:[single.id]}).item!.id,single.id);
+  assert.deepEqual(center.randomPrompt({category:'无此分类'}),{item:null,total:0,available:0});
 });

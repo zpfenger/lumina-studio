@@ -69,7 +69,7 @@
           <n-button text size="tiny" :disabled="!prompt.trim()" title="把当前提示词存成模板，下次一键套用" @click="openSaveTpl">
             <template #icon><BookmarkPlus :size="13" /></template>存为模板
           </n-button>
-          <n-button text size="tiny" @click="fillIdea">
+          <n-button text size="tiny" @click="fillIdea" title="从已保存的提示词模板中随机寻找灵感">
             <template #icon><Dices :size="13" /></template>灵感
           </n-button>
         </div>
@@ -478,6 +478,22 @@
       </template>
     </n-modal>
 
+    <n-modal v-model:show="showIdea" preset="card" title="随机模板灵感" style="width: min(760px, 94vw)">
+      <div class="idea-filters">
+        <n-select v-model:value="ideaCategory" :options="ideaCategoryOptions" size="small" clearable placeholder="全部分类" @update:value="drawIdea(true)" />
+        <n-select v-model:value="ideaSource" :options="ideaSourceOptions" size="small" clearable placeholder="全部来源" @update:value="drawIdea(true)" />
+        <n-checkbox v-model:checked="ideaFavorite" @update:checked="drawIdea(true)">仅看收藏</n-checkbox>
+      </div>
+      <div v-if="ideaLoading && !ideaTemplate" class="idea-empty muted">正在寻找灵感…</div>
+      <template v-else-if="ideaTemplate">
+        <div class="idea-title"><b>{{ ideaTemplate.title }}</b><n-tag size="small" :bordered="false">{{ ideaTemplate.category || '未分类' }}</n-tag><span class="muted-3">{{ ideaTemplate.sourceName || '个人提示词' }}</span></div>
+        <div class="idea-body">{{ ideaTemplate.content }}</div>
+        <div v-if="ideaTemplate.images?.length" class="idea-images"><img v-for="image in ideaTemplate.images.slice(0, 3)" :key="image" :src="image" alt="模板示例图" loading="lazy" /></div>
+        <p class="muted-3 idea-help">{{ ideaTotal }} 条符合条件的模板。应用后只填入提示词；含变量的模板会先填写变量。</p>
+      </template>
+      <div v-else class="idea-empty muted">暂无符合条件的模板，可放宽筛选，或前往提示词中心添加、拉取模板。<n-button size="small" text type="primary" @click="showIdea = false; router.push('/prompts')">前往提示词中心</n-button></div>
+      <template #footer><div class="idea-footer"><n-button size="small" @click="showIdea = false">关闭</n-button><n-button size="small" secondary :loading="ideaLoading" @click="drawIdea()">换一个</n-button><n-button size="small" type="primary" :disabled="!ideaTemplate || ideaLoading" @click="applyIdea">应用模板</n-button></div></template>
+    </n-modal>
     <!-- 弹窗：从图库选参考图 -->
     <ReferencePickerModal v-model:show="showPicker" :max="Math.max(1, (caps.maxRefs || 6) - refs.length)" :existing="refs" @select="onPickRefs" />
 
@@ -567,15 +583,6 @@ defineOptions({ name: 'CreateView' });
 const studio = useStudioStore();
 const router = useRouter();
 const msg = useMessage();
-
-const IDEAS = [
-  '清晨的木质书桌上放着一杯冒热气的咖啡，窗外逆光，浅景深，35mm 胶片质感',
-  '赛博朋克风格的雨夜街道，霓虹灯倒影在积水里，蒸汽从下水道升起，电影宽银幕构图',
-  '一只穿针织毛衣的柴犬坐在复古沙发上，柔和窗光，中画幅胶片摄影',
-  '极简主义建筑摄影，白色混凝土曲线与蓝天，强烈几何光影对比',
-  '未来感产品海报，悬浮的透明磨砂香水瓶，柔光箱布光，纯净渐变背景',
-  '等距视角的日式街角小店，樱花飘落，细腻水彩手绘插画',
-];
 
 /** 选中项格式：`modelId::providerId`，按供应商分组选择模型，无需额外供应商下拉 */
 const selectedEntry = ref('');
@@ -872,9 +879,26 @@ function bgLabel(v: string) {
   return m[v] || v;
 }
 
-function fillIdea() {
-  prompt.value = IDEAS[Math.floor(Math.random() * IDEAS.length)];
+const showIdea = ref(false); const ideaTemplate = ref<PromptTemplate | null>(null); const ideaLoading = ref(false); const ideaTotal = ref(0);
+const ideaCategory = ref<string | null>(null); const ideaSource = ref<string | null>(null); const ideaFavorite = ref(false);
+const ideaCategoryOptions = ref<{ label: string; value: string }[]>([]); const ideaSourceOptions = ref<{ label: string; value: string }[]>([{ label: '个人提示词', value: 'local' }]);
+let ideaRecentIds: string[] = []; let ideaRequest = 0;
+watch(showIdea, value => { if (!value) { ideaRequest += 1; ideaLoading.value = false; } });
+async function fillIdea() {
+  showIdea.value = true;
+  try { const [prompts, sources] = await Promise.all([get('/api/prompts?limit=1'), get('/api/prompt-sources')]); ideaCategoryOptions.value = (prompts.categories || []).map((category: { v: string; n: number }) => ({ label: `${category.v} (${category.n})`, value: category.v })); ideaSourceOptions.value = [{ label: '个人提示词', value: 'local' }, ...(sources.items || []).map((source: { id: string; name: string }) => ({ label: source.name, value: source.id }))]; }
+  catch (error: any) { msg.error(error.message || '加载灵感筛选失败'); }
+  if (showIdea.value) await drawIdea();
 }
+async function drawIdea(reset = false) {
+  if (reset) { ideaRecentIds = []; ideaTemplate.value = null; }
+  const request = ++ideaRequest; ideaLoading.value = true;
+  const query = new URLSearchParams(); if (ideaCategory.value) query.set('category', ideaCategory.value); if (ideaSource.value) query.set('source', ideaSource.value); if (ideaFavorite.value) query.set('favorite', '1'); if (ideaRecentIds.length) query.set('exclude', ideaRecentIds.join(','));
+  try { const result = await get(`/api/prompts/random?${query}`); if (request !== ideaRequest || !showIdea.value) return; ideaTemplate.value = result.item; ideaTotal.value = result.total; if (result.item) { ideaRecentIds = [...ideaRecentIds.filter(id => id !== result.item.id), result.item.id].slice(-20); } }
+  catch (error: any) { if (request === ideaRequest) msg.error(error.message || '读取随机模板失败'); }
+  finally { if (request === ideaRequest) ideaLoading.value = false; }
+}
+function applyIdea() { if (!ideaTemplate.value || ideaLoading.value) return; const template = ideaTemplate.value; showIdea.value = false; pickTemplate(template); }
 
 async function uploadRefFiles(files: FileList | File[]) {
   if (!caps.value.edit) return msg.warning('当前模型不支持参考图');
@@ -1422,6 +1446,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.idea-filters{display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:10px;margin-bottom:16px}.idea-title{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;font-size:13px}.idea-body{white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto;padding:14px;border:1px solid var(--pc-border);background:var(--pc-surface);border-radius:8px;font-size:13px;line-height:1.8}.idea-help{font-size:12px;margin:12px 0 0}.idea-empty{padding:32px 12px;line-height:1.8;display:flex;gap:10px;align-items:center;flex-direction:column}.idea-footer{display:flex;gap:8px;justify-content:flex-end}.idea-images{display:flex;gap:8px;margin-top:12px;overflow:auto}.idea-images img{width:120px;height:90px;object-fit:contain;border-radius:6px;background:var(--pc-surface)}@media(max-width:560px){.idea-filters{grid-template-columns:1fr}.idea-images img{width:90px;height:70px}}
 .common-reference-strip{display:flex;align-items:center;gap:8px;padding:0 16px 10px;font-size:11px;flex-wrap:wrap}.common-reference-strip > button:not(.n-button){width:36px;height:36px;border:1px solid var(--pc-border);padding:0;border-radius:5px;overflow:hidden;cursor:pointer;background:var(--pc-surface)}.common-reference-strip img{width:100%;height:100%;object-fit:cover}
 .create-shell {
   height: 100%;
