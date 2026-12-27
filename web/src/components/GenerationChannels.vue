@@ -2,12 +2,13 @@
   <section class="generation-channels" aria-label="生图渠道">
     <div class="gc-heading">
       <strong>生图渠道</strong>
-      <span>{{ modelValue.length }} 个渠道 · 预计 {{ totalImages }} 张</span>
+      <span v-if="modelValue.length > 1">{{ modelValue.length }} 个渠道 · 预计 {{ totalImages }} 张</span>
+      <span v-else-if="totalImages > 1">预计 {{ totalImages }} 张</span>
       <n-button size="tiny" secondary :disabled="disabled || modelValue.length >= 16 || !entryOptions.length" @click="addChannel">添加渠道</n-button>
     </div>
     <div v-for="(channel, index) in modelValue" :key="channel.id" class="gc-row">
       <div class="gc-main">
-        <span class="gc-number">{{ index + 1 }}</span>
+        <span v-if="modelValue.length > 1" class="gc-number">{{ index + 1 }}</span>
         <n-select
           :value="channelEntry(channel, models) || null"
           :options="entryOptions"
@@ -16,7 +17,7 @@
           @update:value="(value: string) => changeEntry(channel, value)"
         />
         <label class="gc-count"><span>张数</span><n-input-number :value="channel.params.n ?? 1" :min="1" :max="modelFor(channel)?.caps.maxCount || 4" size="small" :disabled="disabled" @update:value="(value: number | null) => setParam(channel.id, 'n', value ?? 1)" /></label>
-        <n-button size="tiny" quaternary :disabled="disabled || modelValue.length === 1" @click="removeChannel(channel.id)">移除</n-button>
+        <n-button v-if="modelValue.length > 1" size="tiny" quaternary :disabled="disabled" @click="removeChannel(channel.id)">移除</n-button>
       </div>
       <div v-if="modelFor(channel)" class="gc-parameters">
         <template v-if="isComfy(channel)">
@@ -50,7 +51,6 @@
       </details>
       <p v-for="error in errorsFor(channel)" :key="error" class="gc-error" role="alert">{{ error }}</p>
     </div>
-    <p class="gc-help">每个渠道独立生成，实际并行数服从全局与供应商并发限制。</p>
   </section>
 </template>
 

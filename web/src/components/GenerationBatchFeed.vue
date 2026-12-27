@@ -2,7 +2,7 @@
   <div class="batch-feed">
     <section v-for="batch in batches" :key="batch.id" class="batch-card glass-subtle">
       <div class="batch-head">
-        <div><b>{{ summary(batch).message }}</b><span class="batch-count"> · 预计 {{ batch.plannedImages }} 张</span></div>
+        <div><b>{{ summary(batch).message }}</b><span v-if="batch.plannedImages > 1 || batch.items.length > 1" class="batch-count"> · 预计 {{ batch.plannedImages }} 张</span></div>
         <div class="batch-actions">
           <n-button size="tiny" text @click="emit('restore', batch)">恢复参数</n-button>
           <n-button size="tiny" text :disabled="submitting" @click="emit('repeat', batch)">再来一次</n-button>
@@ -15,7 +15,7 @@
           <div class="channel-identity">
             <n-tag size="tiny" :type="statusType(item.task?.status)" :bordered="false">{{ statusText(item.task?.status) }}</n-tag>
             <strong>{{ item.input.providerName || item.input.providerId }} / {{ item.input.modelName }}</strong>
-            <span class="batch-count">{{ item.input.params.n || 1 }} 张 · 第 {{ item.attempt }} 次</span>
+            <span v-if="(item.input.params.n || 1) > 1 || item.attempt > 1" class="batch-count">{{ [ (item.input.params.n || 1) > 1 ? `${item.input.params.n} 张` : '', item.attempt > 1 ? `第 ${item.attempt} 次` : '' ].filter(Boolean).join(' · ') }}</span>
           </div>
           <div class="batch-actions">
             <span v-if="item.task" class="batch-count">{{ fmtDuration(elapsed(item.task)) }}</span>

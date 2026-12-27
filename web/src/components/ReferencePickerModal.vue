@@ -1,6 +1,6 @@
 <template>
   <n-modal v-model:show="visible" preset="card" title="选择参考图" style="width: min(920px, 96vw)">
-    <div class="picker-tools"><n-button size="small" secondary @click="showGallery = true">从作品图库选择</n-button><span class="muted-3">图库选图也会归档为参考素材</span></div>
+    <div class="picker-tools"><n-button size="small" secondary @click="showGallery = true">从作品图库选择</n-button></div>
     <div class="picker-library"><ReferenceLibrary v-if="visible" selectable :max="max" initial-filter="favorite" :existing="existing" @select="confirm" /></div>
     <GalleryPickerModal v-model:show="showGallery" :max="max" @select="fromGallery" />
   </n-modal>
@@ -32,4 +32,4 @@ async function fromGallery(items: ImageItem[]) {
   catch (error: any) { msg.error(error.message || '归档参考图失败'); }
 }
 </script>
-<style scoped>.picker-tools{display:flex;gap:10px;align-items:center;margin-bottom:16px;font-size:12px}.picker-library{max-height:68vh;overflow:auto;padding:2px}</style>
+<style scoped>.picker-tools{display:flex;gap:10px;align-items:center;margin-bottom:12px;font-size:12px}.picker-library{height:min(64vh,600px);overflow:hidden;padding:0}</style>

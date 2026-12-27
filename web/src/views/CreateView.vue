@@ -69,19 +69,15 @@
           <n-button text size="tiny" :disabled="!prompt.trim()" title="把当前提示词存成模板，下次一键套用" @click="openSaveTpl">
             <template #icon><BookmarkPlus :size="13" /></template>存为模板
           </n-button>
-          <n-button text size="tiny" @click="fillIdea" title="从已保存的提示词模板中随机寻找灵感">
+          <n-button text size="tiny" :loading="ideaLoading" :disabled="ideaLoading" @click="fillIdea" title="从已保存的提示词模板中随机填入">
             <template #icon><Dices :size="13" /></template>灵感
           </n-button>
-          <n-button text size="tiny" :disabled="!prompt.trim()" @click="openAssistant('optimize')">优化提示词</n-button>
-          <n-button text size="tiny" @click="openAssistant('generate')">AI 生成提示词</n-button>
+          <n-button text size="tiny" :loading="optimizing" :disabled="!prompt.trim() || optimizing" title="直接优化并替换当前提示词" @click="runOptimize">{{ optimizing ? '优化中…' : '优化提示词' }}</n-button>
+          <n-button v-if="lastOptimized" text size="tiny" @click="undoOptimize">撤销优化</n-button>
+          <n-button text size="tiny" :class="{ 'tool-active': assistantInlineOpen }" @click="openAssistant('generate')">AI 生成提示词</n-button>
         </div>
       </div>
 
-      <div v-if="referenceCaps.canUseRefs && commonReferences.length" class="common-reference-strip">
-        <span class="muted-3">常用参考图</span>
-        <button v-for="asset in commonReferences.slice(0, 8)" :key="asset.id" :title="asset.name" @click="onPickRefs([{ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name }])"><img :src="asset.url" :alt="asset.name" /></button>
-        <n-button size="tiny" text @click="showPicker = true">更多</n-button>
-      </div>
       <!-- 主提示词输入区 -->
       <div class="prompt-area">
         <textarea
@@ -89,7 +85,7 @@
           v-model="prompt"
           class="prompt-input"
           rows="2"
-          placeholder="描述你想生成的画面细节、构图与光影…（Ctrl + Enter 立即生成，可直接粘贴或拖入参考图）"
+          placeholder="描述你想生成的画面…（Ctrl + Enter 生成）"
           @input="autoGrowPrompt"
           @keydown.ctrl.enter.prevent="submit"
           @keydown.meta.enter.prevent="submit"
@@ -97,6 +93,18 @@
         <button v-if="prompt" class="clear-prompt-btn" title="清空提示词" @click="prompt = ''">
           <X :size="14" />
         </button>
+      </div>
+
+      <!-- AI 生成提示词：直接在输入区下方填写并应用 -->
+      <div v-show="assistantInlineOpen" class="composer-assistant">
+        <PromptAssistantPanel
+          embedded
+          :show="assistantInlineOpen"
+          operation="generate"
+          :text="prompt"
+          @update:show="assistantInlineOpen = $event"
+          @apply="applyAssistant"
+        />
       </div>
 
       <!-- 负面提示词（仅模型支持时出现） -->
@@ -228,7 +236,7 @@
         </div>
 
         <div class="toolbar-submit">
-          <n-button size="small" secondary @click="openChannels">{{ secondaryChannels.length ? `${generationChannels.length} 个渠道` : '添加渠道' }}</n-button>
+          <n-button size="small" secondary @click="showChannels = true">渠道设置{{ generationChannels.length > 1 ? ` (${generationChannels.length})` : '' }}</n-button>
           <span class="save-badge" title="所有生成的图片均自动保存至本地 out/ 目录">
             <HardDriveDownload :size="13" />
             <span>自动存本地</span>
@@ -265,11 +273,7 @@
           <span v-else-if="loras.length" class="muted-3">仅使用适配当前底模的 LoRA，强度和触发词按模型说明设置。</span>
         </div>
       </div>
-      <div v-if="referenceCaps.requiresRefs && !refs.length" class="muted">图像编辑渠道需要至少一张参考图；多图按顶部顺序输入。</div>
-      <div v-if="secondaryChannels.length" class="creation-channel-summary">
-        <span>{{ generationChannels.length }} 个渠道 · 预计 {{ plannedImages }} 张 · 各渠道独立生成</span>
-        <n-button size="tiny" text @click="showChannels = true">编辑渠道参数</n-button>
-      </div>
+      <div v-if="referenceCaps.requiresRefs && !refs.length" class="muted">当前模型需要至少一张参考图</div>
       <label v-if="refs.length && !caps.requireRefs" class="creation-prompt-only"><input v-model="primaryPromptOnly" type="checkbox" />主渠道仅使用提示词</label>
       <p v-for="error in channelErrors" :key="error" class="creation-channel-error" role="alert">{{ error }}</p>
     </section>
@@ -496,22 +500,6 @@
       </template>
     </n-modal>
 
-    <n-modal v-model:show="showIdea" preset="card" title="随机模板灵感" style="width: min(760px, 94vw)">
-      <div class="idea-filters">
-        <n-select v-model:value="ideaCategory" :options="ideaCategoryOptions" size="small" clearable placeholder="全部分类" @update:value="drawIdea(true)" />
-        <n-select v-model:value="ideaSource" :options="ideaSourceOptions" size="small" clearable placeholder="全部来源" @update:value="drawIdea(true)" />
-        <n-checkbox v-model:checked="ideaFavorite" @update:checked="drawIdea(true)">仅看收藏</n-checkbox>
-      </div>
-      <div v-if="ideaLoading && !ideaTemplate" class="idea-empty muted">正在寻找灵感…</div>
-      <template v-else-if="ideaTemplate">
-        <div class="idea-title"><b>{{ ideaTemplate.title }}</b><n-tag size="small" :bordered="false">{{ ideaTemplate.category || '未分类' }}</n-tag><span class="muted-3">{{ ideaTemplate.sourceName || '个人提示词' }}</span></div>
-        <div class="idea-body">{{ ideaTemplate.content }}</div>
-        <div v-if="ideaTemplate.images?.length" class="idea-images"><img v-for="image in ideaTemplate.images.slice(0, 3)" :key="image" :src="image" alt="模板示例图" loading="lazy" /></div>
-        <p class="muted-3 idea-help">{{ ideaTotal }} 条符合条件的模板。应用后只填入提示词；含变量的模板会先填写变量。</p>
-      </template>
-      <div v-else class="idea-empty muted">暂无符合条件的模板，可放宽筛选，或前往提示词中心添加、拉取模板。<n-button size="small" text type="primary" @click="showIdea = false; router.push('/prompts')">前往提示词中心</n-button></div>
-      <template #footer><div class="idea-footer"><n-button size="small" @click="showIdea = false">关闭</n-button><n-button size="small" secondary :loading="ideaLoading" @click="drawIdea()">换一个</n-button><n-button size="small" type="primary" :disabled="!ideaTemplate || ideaLoading" @click="applyIdea">应用模板</n-button></div></template>
-    </n-modal>
     <!-- 弹窗：从图库选参考图 -->
     <ReferencePickerModal v-model:show="showPicker" :max="Math.max(1, referenceCaps.maxRefs - refs.length)" :existing="refs" @select="onPickRefs" />
     <n-modal v-model:show="showChannels" preset="card" title="生图渠道" style="width: min(900px, 94vw)">
@@ -608,9 +596,11 @@ import PullImageModal from '@/components/PullImageModal.vue';
 import GenerationChannels from '@/components/GenerationChannels.vue';
 import GenerationBatchFeed from '@/components/GenerationBatchFeed.vue';
 import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
-import { channelEntryOptions, channelFromEntry, newSubmissionKey, plannedChannelImages, syncBatchTasks, validateGenerationChannel, type GenerationBatch, type GenerationChannel } from '@/generation-channels';
+import PromptAssistantPanel from '@/components/PromptAssistantPanel.vue';
+import { channelEntryOptions, newSubmissionKey, plannedChannelImages, syncBatchTasks, validateGenerationChannel, type GenerationBatch, type GenerationChannel } from '@/generation-channels';
 import { creationBatchImages, creationReferenceCapabilities, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, ungroupedCreationTasks, type PendingCreationSubmission } from '@/create-batches';
 import type { LlmImageInput, LlmOperation } from '@/llm-types';
+import { runLlmJob } from '@/llm-direct';
 
 defineOptions({ name: 'CreateView' });
 
@@ -690,8 +680,11 @@ const batchesError = ref('');
 let loadingBatches = false;
 let batchTimer: ReturnType<typeof setInterval> | null = null;
 const showAssistant = ref(false);
-const assistantOperation = ref<LlmOperation>('optimize');
+const assistantInlineOpen = ref(false);
+const assistantOperation = ref<LlmOperation>('generate');
 const assistantImage = ref<LlmImageInput>();
+const optimizing = ref(false);
+const lastOptimized = ref<{ before: string } | null>(null);
 const showAssistantConflict = ref(false);
 const assistantCandidate = ref('');
 const assistantCandidateImage = ref<LlmImageInput>();
@@ -919,26 +912,44 @@ function bgLabel(v: string) {
   return m[v] || v;
 }
 
-const showIdea = ref(false); const ideaTemplate = ref<PromptTemplate | null>(null); const ideaLoading = ref(false); const ideaTotal = ref(0);
-const ideaCategory = ref<string | null>(null); const ideaSource = ref<string | null>(null); const ideaFavorite = ref(false);
-const ideaCategoryOptions = ref<{ label: string; value: string }[]>([]); const ideaSourceOptions = ref<{ label: string; value: string }[]>([{ label: '个人提示词', value: 'local' }]);
-let ideaRecentIds: string[] = []; let ideaRequest = 0;
-watch(showIdea, value => { if (!value) { ideaRequest += 1; ideaLoading.value = false; } });
+const ideaLoading = ref(false);
+let ideaRecentIds: string[] = [];
 async function fillIdea() {
-  showIdea.value = true;
-  try { const [prompts, sources] = await Promise.all([get('/api/prompts?limit=1'), get('/api/prompt-sources')]); ideaCategoryOptions.value = (prompts.categories || []).map((category: { v: string; n: number }) => ({ label: `${category.v} (${category.n})`, value: category.v })); ideaSourceOptions.value = [{ label: '个人提示词', value: 'local' }, ...(sources.items || []).map((source: { id: string; name: string }) => ({ label: source.name, value: source.id }))]; }
-  catch (error: any) { msg.error(error.message || '加载灵感筛选失败'); }
-  if (showIdea.value) await drawIdea();
+  if (ideaLoading.value) return;
+  ideaLoading.value = true;
+  try {
+    const query = new URLSearchParams();
+    if (ideaRecentIds.length) query.set('exclude', ideaRecentIds.join(','));
+    const result = await get<{ item: PromptTemplate | null }>(`/api/prompts/random?${query}`);
+    if (!result.item) { msg.warning('提示词库为空，可到提示词中心添加或拉取模板'); return; }
+    const template = result.item;
+    ideaRecentIds = [...ideaRecentIds.filter(id => id !== template.id), template.id].slice(-20);
+    prompt.value = template.content;
+    if (template.negative && referenceCaps.value.canUseNegative) negativePrompt.value = template.negative;
+    patch(`/api/prompts/${template.id}`, { bumpUse: true }).catch(() => {});
+    lastOptimized.value = null;
+  } catch (error: any) { msg.error(error.message || '获取灵感失败'); }
+  finally { ideaLoading.value = false; }
 }
-async function drawIdea(reset = false) {
-  if (reset) { ideaRecentIds = []; ideaTemplate.value = null; }
-  const request = ++ideaRequest; ideaLoading.value = true;
-  const query = new URLSearchParams(); if (ideaCategory.value) query.set('category', ideaCategory.value); if (ideaSource.value) query.set('source', ideaSource.value); if (ideaFavorite.value) query.set('favorite', '1'); if (ideaRecentIds.length) query.set('exclude', ideaRecentIds.join(','));
-  try { const result = await get(`/api/prompts/random?${query}`); if (request !== ideaRequest || !showIdea.value) return; ideaTemplate.value = result.item; ideaTotal.value = result.total; if (result.item) { ideaRecentIds = [...ideaRecentIds.filter(id => id !== result.item.id), result.item.id].slice(-20); } }
-  catch (error: any) { if (request === ideaRequest) msg.error(error.message || '读取随机模板失败'); }
-  finally { if (request === ideaRequest) ideaLoading.value = false; }
+
+async function runOptimize() {
+  const source = prompt.value.trim();
+  if (!source || optimizing.value) return;
+  optimizing.value = true;
+  lastOptimized.value = null;
+  try {
+    const job = await runLlmJob('optimize', { text: source, language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' });
+    lastOptimized.value = { before: prompt.value };
+    prompt.value = job.result;
+    msg.success('提示词已优化');
+  } catch (error: any) { msg.error(error.message || '优化失败'); }
+  finally { optimizing.value = false; }
 }
-function applyIdea() { if (!ideaTemplate.value || ideaLoading.value) return; const template = ideaTemplate.value; showIdea.value = false; pickTemplate(template); }
+function undoOptimize() {
+  if (!lastOptimized.value) return;
+  prompt.value = lastOptimized.value.before;
+  lastOptimized.value = null;
+}
 
 async function uploadRefFiles(files: FileList | File[]) {
   if (!referenceCaps.value.canUseRefs) return msg.warning('当前渠道不支持参考图');
@@ -1144,14 +1155,13 @@ function restoreBatch(batch: GenerationBatch) {
   refs.value = JSON.parse(JSON.stringify(batch.input.refs || []));
   msg.success('已恢复该批次参数');
 }
-function openChannels() {
-  showChannels.value = true;
-  if (secondaryChannels.value.length || generationChannels.value.length >= 16) return;
-  const choices = providerGroupedModelOptions.value.flatMap(group => group.children).filter(entry => !entry.disabled);
-  const selected = choices.find(entry => entry.value !== selectedEntry.value) || choices[0];
-  if (selected) secondaryChannels.value.push(channelFromEntry(selected.value, studio.models, studio.providers, generationParams()));
+function openAssistant(operation: LlmOperation) {
+  if (operation === 'reverse') { assistantOperation.value = 'reverse'; assistantImage.value = undefined; showAssistant.value = true; return; }
+  if (operation !== 'generate') return;
+  assistantOperation.value = 'generate';
+  assistantImage.value = undefined;
+  assistantInlineOpen.value = !assistantInlineOpen.value;
 }
-function openAssistant(operation: LlmOperation) { assistantOperation.value = operation; assistantImage.value = undefined; showAssistant.value = true; }
 function reversePreviewRef() {
   const image = previewRefItem.value; if (!image) return;
   assistantOperation.value = 'reverse'; assistantImage.value = { ...image };
@@ -1163,7 +1173,7 @@ async function applyAssistant(value: string, original: string, image?: LlmImageI
   await confirmAssistant();
 }
 async function confirmAssistant() {
-  prompt.value = assistantCandidate.value; showAssistantConflict.value = false;
+  prompt.value = assistantCandidate.value; lastOptimized.value = null; showAssistantConflict.value = false;
   const image = assistantCandidateImage.value; assistantCandidateImage.value = undefined;
   if (!image) return;
   try {
@@ -1798,6 +1808,18 @@ onUnmounted(() => {
 
 .prompt-input::placeholder {
   color: var(--pc-text-3);
+}
+
+.tool-active {
+  color: var(--pc-primary) !important;
+}
+
+.composer-assistant {
+  padding-top: 10px;
+  border-top: 1px solid var(--pc-border);
+  max-height: 48vh;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .clear-prompt-btn {

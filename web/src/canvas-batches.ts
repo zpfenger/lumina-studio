@@ -19,7 +19,11 @@ export function canvasBatchSummary(batch: GenerationBatch) {
   const total = batch.items.length;
   const active = counts.queued + counts.running + counts.paused;
   const finished = total - active;
-  const message = `${counts.succeeded}/${total} 个渠道完成${counts.running ? ` · ${counts.running} 生成中` : ''}${counts.queued ? ` · ${counts.queued} 排队` : ''}${counts.failed ? ` · ${counts.failed} 失败` : ''}${counts.canceled ? ` · ${counts.canceled} 取消` : ''}${counts.paused ? ` · ${counts.paused} 暂停` : ''}${counts.missing ? ` · ${counts.missing} 记录缺失` : ''}`;
+  const single = total === 1;
+  const singleMessage = counts.succeeded ? '已完成' : counts.running ? '生成中' : counts.queued ? '排队中' : counts.paused ? '已暂停' : counts.canceled ? '已取消' : counts.missing ? '记录缺失' : '生成失败';
+  const message = single
+    ? singleMessage
+    : `${counts.succeeded}/${total} 个渠道完成${counts.running ? ` · ${counts.running} 生成中` : ''}${counts.queued ? ` · ${counts.queued} 排队` : ''}${counts.failed ? ` · ${counts.failed} 失败` : ''}${counts.canceled ? ` · ${counts.canceled} 取消` : ''}${counts.paused ? ` · ${counts.paused} 暂停` : ''}${counts.missing ? ` · ${counts.missing} 记录缺失` : ''}`;
   return { counts, total, active, finished, message };
 }
 

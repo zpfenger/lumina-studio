@@ -7,34 +7,33 @@
       <n-button v-if="!selectable" size="small" secondary :loading="uploading" @click="fileInput?.click()">上传参考图</n-button>
       <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden @change="upload" />
     </div>
-    <p class="reference-help muted-3">{{ selectable ? `按选择顺序添加，最多 ${max} 张。点击查看可预览大图。` : '上传及用过的参考图统一保存在这里，设为常用后可在创作中快速选择。' }}</p>
-    <div v-if="loading && !items.length" class="reference-empty">正在加载参考图…</div>
-    <div v-else-if="!items.length" class="reference-empty muted">{{ filter === 'favorite' ? '暂无常用参考图，可在全部参考图中标记。' : filter === 'trash' ? '参考图回收站为空。' : '暂无符合条件的参考图，上传图片或从图库选取后会自动归档。' }}</div>
-    <div v-else class="reference-grid">
-      <article v-for="asset in items" :key="asset.id" class="reference-card" :class="{ selected: selected.some(ref => ref.assetId === asset.id) }">
-        <button class="reference-image" :disabled="asset.missing" :aria-label="`查看 ${asset.name}`" @click="openDetail(asset)">
-          <img v-if="!asset.missing" :src="asset.url" :alt="asset.name" loading="lazy" />
-          <span v-else>文件缺失</span>
-          <span v-if="asset.favorite" class="reference-favorite">常用</span>
-        </button>
-        <div class="reference-name" :title="asset.name">{{ asset.name }}</div>
-        <div class="reference-meta muted-3">{{ asset.width }} × {{ asset.height }} · 使用 {{ asset.useCount }} 次</div>
-        <div class="reference-actions">
-          <n-button v-if="filter !== 'trash'" size="tiny" :disabled="asset.missing" :type="selectable && selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ selectable ? selected.some(ref => ref.assetId === asset.id) ? `已选 ${selected.findIndex(ref => ref.assetId === asset.id) + 1}` : '选择' : '用作参考' }}</n-button>
-          <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
-          <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
-          <n-button v-if="filter !== 'trash'" size="tiny" text @click="change(asset, { favorite: !asset.favorite })">{{ asset.favorite ? '取消常用' : '设为常用' }}</n-button>
-          <n-button v-else size="tiny" text type="primary" @click="change(asset, { trash: false })">恢复</n-button>
-        </div>
-      </article>
+    <div class="reference-scroll">
+      <div v-if="loading && !items.length" class="reference-empty">正在加载参考图…</div>
+      <div v-else-if="!items.length" class="reference-empty muted">{{ filter === 'favorite' ? '暂无常用参考图，可在全部参考图中标记。' : filter === 'trash' ? '参考图回收站为空。' : '暂无参考图，可上传图片或从图库选取。' }}</div>
+      <div v-else class="reference-grid">
+        <article v-for="asset in items" :key="asset.id" class="reference-card" :class="{ selected: selected.some(ref => ref.assetId === asset.id) }">
+          <button class="reference-image" :disabled="asset.missing" :aria-label="`查看 ${asset.name}`" @click="openDetail(asset)">
+            <img v-if="!asset.missing" :src="asset.url" :alt="asset.name" loading="lazy" />
+            <span v-else>文件缺失</span>
+            <span v-if="asset.favorite" class="reference-favorite">常用</span>
+          </button>
+          <div class="reference-name" :title="asset.name">{{ asset.name }}</div>
+          <div class="reference-meta muted-3">{{ asset.width }} × {{ asset.height }} · 使用 {{ asset.useCount }} 次</div>
+          <div class="reference-actions">
+            <n-button v-if="filter !== 'trash'" size="tiny" :disabled="asset.missing" :type="selectable && selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ selectable ? selected.some(ref => ref.assetId === asset.id) ? `已选 ${selected.findIndex(ref => ref.assetId === asset.id) + 1}` : '选择' : '用作参考' }}</n-button>
+            <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
+            <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
+            <n-button v-if="filter !== 'trash'" size="tiny" text @click="change(asset, { favorite: !asset.favorite })">{{ asset.favorite ? '取消常用' : '设为常用' }}</n-button>
+            <n-button v-else size="tiny" text type="primary" @click="change(asset, { trash: false })">恢复</n-button>
+          </div>
+        </article>
+      </div>
     </div>
     <div class="reference-footer">
       <span class="muted-3">{{ items.length }} / {{ total }} 张</span>
       <n-button v-if="hasMore" size="small" secondary :loading="loading" @click="load(true)">加载更多</n-button>
-      <template v-if="selectable">
-        <span class="muted">已选 {{ selected.length }} 张</span>
-        <n-button size="small" type="primary" :disabled="!selected.length" @click="emit('select', selected.slice())">添加所选参考图</n-button>
-      </template>
+      <span v-if="selectable" class="reference-selected">已选 {{ selected.length }} / {{ max }}</span>
+      <n-button v-if="selectable" size="small" type="primary" :disabled="!selected.length" @click="emit('select', selected.slice())">添加所选{{ selected.length ? ` (${selected.length})` : '' }}</n-button>
     </div>
     <n-modal v-model:show="detailVisible" preset="card" :title="detail?.name || '参考图'" style="width: min(840px, 94vw)">
       <template v-if="detail">
@@ -124,5 +123,5 @@ onMounted(() => load()); onActivated(() => load()); onUnmounted(() => { requestS
 </script>
 
 <style scoped>
-.reference-library{display:flex;flex-direction:column;gap:12px;min-height:0}.reference-toolbar,.reference-actions,.reference-footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.reference-search{width:240px;max-width:100%}.reference-help{font-size:12px;margin:0}.reference-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:12px}.reference-card{padding:8px;border:1px solid var(--pc-border);border-radius:10px;background:var(--pc-surface)}.reference-card.selected{border-color:var(--pc-primary)}.reference-image{display:block;position:relative;width:100%;height:150px;background:var(--pc-surface-2);border:0;border-radius:6px;overflow:hidden;color:var(--pc-text-3);cursor:pointer}.reference-image img{width:100%;height:100%;object-fit:contain}.reference-favorite{position:absolute;top:7px;right:7px;padding:2px 6px;border-radius:4px;background:var(--pc-primary);color:#fff;font-size:11px}.reference-name{font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:8px}.reference-meta{font-size:11px;margin:4px 0 8px}.reference-empty{padding:40px 15px;text-align:center}.reference-footer{justify-content:flex-end;font-size:12px}.reference-preview{display:flex;align-items:center;justify-content:center;min-height:160px;max-height:60vh;background:var(--pc-surface-2);border-radius:8px}.reference-preview img{max-width:100%;max-height:60vh;object-fit:contain}.reference-detail-info{font-size:12px;margin:14px 0;overflow-wrap:anywhere}.reference-editor{display:grid;grid-template-columns:1fr 1fr auto;gap:8px}.reference-history{font-size:12px;max-height:120px;overflow:auto;margin-top:14px}.reference-image:focus-visible{outline:2px solid var(--pc-primary);outline-offset:2px}@media(max-width:600px){.reference-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.reference-editor{grid-template-columns:1fr}.reference-image{height:120px}}
+.reference-library{display:flex;flex-direction:column;gap:12px;min-height:0;height:100%}.reference-toolbar,.reference-actions,.reference-footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.reference-search{width:240px;max-width:100%}.reference-scroll{flex:1;min-height:0;overflow-y:auto;padding-right:4px}.reference-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.reference-card{padding:8px;border:1px solid var(--pc-border);border-radius:10px;background:var(--pc-surface)}.reference-card.selected{border-color:var(--pc-primary)}.reference-image{display:block;position:relative;width:100%;height:140px;background:var(--pc-surface-2);border:0;border-radius:6px;overflow:hidden;color:var(--pc-text-3);cursor:pointer}.reference-image img{width:100%;height:100%;object-fit:cover}.reference-favorite{position:absolute;top:7px;right:7px;padding:2px 6px;border-radius:4px;background:var(--pc-primary);color:#fff;font-size:11px}.reference-name{font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:8px}.reference-meta{font-size:11px;margin:4px 0 8px}.reference-empty{padding:40px 15px;text-align:center}.reference-footer{justify-content:flex-end;font-size:12px;padding-top:10px;border-top:1px solid var(--pc-border);flex-shrink:0}.reference-footer .reference-selected{margin-left:auto;color:var(--pc-text-2)}.reference-preview{display:flex;align-items:center;justify-content:center;min-height:160px;max-height:60vh;background:var(--pc-surface-2);border-radius:8px}.reference-preview img{max-width:100%;max-height:60vh;object-fit:contain}.reference-detail-info{font-size:12px;margin:14px 0;overflow-wrap:anywhere}.reference-editor{display:grid;grid-template-columns:1fr 1fr auto;gap:8px}.reference-history{font-size:12px;max-height:120px;overflow:auto;margin-top:14px}.reference-image:focus-visible{outline:2px solid var(--pc-primary);outline-offset:2px}@media(max-width:600px){.reference-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.reference-editor{grid-template-columns:1fr}.reference-image{height:120px}.reference-footer{flex-wrap:wrap}}
 </style>

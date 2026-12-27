@@ -36,8 +36,7 @@
         <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="loadPrompts()" />
         <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; loadPrompts()"><Star :size="12" />我的收藏</button>
         <n-button size="small" secondary :disabled="!prompts.length" @click="selectVisiblePrompts">{{ selectedPromptIds.size === prompts.length && prompts.length ? '取消本页选择' : '选择已显示' }}</n-button>
-        <n-button size="small" secondary :disabled="!selectedPrompts.length" @click="bulkTranslationShow = true">翻译所选 ({{ selectedPrompts.length }})</n-button>
-        <span class="prompt-sort-hint">创建时间 · 最新在前</span>
+        <n-button size="small" secondary :loading="bulkTranslating" :disabled="!selectedPrompts.length || bulkTranslating" @click="translateSelected">{{ bulkTranslating ? '翻译中…' : `翻译所选 (${selectedPrompts.length})` }}</n-button>
       </div>
       <div v-if="categories.length" class="category-bar">
         <div class="cat-pills">
@@ -104,19 +103,10 @@
               <span class="muted-3" style="font-size: 11px">使用 {{ p.use_count || 0 }} 次</span>
               <div class="tpl-ops">
                 <n-button size="tiny" type="primary" @click="useTemplate(p)">使用</n-button>
-                <n-button size="tiny" secondary @click="openDetail(p)">详情</n-button>
-                <n-button size="tiny" secondary @click="openAssistant('translate', p)">翻译中文</n-button>
                 <n-button size="tiny" secondary @click="openEditor(p)">编辑</n-button>
-                <n-button size="tiny" secondary @click="openVersions(p)">版本</n-button>
-                <n-button size="tiny" secondary title="复制提示词内容" @click="copy(p.content)">复制</n-button>
-                <n-popconfirm @positive-click="removePrompt(p.id)">
-                  <template #trigger>
-                    <n-button size="tiny" quaternary type="error" title="删除模板">
-                      <Trash2 :size="13" />
-                    </n-button>
-                  </template>
-                  确定删除模板「{{ p.title }}」？
-                </n-popconfirm>
+                <n-dropdown trigger="click" :options="cardMenuOptions" @select="(key: string) => onCardAction(key, p)">
+                  <n-button size="tiny" quaternary title="更多操作"><MoreHorizontal :size="16" /></n-button>
+                </n-dropdown>
               </div>
             </div>
           </div>
@@ -130,14 +120,11 @@
     </template>
 
     <template v-else-if="tab === 'sources'">
-      <div class="source-intro">
-        <div><b>把灵感收藏到本地</b><p>内置与自定义来源都可新增、编辑、删除。拉取时提示词与图片会缓存在本机（提示词写入本地库、图片保存到本机目录），再次拉取仅更新变化内容，并保留你的收藏和本地编辑。</p></div>
-        <div class="source-intro-side">
-          <span class="source-total">共 {{ sources.length }} 个来源 · 本地已收录 {{ sources.reduce((sum, s) => sum + s.totalCount, 0) }} 条</span>
-          <n-button size="small" type="primary" @click="openSourceEditor()">
-            <template #icon><Plus :size="14" /></template>新增来源
-          </n-button>
-        </div>
+      <div class="source-bar">
+        <span class="muted-3">共 {{ sources.length }} 个来源 · 已收录 {{ sources.reduce((sum, s) => sum + s.totalCount, 0) }} 条</span>
+        <n-button size="small" type="primary" @click="openSourceEditor()">
+          <template #icon><Plus :size="14" /></template>新增来源
+        </n-button>
       </div>
       <div class="page-scroll">
         <div v-if="sourcesLoading && !sources.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载来源…</span></div>
@@ -269,23 +256,41 @@
           />
         </div>
         <div>
-          <div class="muted" style="font-size: 12px; margin-bottom:4px">提示词内容（支持 <code v-pre>{{变量名}}</code> 语法自动生成变量表单）</div>
-          <n-input v-model:value="editForm.content" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" placeholder="输入提示词…" />
-        </div>
-        <div v-if="extractVars(editForm.content).length" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center">
-          <span class="muted" style="font-size: 12px">识别到变量：</span>
-          <n-tag v-for="v in extractVars(editForm.content)" :key="v" size="small" type="info">{{ v }}</n-tag>
+          <div class="editor-field-head">
+            <span class="field-label">提示词内容</span>
+            <div class="editor-ai-tools">
+              <n-button size="tiny" secondary @click="toggleEditorAssistant">AI 生成</n-button>
+              <n-button size="tiny" secondary :loading="editorOptimizing" :disabled="!editForm.content.trim() || editorOptimizing" @click="optimizeEditor">AI 优化</n-button>
+            </div>
+          </div>
+          <n-input v-model:value="editForm.content" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" :placeholder="'输入提示词，可使用 {{变量名}} 语法'" />
+          <div v-if="extractVars(editForm.content).length" class="editor-vars">
+            <span class="muted-3">变量</span>
+            <n-tag v-for="v in extractVars(editForm.content)" :key="v" size="small" type="info" :bordered="false">{{ v }}</n-tag>
+          </div>
+          <div v-show="editorAssistantOpen" class="editor-assistant">
+            <PromptAssistantPanel
+              embedded
+              :show="editorAssistantOpen"
+              operation="generate"
+              :text="editForm.content"
+              :category="editForm.category"
+              :show-save="false"
+              apply-label="应用到内容"
+              @update:show="editorAssistantOpen = $event"
+              @apply="applyEditorAssistant"
+            />
+          </div>
         </div>
         <div>
-          <div class="muted" style="font-size: 12px; margin-bottom:4px">负面提示词（可选）</div>
+          <div class="field-label" style="margin-bottom:4px">负面提示词（可选）</div>
           <n-input v-model:value="editForm.negative" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="不希望出现的元素…" />
         </div>
         <div class="editor-image-section">
           <div class="editor-images-heading"><span>示例图片（可选）</span><n-button size="small" secondary :loading="imagesUploading" :disabled="imagesUploading" @click="imageInput?.click()"><template #icon><ImagePlus :size="14" /></template>添加图片</n-button></div>
           <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="onImageSelect" />
           <div v-if="editForm.images.length" class="editor-images"><div v-for="(image, i) in editForm.images" :key="`${image}-${i}`"><img :src="image" alt="示例图片" @error="onImageError" /><button type="button" :aria-label="`移除第 ${i + 1} 张图片`" @click="editForm.images.splice(i, 1)"><X :size="13" /></button></div></div>
-          <div class="image-url-row"><n-input v-model:value="imageUrl" size="small" clearable placeholder="也可以添加公开图片链接（https://…）" @keydown.enter="addImageUrl" /><n-button size="small" secondary @click="addImageUrl">添加链接</n-button></div>
-          <p v-if="editingImported" class="muted-3">这是来源提示词的本地编辑，后续拉取会保留你的修改。</p>
+          <div class="image-url-row"><n-input v-model:value="imageUrl" size="small" clearable placeholder="或粘贴图片链接（https://…）" @keydown.enter="addImageUrl" /><n-button size="small" secondary @click="addImageUrl">添加</n-button></div>
         </div>
         <n-input v-if="editForm.id" v-model:value="editForm.versionNote" size="small" placeholder="本次版本修改备注（可选）" />
       </div>
@@ -297,24 +302,31 @@
       </template>
     </n-modal>
 
-    <n-modal v-model:show="detailShow" preset="card" :title="detailPrompt?.title || '提示词详情'" style="width: min(960px, 94vw)">
+    <n-modal v-model:show="detailShow" preset="card" :title="detailPrompt?.title || '提示词详情'" style="width: min(1060px, 94vw)">
       <div v-if="detailPrompt" class="prompt-detail">
         <div v-if="detailPrompt.images?.length" class="detail-images"><img v-for="(image, i) in detailPrompt.images" :key="`${image}-${i}`" :src="image" :alt="`${detailPrompt.title} · ${i + 1}`" loading="lazy" @error="onImageError" /></div>
         <div class="detail-meta"><n-tag v-if="detailPrompt.category" size="small" :bordered="false">{{ detailPrompt.category }}</n-tag><span>{{ detailPrompt.sourceName || '个人提示词' }}</span><span v-if="detailPrompt.author">{{ detailPrompt.author }}</span><span v-if="detailPrompt.localEdited">已本地编辑</span><a v-if="safeExternalUrl(detailPrompt.sourceUrl)" :href="safeExternalUrl(detailPrompt.sourceUrl)" target="_blank" rel="noopener noreferrer">查看原始来源<ExternalLink :size="12" /></a></div>
         <div class="detail-meta"><time :datetime="detailPrompt.created_at">创建于 {{ fmtTime(detailPrompt.created_at) }}</time></div>
         <div class="translation-tools">
-          <n-button size="small" :type="detailLanguage === 'original' ? 'primary' : 'default'" secondary @click="detailLanguage = 'original'">原文</n-button>
-          <n-button size="small" :type="detailLanguage === 'zh' ? 'primary' : 'default'" secondary :disabled="!chineseTranslation" @click="detailLanguage = 'zh'">中文译文</n-button>
-          <n-button size="small" secondary @click="openAssistant('translate', detailPrompt)">{{ chineseTranslation ? '重新翻译' : '翻译为中文' }}</n-button>
-          <span v-if="translationsLoading" class="muted-3">加载译文…</span>
+          <div class="lang-switch" role="tablist" aria-label="语言">
+            <button type="button" class="lang-btn" :class="{ active: detailLanguage === 'original' }" @click="detailLanguage = 'original'">原文</button>
+            <button type="button" class="lang-btn" :class="{ active: detailLanguage === 'zh' }" :disabled="!chineseTranslation" @click="detailLanguage = 'zh'">译文</button>
+            <button type="button" class="lang-btn" :class="{ active: detailLanguage === 'both' }" :disabled="!chineseTranslation" @click="detailLanguage = 'both'">对照</button>
+          </div>
+          <span v-if="translationsLoading" class="muted-3" style="font-size:12px">加载译文…</span>
           <span v-if="translationsError" class="inline-error">{{ translationsError }}</span>
+          <n-button size="small" secondary :loading="detailTranslating" :disabled="translationsLoading || detailTranslating" @click="translateDetail">{{ detailTranslating ? '翻译中…' : chineseTranslation ? '重新翻译' : '翻译为中文' }}</n-button>
         </div>
-        <n-alert v-if="detailLanguage === 'zh' && chineseTranslation?.stale" type="warning">原文已更新，当前译文对应旧版本，可重新翻译。英文原文仍保留。</n-alert>
-        <div class="detail-content">{{ displayedDetailText }}</div>
-        <div v-if="detailLanguage === 'zh' && chineseTranslation" class="detail-meta"><span>译文模型：{{ chineseTranslation.modelId }}</span><time :datetime="chineseTranslation.updatedAt">翻译于 {{ fmtTime(chineseTranslation.updatedAt) }}</time></div>
+        <p v-if="detailLanguage !== 'original' && chineseTranslation?.stale" class="translate-stale">原文已更新，当前译文可能过期。</p>
+        <div v-if="detailLanguage === 'both' && chineseTranslation" class="detail-compare">
+          <div><span class="compare-label">原文</span><div class="detail-content">{{ detailPrompt.content }}</div></div>
+          <div><span class="compare-label">中文译文</span><div class="detail-content">{{ chineseTranslation.content }}</div></div>
+        </div>
+        <div v-else class="detail-content">{{ displayedDetailText }}</div>
+        <div v-if="detailLanguage !== 'original' && chineseTranslation" class="detail-meta"><span>译文模型：{{ chineseTranslation.modelId }}</span><time :datetime="chineseTranslation.updatedAt">翻译于 {{ fmtTime(chineseTranslation.updatedAt) }}</time></div>
         <div v-if="detailPrompt.negative" class="detail-negative"><b>负面提示词</b><div>{{ detailPrompt.negative }}</div></div>
       </div>
-      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · 更新于 {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(displayedDetailText)">复制{{ detailLanguage === 'zh' ? '译文' : '原文' }}</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑原文</n-button><n-button size="small" type="primary" @click="useTemplate({ ...detailPrompt, content: displayedDetailText })">带入创作</n-button></div></template>
+      <template #footer><div v-if="detailPrompt" class="detail-ops"><span class="muted-3">使用 {{ detailPrompt.use_count || 0 }} 次 · 更新于 {{ fmtTime(detailPrompt.updated_at) }}</span><n-button size="small" secondary @click="toggleFav(detailPrompt)">{{ detailPrompt.favorite ? '取消收藏' : '收藏' }}</n-button><n-button size="small" secondary @click="copy(displayedDetailText)">复制{{ detailLanguage === 'original' ? '原文' : '译文' }}</n-button><n-button size="small" secondary @click="openEditor(detailPrompt)">编辑原文</n-button><n-button size="small" type="primary" @click="useTemplate({ ...detailPrompt, content: displayedDetailText })">带入创作</n-button></div></template>
     </n-modal>
 
     <!-- 变量替换并带入创作 -->
@@ -347,8 +359,7 @@
         </div>
         <div class="form-field">
           <label for="source-url">来源链接</label>
-          <n-input id="source-url" v-model:value="sourceForm.url" placeholder="https://github.com/owner/repo 或 https://yafeng.me/" />
-          <p class="field-hint">支持 GitHub 提示词仓库、YaFeng（yafeng.me）站点与 JSON 数据地址。修改内置来源的链接后会按新地址重新识别类型。</p>
+          <n-input id="source-url" v-model:value="sourceForm.url" placeholder="GitHub 仓库 / yafeng.me / JSON 地址" />
         </div>
         <div class="form-row">
           <div class="form-field">
@@ -358,14 +369,12 @@
           <div class="form-field">
             <label>拉取上限</label>
             <n-input-number v-model:value="sourceForm.maxItems" :min="0" :step="50" placeholder="0 表示全部" style="width: 100%" />
-            <p class="field-hint">0 表示拉取全部；例如填 200 只拉取最新 200 条。</p>
           </div>
         </div>
         <div class="form-field">
           <label for="source-note">备注（可选）</label>
-          <n-input id="source-note" v-model:value="sourceForm.note" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="显示在来源卡片上的说明" />
+          <n-input id="source-note" v-model:value="sourceForm.note" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="显示在来源卡片上" />
         </div>
-        <p v-if="sourceForm.id && sourceForm.builtin" class="field-hint">这是内置来源，同样可以修改名称、链接、备注或删除。拉取时提示词会写入本地库，图片会下载到本机缓存目录。</p>
       </div>
       <template #footer>
         <div style="display:flex; justify-content:flex-end; gap:8px">
@@ -379,7 +388,7 @@
     <n-modal v-model:show="deleteSourceShow" preset="card" title="删除提示词来源" style="width: min(480px, 94vw)">
       <div v-if="deleteSourceTarget" class="delete-source">
         <p>确定删除来源「{{ deleteSourceTarget.name }}」？</p>
-        <p class="field-hint">删除后无法再从此来源拉取更新。默认保留已导入到本地的提示词与图片缓存，仍可在提示词库中查看和使用。</p>
+        <p class="field-hint">默认保留已导入到本地的提示词与图片。</p>
         <n-checkbox v-if="deleteSourceTarget.totalCount > 0" v-model:checked="deleteSourceWithPrompts">
           同时删除已导入的 {{ deleteSourceTarget.totalCount }} 条提示词及其版本历史
         </n-checkbox>
@@ -413,25 +422,26 @@
     </n-modal>
   </div>
     <PromptAssistantModal v-model:show="assistantShow" :operation="assistantOperation" :text="assistantTarget?.content || ''" :prompt-id="assistantOperation === 'translate' ? assistantTarget?.id : null" :category="assistantTarget?.category || category" @apply="applyAssistant" @saved="loadPrompts()" @completed="assistantCompleted" />
-    <BulkTranslationModal v-model:show="bulkTranslationShow" :prompts="selectedPrompts" @completed="detailPrompt && loadTranslations(detailPrompt.id)" />
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { useMessage } from 'naive-ui';
-import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X, Pencil } from 'lucide-vue-next';
+import { useDialog, useMessage } from 'naive-ui';
+import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X, MoreHorizontal, Pencil } from 'lucide-vue-next';
 import { get, post, patch, del, fmtTime, copyToClipboard, fileToDataUrl } from '@/api';
 import EmptyState from '@/components/EmptyState.vue';
 import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
-import BulkTranslationModal from '@/components/BulkTranslationModal.vue';
+import PromptAssistantPanel from '@/components/PromptAssistantPanel.vue';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion, PromptSource } from '@/types';
 import type { LlmJob, PromptLocalization } from '@/llm-types';
+import { runLlmJob } from '@/llm-direct';
 
 const studio = useStudioStore();
 const router = useRouter();
 const msg = useMessage();
+const dialog = useDialog();
 
 const tab = ref('templates');
 const search = ref('');
@@ -455,19 +465,21 @@ const galleryHistory = ref<ImageItem[]>([]);
 const editorShow = ref(false);
 const editForm = reactive({ id: '', title: '', category: '', content: '', negative: '', versionNote: '', images: [] as string[] });
 const savingPrompt = ref(false);
-const editingImported = ref(false);
+const editorAssistantOpen = ref(false);
+const editorOptimizing = ref(false);
 const imageInput = ref<HTMLInputElement | null>(null);
 const imageUrl = ref('');
 const imagesUploading = ref(false);
 const detailPrompt = ref<PromptTemplate | null>(null);
 const detailShow = ref(false);
-const detailLanguage = ref<'original' | 'zh'>('original');
+const detailLanguage = ref<'original' | 'zh' | 'both'>('original');
+const detailTranslating = ref(false);
 const translations = ref<PromptLocalization[]>([]), translationsLoading = ref(false), translationsError = ref('');
 const chineseTranslation = computed(() => translations.value.find(item => item.language === 'zh'));
-const displayedDetailText = computed(() => detailLanguage.value === 'zh' && chineseTranslation.value ? chineseTranslation.value.content : detailPrompt.value?.content || '');
+const displayedDetailText = computed(() => detailLanguage.value !== 'original' && chineseTranslation.value ? chineseTranslation.value.content : detailPrompt.value?.content || '');
 const assistantShow = ref(false), assistantOperation = ref<'translate' | 'generate' | 'reverse'>('generate'), assistantTarget = ref<PromptTemplate | null>(null);
 let translationRequest = 0;
-const selectedPromptIds = ref(new Set<string>()), bulkTranslationShow = ref(false);
+const selectedPromptIds = ref(new Set<string>()), bulkTranslating = ref(false);
 const selectedPrompts = computed(() => prompts.value.filter(prompt => selectedPromptIds.value.has(prompt.id)).map(prompt => ({ id: prompt.id, title: prompt.title })));
 function togglePromptSelection(id: string, checked: boolean) { const next = new Set(selectedPromptIds.value); if (checked) next.add(id); else next.delete(id); selectedPromptIds.value = next; }
 function selectVisiblePrompts() { selectedPromptIds.value = prompts.value.every(prompt => selectedPromptIds.value.has(prompt.id)) ? new Set() : new Set(prompts.value.map(prompt => prompt.id)); }
@@ -793,7 +805,7 @@ function openEditor(p?: PromptTemplate) {
   editorSession += 1;
   imageUrl.value = '';
   imagesUploading.value = false;
-  editingImported.value = Boolean(p?.sourceId);
+  editorAssistantOpen.value = false;
   if (p) {
     Object.assign(editForm, { id: p.id, title: p.title, category: p.category, content: p.content, negative: p.negative, versionNote: '', images: [...(p.images || [])] });
   } else {
@@ -803,9 +815,108 @@ function openEditor(p?: PromptTemplate) {
   editorShow.value = true;
 }
 
+function toggleEditorAssistant() {
+  editorAssistantOpen.value = !editorAssistantOpen.value;
+}
+async function optimizeEditor() {
+  const source = editForm.content.trim();
+  if (!source || editorOptimizing.value) return;
+  editorOptimizing.value = true;
+  try {
+    const job = await runLlmJob('optimize', { text: source, language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' });
+    editForm.content = job.result;
+    editorAssistantOpen.value = false;
+    msg.success('已优化');
+  } catch (failure: any) { msg.error(failure.message || '优化失败'); }
+  finally { editorOptimizing.value = false; }
+}
+function applyEditorAssistant(value: string) {
+  editForm.content = value;
+  editorAssistantOpen.value = false;
+  msg.success('已应用到内容');
+}
+
+const translatingIds = reactive(new Set<string>());
+async function translateSelected() {
+  const list = selectedPrompts.value.slice();
+  if (!list.length || bulkTranslating.value) return;
+  bulkTranslating.value = true;
+  const notice = msg.loading(`正在翻译所选 ${list.length} 条…`, { duration: 0 });
+  let succeeded = 0, failed = 0, cursor = 0;
+  try {
+    const worker = async () => {
+      while (cursor < list.length) {
+        const item = list[cursor++];
+        try { await runLlmJob('translate', { promptId: item.id }); succeeded += 1; }
+        catch { failed += 1; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, list.length) }, worker));
+    notice.destroy();
+    if (failed) msg.warning(`翻译完成 ${succeeded} 条，失败 ${failed} 条`);
+    else msg.success(`已完成 ${succeeded} 条翻译并保存`);
+    await loadPrompts();
+    if (detailPrompt.value) await loadTranslations(detailPrompt.value.id);
+  } catch (failure: any) { notice.destroy(); msg.error(failure.message || '批量翻译失败'); }
+  finally { bulkTranslating.value = false; }
+}
+async function translatePrompt(prompt: PromptTemplate) {
+  if (translatingIds.has(prompt.id)) return;
+  translatingIds.add(prompt.id);
+  const notice = msg.loading(`正在翻译「${prompt.title}」…`, { duration: 0 });
+  try {
+    await runLlmJob('translate', { promptId: prompt.id });
+    notice.destroy();
+    msg.success(`「${prompt.title}」翻译完成并已保存`);
+    await loadPrompts();
+    if (detailPrompt.value?.id === prompt.id) { await loadTranslations(prompt.id); if (chineseTranslation.value) detailLanguage.value = 'zh'; }
+  } catch (failure: any) { notice.destroy(); msg.error(failure.message || '翻译失败'); }
+  finally { translatingIds.delete(prompt.id); }
+}
+async function translateDetail() {
+  if (!detailPrompt.value || detailTranslating.value) return;
+  const id = detailPrompt.value.id;
+  detailTranslating.value = true;
+  try {
+    await runLlmJob('translate', { promptId: id });
+    await loadTranslations(id);
+    if (detailPrompt.value?.id === id) {
+      detailLanguage.value = 'zh';
+      msg.success('翻译完成并已保存');
+    }
+    await loadPrompts();
+  } catch (failure: any) { msg.error(failure.message || '翻译失败'); }
+  finally { detailTranslating.value = false; }
+}
+
+const cardMenuOptions = [
+  { label: '详情', key: 'detail' },
+  { label: '翻译中文', key: 'translate' },
+  { label: '版本历史', key: 'versions' },
+  { label: '复制内容', key: 'copy' },
+  { type: 'divider', key: 'divider' },
+  { label: '删除', key: 'delete' },
+];
+function onCardAction(key: string, p: PromptTemplate) {
+  if (key === 'detail') openDetail(p);
+  else if (key === 'translate') translatePrompt(p);
+  else if (key === 'versions') openVersions(p);
+  else if (key === 'copy') copy(p.content);
+  else if (key === 'delete') {
+    dialog.warning({
+      title: '删除提示词',
+      content: `确定删除「${p.title}」？`,
+      positiveText: '删除',
+      negativeText: '取消',
+      onPositiveClick: () => removePrompt(p.id),
+    });
+  }
+}
+
 function openDetail(p: PromptTemplate) {
   detailPrompt.value = p;
   detailLanguage.value = 'original';
+  detailTranslating.value = false;
   translations.value = [];
   detailShow.value = true;
   loadTranslations(p.id);
@@ -820,6 +931,11 @@ async function loadTranslations(id: string) {
 function openAssistant(operation: 'translate' | 'generate' | 'reverse', target?: PromptTemplate) { assistantOperation.value = operation; assistantTarget.value = target || null; detailShow.value = false; assistantShow.value = true; }
 async function applyAssistant(content: string, _original: string, image?: import('@/llm-types').LlmImageInput) {
   const target = assistantTarget.value;
+  if (target && assistantOperation.value === 'translate') {
+    openDetail(target);
+    detailLanguage.value = 'zh';
+    return;
+  }
   if (target) useTemplate({ ...target, content });
   else { let refs: import('@/types').RefItem[] = []; if (image) { try { const response = await post<{ ref: import('@/types').RefItem }>('/api/references', image.dataUrl ? { data: image.dataUrl, name: image.name } : { ref: image }); refs = [response.ref]; } catch (failure: any) { msg.error(`参考图添加失败：${failure.message}，提示词仍可使用`); } } studio.sendToCreate({ prompt: content, ...(refs.length ? { refs } : {}) }); router.push('/create'); }
 }
@@ -1000,6 +1116,12 @@ onUnmounted(() => {
 }
 
 .header-ops { display: flex; align-items: center; gap: 8px; }
+.source-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.editor-field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; flex-wrap: wrap; }
+.editor-ai-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.editor-vars { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; font-size: 11px; }
+.editor-assistant { margin-top: 10px; padding: 12px; border: 1px solid var(--pc-border); border-radius: 10px; background: var(--pc-surface-2); }
+.field-label { font-size: 12px; color: var(--pc-text-3); }
 .prompt-sort-hint { margin-left: auto; color: var(--pc-text-3); font-size: 12px; }
 .prompt-created { color: var(--pc-text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .category-bar { padding-top: 2px; }
@@ -1054,7 +1176,7 @@ onUnmounted(() => {
 .editor-images button { position: absolute; right: 3px; top: 3px; border: 0; border-radius: 5px; background: rgba(0,0,0,.65); color: white; padding: 3px; display: flex; cursor: pointer; }
 .image-url-row { display: flex; gap: 8px; }
 .prompt-detail { max-height: 68vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
-.detail-images { display: flex; gap: 10px; overflow-x: auto; background: var(--pc-surface-2); padding: 10px; border-radius: 8px; flex-shrink: 0; }
+.detail-images { display: flex; justify-content: center; gap: 10px; overflow-x: auto; background: var(--pc-surface-2); padding: 10px; border-radius: 8px; flex-shrink: 0; }
 .detail-images img { max-height: 330px; max-width: 100%; object-fit: contain; border-radius: 6px; flex-shrink: 0; }
 .detail-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--pc-text-3); }
 .detail-content { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; color: var(--pc-text); }
@@ -1062,6 +1184,16 @@ onUnmounted(() => {
 .detail-ops { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .detail-ops > span { margin-right: auto; font-size: 11px; }
 .translation-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.lang-switch { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--pc-surface-2); border: 1px solid var(--pc-border); }
+.lang-btn { border: 0; background: transparent; color: var(--pc-text-3); font-size: 12px; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.lang-btn.active { background: var(--pc-primary); color: #fff; font-weight: 600; }
+.lang-btn:disabled { opacity: .45; cursor: not-allowed; }
+.detail-translate-panel { padding: 10px 12px; border: 1px solid var(--pc-border); border-radius: 8px; background: var(--pc-surface-2); }
+.translate-stale { margin: 0; font-size: 12px; color: #d97706; }
+.detail-compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.detail-compare > div { min-width: 0; padding: 12px 14px; border: 1px solid var(--pc-border); border-radius: 10px; background: var(--pc-surface-2); }
+.compare-label { display: block; margin-bottom: 8px; font-size: 12px; color: var(--pc-text-3); }
+@media (max-width: 760px) { .detail-compare { grid-template-columns: 1fr; } }
 
 .cat-pills {
   display: flex;
@@ -1276,8 +1408,7 @@ onUnmounted(() => {
 @media (max-width: 760px) {
   .page-title-row { flex-wrap: wrap; gap: 10px; }
   .header-ops { margin-left: auto; }
-  .source-intro { align-items: flex-start; flex-direction: column; gap: 8px; }
-  .source-intro-side { justify-content: flex-start; }
+  .source-bar { flex-wrap: wrap; }
   .source-grid, .tpl-grid { grid-template-columns: minmax(0, 1fr); }
   .form-row { grid-template-columns: 1fr; }
   .detail-images img { max-height: 250px; }

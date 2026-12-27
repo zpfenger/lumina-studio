@@ -796,7 +796,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.gallery-mode-tabs{display:flex;gap:8px;margin-bottom:12px}.gallery-workspace{display:flex;flex-direction:column;flex:1;min-height:0}
+.gallery-mode-tabs{display:flex;gap:8px;margin-bottom:12px}.gallery-workspace{display:flex;flex-direction:column;gap:14px;flex:1;min-height:0}
 .page-wrap {
   position: relative;
 }
