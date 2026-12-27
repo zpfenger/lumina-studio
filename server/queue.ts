@@ -95,6 +95,28 @@ export function extractTaskPullCandidates(
   return out;
 }
 
+function partialWarning(r: any, params: GenParams, imageIds: number[]): string {
+  if (r.status !== 'succeeded') return '';
+  const requested = Math.max(1, Number(params.n) || 1);
+  const returned = imageIds.length;
+  if (requested <= 1 || returned >= requested) return '';
+  const missing = requested - returned;
+  let upstream: any = null;
+  try {
+    const stored = parseJson<any>(r.response, {});
+    upstream = stored?.response && typeof stored.response === 'object' ? stored.response : stored;
+  } catch { /* ignore malformed archived response */ }
+  const rawMessage = String(upstream?.message || upstream?.error?.message || '').replace(/\s+/g, ' ').trim();
+  let reason = rawMessage
+    .replace(/^部分图片生成失败[：:]\s*/, '')
+    .replace(/(?:#\d+\s*[:：]\s*)+/g, '')
+    .replace(/^upstream\s+\w+\s*[:：]\s*/i, '')
+    .trim();
+  if (reason.length > 140) reason = `${reason.slice(0, 140)}…`;
+  if (!reason) reason = Number(upstream?.failed) > 0 ? '部分图片被上游拦截' : '可能被上游内容策略拦截';
+  return `请求 ${requested} 张，实际生成 ${returned} 张，其余 ${missing} 张未返回：${reason}`;
+}
+
 export function rowToTask(
   r: any,
   withImages = true,
@@ -105,6 +127,7 @@ export function rowToTask(
   },
 ) {
   const imageIds = parseJson<number[]>(r.image_ids, []);
+  const taskParams = parseJson<GenParams>(r.params, {});
   const needResp = opts?.includeResponse !== false || r.status !== 'succeeded';
   const parsedResp = needResp ? parseJson<any>(r.response, {}) : {};
   const pullCandidates = r.status !== 'succeeded' ? extractTaskPullCandidates(r, parsedResp, opts?.providerMap) : [];
@@ -125,12 +148,13 @@ export function rowToTask(
     forcedProvider: r.forced_provider,
     prompt: r.prompt,
     negativePrompt: r.negative_prompt,
-    params: parseJson<GenParams>(r.params, {}),
+    params: taskParams,
     refs: parseJson<RefItem[]>(r.refs, []).map((ref) => ({ ...ref, url: refUrl(ref) })),
     projectId: r.project_id,
     source: r.source,
     meta: parseJson<Record<string, unknown>>(r.meta, {}),
     error: r.error,
+    warning: partialWarning(r, taskParams, imageIds),
     attempts: r.attempts,
     imageIds,
     images,

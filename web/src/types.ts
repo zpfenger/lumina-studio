@@ -199,6 +199,7 @@ export interface TaskItem {
   source: string;
   meta: Record<string, unknown>;
   error: string;
+  warning?: string;
   attempts: number;
   imageIds: number[];
   images: ImageItem[];

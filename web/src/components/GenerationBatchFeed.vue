@@ -46,6 +46,7 @@
           <n-progress type="line" :percentage="progress(item.task)" :processing="item.task.status === 'running'" :height="5" :show-indicator="false" />
           <span>{{ item.task.status === 'queued' ? batch.items.length > 1 ? '排队等待并发空闲，其他渠道独立执行' : '排队等待生成' : '正在生成，完成后立即显示结果' }}</span>
         </div>
+        <p v-if="item.task?.warning" class="channel-warning" role="status">{{ item.task.warning }}</p>
         <p v-if="item.task?.status === 'failed'" class="channel-error" role="alert">{{ item.task.error || '此渠道生成失败' }}</p>
         <div v-if="item.task && ['failed','canceled'].includes(item.task.status)" class="channel-retry">
           <n-select size="small" :value="retryEntries[`${batch.id}:${item.channelId}`] || `${item.input.modelId}::${item.input.providerId}::${item.input.endpointId}`" :options="retryOptions(item)" placeholder="选择重试渠道" :disabled="busy.has(item.taskId)" @update:value="(value: string) => retryEntries[`${batch.id}:${item.channelId}`] = value" />
@@ -121,6 +122,7 @@ async function retryChannel(batch: GenerationBatch, item: GenerationBatchItem) {
 .batch-channel:last-child { padding-bottom: 0; }
 .channel-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
 .channel-progress { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; color: var(--pc-text-3); font-size: 11px; }
+.channel-warning { color: #d97706; background: rgba(245, 158, 11, 0.14); border-radius: 7px; padding: 7px 10px; font-size: 12px; line-height: 1.6; margin: 10px 0 0; overflow-wrap: anywhere; }
 .channel-error { color: var(--pc-danger, #d64e5a); font-size: 12px; margin: 12px 0 0; overflow-wrap: anywhere; }
 .channel-retry { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 10px; }
 .channel-retry :deep(.n-select) { width: min(340px, 100%); }

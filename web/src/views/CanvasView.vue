@@ -873,6 +873,7 @@
         <div class="canvas-batch-head"><b>{{ canvasBatchSummary(batch).message }}</b><n-button v-if="canvasBatchSummary(batch).active && !batch.id.startsWith('legacy_')" size="tiny" :disabled="batchActions.has(batch.id)" @click="cancelBatch(batch)">取消本批</n-button></div>
         <div v-for="item in batch.items" :key="item.channelId" class="canvas-batch-channel">
           <div><strong>{{ item.input.providerName || item.input.providerId }} / {{ item.input.modelName }}</strong><span class="muted-3"> · {{ taskStatusHint(item.task) }} · 第 {{ item.attempt }} 次</span></div>
+          <p v-if="item.task?.warning" class="canvas-batch-warning" role="status">{{ item.task.warning }}</p>
           <p v-if="item.task?.error" class="canvas-batch-error">{{ item.task.error }}</p>
           <div class="canvas-retry-row">
             <n-button v-if="item.task && ['queued','running','paused'].includes(item.task.status)" size="tiny" :disabled="batchActions.has(item.taskId)" @click="cancelChannel(batch, item)">取消渠道</n-button>
@@ -4683,6 +4684,7 @@ onUnmounted(() => {
 .canvas-batch-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; font-size: 13px; margin-bottom: 10px; }
 .canvas-batch-channel { padding: 10px 0; border-top: 1px solid var(--pc-border); font-size: 12px; }
 .canvas-batch-error { color: var(--pc-danger, #d64e5a); margin: 8px 0; overflow-wrap: anywhere; }
+.canvas-batch-warning { color: #d97706; background: rgba(245, 158, 11, 0.14); border-radius: 7px; padding: 7px 10px; margin: 8px 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .canvas-retry-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .canvas-retry-row :deep(.n-select) { width: min(360px, 100%); }
 

@@ -378,6 +378,8 @@
                 </span>
               </div>
 
+              <div v-if="t.warning" class="feed-warning" role="status">{{ t.warning }}</div>
+
               <div v-if="t.status === 'failed'" class="feed-error">
                 <AlertCircle :size="14" />
                 <span>{{ t.error || '生成失败' }}</span>
@@ -2289,6 +2291,16 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.feed-warning {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .feed-error {

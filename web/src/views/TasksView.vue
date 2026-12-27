@@ -144,6 +144,7 @@
           </div>
 
           <div v-if="t.error" class="task-err">{{ t.error }}</div>
+          <div v-if="t.warning" class="task-warning" role="status">{{ t.warning }}</div>
 
           <div v-if="t.status !== 'succeeded' && t.pullUrls?.length" class="task-pull-bar">
             <span class="muted" style="font-size: 12px">
@@ -596,6 +597,15 @@ onUnmounted(() => clearInterval(timer));
   background: rgba(244, 63, 94, 0.12);
   color: #fb7185;
   font-size: 12px;
+}
+
+.task-warning {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .task-pull-bar {
