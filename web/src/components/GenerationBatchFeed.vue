@@ -2,11 +2,22 @@
   <div class="batch-feed">
     <section v-for="batch in batches" :key="batch.id" class="batch-card glass-subtle">
       <div class="batch-head">
-        <div><b>{{ summary(batch).message }}</b><span v-if="batch.plannedImages > 1 || batch.items.length > 1" class="batch-count"> · 预计 {{ batch.plannedImages }} 张</span></div>
+        <div v-if="batch.items.length > 1"><b>{{ summary(batch).message }}</b><span class="batch-count"> · 预计 {{ batch.plannedImages }} 张</span></div>
+        <div v-else class="channel-identity">
+          <n-tag size="tiny" :type="statusType(batch.items[0]?.task?.status)" :bordered="false">{{ statusText(batch.items[0]?.task?.status) }}</n-tag>
+          <strong>{{ batch.items[0]?.input.providerName || batch.items[0]?.input.providerId }} / {{ batch.items[0]?.input.modelName }}</strong>
+          <span v-if="batch.plannedImages > 1" class="batch-count">{{ batch.plannedImages }} 张</span>
+          <span v-if="batch.items[0]?.task" class="batch-count">{{ fmtDuration(elapsed(batch.items[0].task)) }}</span>
+        </div>
         <div class="batch-actions">
           <n-button size="tiny" text @click="emit('restore', batch)">恢复参数</n-button>
           <n-button size="tiny" text :disabled="submitting" @click="emit('repeat', batch)">再来一次</n-button>
-          <n-button v-if="summary(batch).active" size="tiny" text type="error" :disabled="busy.has(batch.id)" @click="cancelBatch(batch)">取消本批</n-button>
+          <n-button v-if="summary(batch).active" size="tiny" text type="error" :disabled="busy.has(batch.id)" @click="cancelBatch(batch)">{{ batch.items.length > 1 ? '取消本批' : '取消' }}</n-button>
+          <template v-if="batch.items.length === 1">
+            <n-button size="tiny" text @click="copyPrompt(batch.items[0].input.prompt)">复制提示词</n-button>
+            <n-button v-if="batch.items[0].task && ['failed','canceled'].includes(batch.items[0].task.status) && batch.items[0].task.pullUrls?.length" size="tiny" text @click="emit('quick-pull', batch.items[0].task)">拉取图片</n-button>
+            <n-button v-if="batch.items[0].task && ['failed','canceled'].includes(batch.items[0].task.status)" size="tiny" text @click="emit('pull', batch.items[0].task)">手动拉取</n-button>
+          </template>
           <n-popconfirm @positive-click="removeBatch(batch)">
             <template #trigger>
               <n-button size="tiny" text type="error" :disabled="busy.has(batch.id)">删除</n-button>
@@ -17,7 +28,7 @@
       </div>
       <div class="batch-prompt line-clamp-2">{{ cleanPrompt(batch.input.prompt) }}</div>
       <article v-for="item in batch.items" :key="item.channelId" class="batch-channel">
-        <div class="channel-head">
+        <div v-if="batch.items.length > 1" class="channel-head">
           <div class="channel-identity">
             <n-tag size="tiny" :type="statusType(item.task?.status)" :bordered="false">{{ statusText(item.task?.status) }}</n-tag>
             <strong>{{ item.input.providerName || item.input.providerId }} / {{ item.input.modelName }}</strong>
@@ -33,7 +44,7 @@
         </div>
         <div v-if="item.task && ['queued','running'].includes(item.task.status)" class="channel-progress">
           <n-progress type="line" :percentage="progress(item.task)" :processing="item.task.status === 'running'" :height="5" :show-indicator="false" />
-          <span>{{ item.task.status === 'queued' ? '排队等待并发空闲，其他渠道独立执行' : '正在生成，完成后立即显示结果' }}</span>
+          <span>{{ item.task.status === 'queued' ? batch.items.length > 1 ? '排队等待并发空闲，其他渠道独立执行' : '排队等待生成' : '正在生成，完成后立即显示结果' }}</span>
         </div>
         <p v-if="item.task?.status === 'failed'" class="channel-error" role="alert">{{ item.task.error || '此渠道生成失败' }}</p>
         <div v-if="item.task && ['failed','canceled'].includes(item.task.status)" class="channel-retry">

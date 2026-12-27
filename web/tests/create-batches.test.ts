@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { creationBatchImages, creationReferenceCapabilities, validateCreationRetryEntry, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, ungroupedCreationTasks } from '../src/create-batches.ts';
+import { completeCreationPromptEdit, creationBatchImages, creationReferenceCapabilities, validateCreationRetryEntry, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, undoCreationPromptEdit, ungroupedCreationTasks } from '../src/create-batches.ts';
 import { validateGenerationChannel, type GenerationBatch, type GenerationChannel } from '../src/generation-channels.ts';
 import type { Model, Provider, TaskItem } from '../src/types.ts';
 
@@ -73,4 +73,24 @@ test('retry requires the explicit enabled endpoint and never falls back from a d
   assert.throws(() => validateCreationRetryEntry('text::p::disabled', [m], [provider]), /入口不可用/);
   assert.throws(() => validateCreationRetryEntry('text::p::removed', [m], [provider]), /入口不可用/);
   assert.equal(validateCreationRetryEntry('text::p::text-endpoint', [m], [provider]), 'text::p::text-endpoint');
+});
+test('one-click prompt edits replace unchanged input and undo restores the exact original text', () => {
+  const original = '  subject\nwith details  ';
+  const completed = completeCreationPromptEdit(original, original, 'optimized subject');
+  assert.equal(completed.prompt, 'optimized subject');
+  assert.equal(completed.applied, true); assert.equal(completed.candidate, null);
+  assert.equal(undoCreationPromptEdit(completed.prompt, completed.undo), original);
+  assert.equal(undoCreationPromptEdit('new user edits', completed.undo), 'new user edits');
+});
+test('late optimization or template results preserve edited input and remain available for explicit application', () => {
+  const completed = completeCreationPromptEdit('user added new details', 'original subject', 'optimized original');
+  assert.equal(completed.applied, false); assert.equal(completed.prompt, 'user added new details');
+  assert.deepEqual(completed.candidate, { original: 'original subject', result: 'optimized original' });
+  assert.equal(completed.undo, null);
+  assert.equal(completeCreationPromptEdit('original', 'original', 'result', true).applied, false);
+});
+test('deleting batch records does not let an older poll or stale task list resurrect those records', () => {
+  const batch = { id: 'deleted', createdAt: '', items: [{ channelId: 'ch', taskId: 'task', attempt: 1, history: [] }] } as unknown as GenerationBatch;
+  assert.deepEqual(mergeCreationBatchRecords([batch], [batch], new Set(['deleted'])), []);
+  assert.deepEqual(ungroupedCreationTasks([{ id: 'task' }] as TaskItem[], [], new Set(['task'])), []);
 });

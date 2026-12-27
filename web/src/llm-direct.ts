@@ -2,6 +2,11 @@ import { get, post } from '@/api';
 import type { LlmConnection, LlmDefaults, LlmJob, LlmOperation } from '@/llm-types';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+export interface LlmJobObserver {
+  onUpdate?: (job: LlmJob) => void;
+  onQueryError?: (message: string) => void;
+  isActive?: () => boolean;
+}
 
 /** 选择指定用途的默认模型，未配置用途时回退到默认文本模型。 */
 export async function llmBindingFor(operation: LlmOperation) {
@@ -21,13 +26,21 @@ export async function llmBindingFor(operation: LlmOperation) {
 }
 
 /** 直接创建并等待一个 LLM 任务完成，失败时抛出可读错误。 */
-export async function runLlmJob(operation: LlmOperation, input: Record<string, unknown>) {
+export async function runLlmJob(operation: LlmOperation, input: Record<string, unknown>, observer: LlmJobObserver = {}) {
   const binding = await llmBindingFor(operation);
   const created = await post<{ item: LlmJob }>('/api/llm/jobs', { ...binding, operation, ...input });
-  let job = created.item;
+  return waitForLlmJob(created.item, observer);
+}
+
+/** 跟踪已提交任务；状态查询暂时失败时可继续查询，避免重新创建收费请求。 */
+export async function waitForLlmJob(initial: LlmJob, observer: LlmJobObserver = {}) {
+  let job = initial;
+  observer.onUpdate?.(job);
   while (['queued', 'running'].includes(job.status)) {
     await wait(700);
-    job = (await get<{ item: LlmJob }>(`/api/llm/jobs/${job.id}`)).item;
+    if (observer.isActive && !observer.isActive()) throw new Error('已停止查询；已提交任务仍在服务器执行');
+    try { job = (await get<{ item: LlmJob }>(`/api/llm/jobs/${job.id}`)).item; observer.onUpdate?.(job); }
+    catch (failure: any) { if (!observer.onQueryError) throw failure; observer.onQueryError(failure.message || '暂时无法获取任务状态'); }
   }
   if (job.status !== 'succeeded') throw new Error(job.error || (job.status === 'canceled' ? '任务已取消' : '模型请求失败'));
   return job;

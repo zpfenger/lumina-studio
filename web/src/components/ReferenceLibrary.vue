@@ -1,5 +1,5 @@
 <template>
-  <section class="reference-library">
+  <section class="reference-library" :class="{ selectable }">
     <div class="reference-toolbar">
       <n-button v-for="tab in tabs" :key="tab.value" size="small" :type="filter === tab.value ? 'primary' : 'default'" secondary @click="setFilter(tab.value)">{{ tab.label }}</n-button>
       <n-input v-model:value="search" size="small" clearable placeholder="搜索名称、来源或标签" class="reference-search" @update:value="debouncedLoad" />
@@ -12,15 +12,16 @@
       <div v-else-if="!items.length" class="reference-empty muted">{{ filter === 'favorite' ? '暂无常用参考图，可在全部参考图中标记。' : filter === 'trash' ? '参考图回收站为空。' : '暂无参考图，可上传图片或从图库选取。' }}</div>
       <div v-else class="reference-grid">
         <article v-for="asset in items" :key="asset.id" class="reference-card" :class="{ selected: selected.some(ref => ref.assetId === asset.id) }">
-          <button class="reference-image" :disabled="asset.missing" :aria-label="`查看 ${asset.name}`" @click="openDetail(asset)">
+          <button class="reference-image" :disabled="asset.missing || selectable && isAdded(asset)" :aria-label="`${selectable ? '选择' : '查看'} ${asset.name}`" :aria-pressed="selectable ? selected.some(ref => ref.assetId === asset.id) : undefined" @click="selectable ? useAsset(asset) : openDetail(asset)">
             <img v-if="!asset.missing" :src="asset.url" :alt="asset.name" loading="lazy" />
             <span v-else>文件缺失</span>
             <span v-if="asset.favorite" class="reference-favorite">常用</span>
+            <span v-if="selectable && selected.some(ref => ref.assetId === asset.id)" class="reference-order">{{ selected.findIndex(ref => ref.assetId === asset.id) + 1 }}</span>
           </button>
           <div class="reference-name" :title="asset.name">{{ asset.name }}</div>
           <div class="reference-meta muted-3">{{ asset.width }} × {{ asset.height }} · 使用 {{ asset.useCount }} 次</div>
           <div class="reference-actions">
-            <n-button v-if="filter !== 'trash'" size="tiny" :disabled="asset.missing" :type="selectable && selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ selectable ? selected.some(ref => ref.assetId === asset.id) ? `已选 ${selected.findIndex(ref => ref.assetId === asset.id) + 1}` : '选择' : '用作参考' }}</n-button>
+            <n-button v-if="filter !== 'trash'" size="small" :disabled="asset.missing || selectable && isAdded(asset)" :type="selectable && selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ selectable ? isAdded(asset) ? '已添加' : selected.some(ref => ref.assetId === asset.id) ? '取消选择' : '选择' : '用作参考' }}</n-button>
             <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
             <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
             <n-button v-if="filter !== 'trash'" size="tiny" text @click="change(asset, { favorite: !asset.favorite })">{{ asset.favorite ? '取消常用' : '设为常用' }}</n-button>
@@ -32,8 +33,8 @@
     <div class="reference-footer">
       <span class="muted-3">{{ items.length }} / {{ total }} 张</span>
       <n-button v-if="hasMore" size="small" secondary :loading="loading" @click="load(true)">加载更多</n-button>
-      <span v-if="selectable" class="reference-selected">已选 {{ selected.length }} / {{ max }}</span>
-      <n-button v-if="selectable" size="small" type="primary" :disabled="!selected.length" @click="emit('select', selected.slice())">添加所选{{ selected.length ? ` (${selected.length})` : '' }}</n-button>
+      <span v-if="selectable && !hideSelectionFooter" class="reference-selected">已选 {{ selected.length }} 张</span>
+      <n-button v-if="selectable && !hideSelectionFooter" type="primary" :disabled="!selected.length" @click="emit('select', selected.slice())">添加所选{{ selected.length ? ` (${selected.length})` : '' }}</n-button>
     </div>
     <n-modal v-model:show="detailVisible" preset="card" :title="detail?.name || '参考图'" style="width: min(840px, 94vw)">
       <template v-if="detail">
@@ -56,7 +57,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onActivated, onUnmounted, ref } from 'vue';
+import { onMounted, onActivated, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { get, post, patch, fileToDataUrl } from '@/api';
@@ -64,8 +65,8 @@ import { useStudioStore } from '@/stores/studio';
 import type { ReferenceAsset, RefItem } from '@/types';
 import type { LlmImageInput } from '@/llm-types';
 import PromptAssistantModal from './PromptAssistantModal.vue';
-const props = withDefaults(defineProps<{ selectable?: boolean; max?: number; initialFilter?: string; existing?: RefItem[] }>(), { selectable: false, max: 6, initialFilter: 'all', existing: () => [] });
-const emit = defineEmits<{ select: [refs: RefItem[]] }>();
+const props = withDefaults(defineProps<{ selectable?: boolean; hideSelectionFooter?: boolean; max?: number; initialFilter?: string; existing?: RefItem[] }>(), { selectable: false, hideSelectionFooter: false, max: 6, initialFilter: 'all', existing: () => [] });
+const emit = defineEmits<{ select: [refs: RefItem[]]; 'selection-change': [refs: RefItem[]] }>();
 const router = useRouter(); const studio = useStudioStore(); const msg = useMessage();
 const reverseShow = ref(false), reverseImage = ref<LlmImageInput | null>(null);
 function openReverse(asset: ReferenceAsset) { reverseImage.value = { ...toRef(asset) }; detailVisible.value = false; reverseShow.value = true; }
@@ -73,6 +74,8 @@ async function applyReverse(prompt: string, _original: string, image?: LlmImageI
 const tabs = props.selectable ? [{ value: 'favorite', label: '常用' }, { value: 'recent', label: '最近使用' }, { value: 'all', label: '全部参考图' }] : [{ value: 'all', label: '全部' }, { value: 'recent', label: '最近使用' }, { value: 'favorite', label: '常用' }, { value: 'trash', label: '回收站' }];
 const filter = ref(props.initialFilter); const search = ref(''); const items = ref<ReferenceAsset[]>([]); const total = ref(0); const hasMore = ref(false); const loading = ref(false);
 const selected = ref<RefItem[]>([]); const fileInput = ref<HTMLInputElement | null>(null); const uploading = ref(false); const saving = ref(false);
+watch(selected, refs => emit('selection-change', refs.map(ref => ({ ...ref }))), { deep: true });
+const isAdded = (asset: ReferenceAsset) => props.existing.some(ref => ref.assetId === asset.id || ref.kind === 'ref' && ref.file === asset.file);
 const caching = ref<string | null>(null);
 const detailVisible = ref(false); const detail = ref<ReferenceAsset | null>(null); const draftName = ref(''); const draftTags = ref('');
 const history = ref<{ usageKey: string; taskId: string | null; createdAt: string }[]>([]); let requestSeq = 0; let timer: ReturnType<typeof setTimeout> | undefined; let initialFallback = false;

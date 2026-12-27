@@ -47,7 +47,7 @@ test('real queue runs exact batch endpoints with global/provider limits and fail
   db.prepare('INSERT INTO settings(key,value) VALUES (?,?)').run('queue', JSON.stringify({ maxConcurrency: 2, autoRetry: 0 }));
   let published = 0;
   const service = new TaskBatchService({ db, getModel: providers.getModel, getProvider: providers.getProvider, getTask: queue.getTask,
-    insertTask: input => queue.createTask(input, { deferEvents: true }), publishTasks: tasks => { published += 1; queue.publishTaskUpdates(tasks.map(task => task.id)); }, cancelTask: queue.cancelTask,
+    insertTask: input => queue.createTask(input, { deferEvents: true }), publishTasks: tasks => { published += 1; queue.publishTaskUpdates(tasks.map(task => task.id)); }, cancelTask: queue.cancelTask, deleteTask: queue.deleteTask,
   });
   const messages: any[] = [];
   events.addClient({ writeHead() {}, on(_event: string, callback: () => void) { closeSse = callback; }, write(text: string) {
@@ -77,4 +77,26 @@ test('real queue runs exact batch endpoints with global/provider limits and fail
   while (queue.getTask(repeated.id)!.status !== 'succeeded' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(queue.getTask(repeated.id)!.status, 'succeeded'); assert.equal(requests[requests.length - 1], 'provider-a-selected');
   assert.equal(service.get(result.id)!.items[0].taskId, final.items[0].taskId);
+  const storedImages = db.prepare('SELECT id,file FROM images ORDER BY id').all() as { id: number; file: string }[];
+  assert.ok(storedImages.length >= 3);
+  service.delete(result.id);
+  assert.equal(service.get(result.id), null);
+  assert.ok(final.items.every(item => queue.getTask(item.taskId) === null));
+  assert.equal(queue.getTask(repeated.id)!.status, 'succeeded');
+  assert.deepEqual(db.prepare('SELECT id,file FROM images ORDER BY id').all(), storedImages);
+  for (const image of storedImages) assert.ok(fs.existsSync(path.join(root, 'out', image.file)));
+
+  const requestsBeforeDeletion = requests.length;
+  const activeBatch = service.create({ submissionKey: 'delete-active', prompt: 'Delete while running', channels: [channels[2]], source: 'create' }).item;
+  const activeTaskId = activeBatch.items[0].taskId;
+  const activeDeadline = Date.now() + 1000;
+  while ((queue.getTask(activeTaskId)?.status !== 'running' || requests.length === requestsBeforeDeletion) && Date.now() < activeDeadline) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(queue.getTask(activeTaskId)?.status, 'running');
+  assert.equal(requests.length, requestsBeforeDeletion + 1);
+  service.delete(activeBatch.id);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(service.get(activeBatch.id), null);
+  assert.equal(queue.getTask(activeTaskId), null);
+  assert.equal(queue.taskStats().running, 0);
+  assert.deepEqual(db.prepare('SELECT id,file FROM images ORDER BY id').all(), storedImages);
 });

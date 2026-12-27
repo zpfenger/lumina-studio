@@ -697,6 +697,7 @@ function onKeyDown(e: KeyboardEvent) {
   if (!visible.value || reverseShow.value) return;
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); goPrev(); }
   else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); goNext(); }
   else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFav(); }

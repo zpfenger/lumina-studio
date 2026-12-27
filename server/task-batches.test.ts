@@ -205,4 +205,9 @@ test('HTTP routes cache references before atomic insertion and retry raw request
   const invalid = input('bad'); invalid.channels[1].params!.n = 20; invalid.refs = [{ kind: 'url', url: 'https://example.test/reference.png' }];
   const bad = await post(invalid); assert.equal(bad.status, 400); assert.equal((await bad.json() as any).error.details[0].channelId, 'channel-b');
   const unknown = await fetch(`${base}/api/task-batches/not-found`); assert.equal(unknown.status, 404);
+  const deleted = await fetch(`${base}/api/task-batches/${first.item.id}`, { method: 'DELETE' }); assert.equal(deleted.status, 200);
+  assert.equal((await deleted.json() as any).deletedTasks, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM tasks').get()!.n, 0);
+  assert.equal((await fetch(`${base}/api/task-batches/${first.item.id}`)).status, 404);
+  assert.equal((await (await fetch(`${base}/api/task-batches?canvasId=canvas-1`)).json() as any).items.length, 0);
 });

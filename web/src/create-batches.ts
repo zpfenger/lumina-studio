@@ -32,9 +32,10 @@ export function validateCreationRetryEntry(entry: string, models: Model[], provi
   return entry;
 }
 /** Poll responses can arrive after a retry or cancellation action; retain newer channel attempts and terminal results. */
-export function mergeCreationBatchRecords(current: GenerationBatch[], incoming: GenerationBatch[]) {
-  const records = new Map(current.map(batch => [batch.id, batch]));
+export function mergeCreationBatchRecords(current: GenerationBatch[], incoming: GenerationBatch[], removedIds: ReadonlySet<string> = new Set()) {
+  const records = new Map(current.filter(batch => !removedIds.has(batch.id)).map(batch => [batch.id, batch]));
   for (const batch of incoming) {
+    if (removedIds.has(batch.id)) continue;
     const previous = records.get(batch.id);
     if (!previous) { records.set(batch.id, batch); continue; }
     const byChannel = new Map(previous.items.map(item => [item.channelId, item]));
@@ -81,11 +82,21 @@ export function prepareCreationSubmission(request: Omit<CreationBatchRequest, 's
   return { submissionKey, fingerprint, body: { ...snapshot, submissionKey }, createdAt: new Date().toISOString() };
 }
 export function resolveCreationSubmission(pending: PendingCreationSubmission[], batch: GenerationBatch) { return pending.filter(item => item.submissionKey !== batch.submissionKey); }
-export function ungroupedCreationTasks(tasks: TaskItem[], batches: GenerationBatch[]) {
+export function ungroupedCreationTasks(tasks: TaskItem[], batches: GenerationBatch[], removedIds: ReadonlySet<string> = new Set()) {
   const grouped = new Set(batches.flatMap(batch => batch.items.flatMap(item => [item.taskId, ...item.history.map(history => history.taskId)])));
-  return tasks.filter(task => !grouped.has(task.id));
+  return tasks.filter(task => !grouped.has(task.id) && !removedIds.has(task.id));
 }
 export function creationBatchImages(batches: GenerationBatch[], tasks: TaskItem[]) {
   const images = [...batches.flatMap(batch => batch.items.flatMap(item => [...(item.task?.images || []), ...item.history.flatMap(history => history.task?.images || [])])), ...tasks.flatMap(task => task.images || [])];
   return [...new Map(images.map(image => [image.id, image])).values()];
+}
+export interface CreationPromptUndo { before: string; after: string }
+/** Completed edits replace the original draft only while that exact input is still current. */
+export function completeCreationPromptEdit(current: string, original: string, result: string, editedSinceSubmission = false) {
+  const applied = !editedSinceSubmission && current === original;
+  return { applied, prompt: applied ? result : current, undo: applied ? { before: original, after: result } : null,
+    candidate: applied ? null : { original, result } };
+}
+export function undoCreationPromptEdit(current: string, undo: CreationPromptUndo | null) {
+  return undo && current === undo.after ? undo.before : current;
 }

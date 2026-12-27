@@ -1,5 +1,5 @@
 <template>
-  <div class="page-wrap glass-panel">
+  <div class="page-wrap glass-panel gallery-page">
     <!-- 顶栏标题与统计 -->
     <div class="page-title-row">
       <div class="page-title">
@@ -42,21 +42,21 @@
     <div class="filter-bar">
       <n-input
         v-model:value="filters.q"
-        size="small"
+        size="medium"
         clearable
         placeholder="搜索提示词、文件名、备注…"
-        style="width: 236px"
+        class="gallery-search"
         @update:value="debouncedLoad"
       >
         <template #prefix><Search :size="14" /></template>
       </n-input>
 
-      <n-select v-model:value="filters.model" size="small" clearable placeholder="模型" style="width: 168px" :options="modelFilterOpts" @update:value="load" />
-      <n-select v-model:value="filters.project" size="small" clearable placeholder="项目" style="width: 126px" :options="projectFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.model" clearable placeholder="模型" style="width: 176px" :options="modelFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.project" clearable placeholder="项目" style="width: 144px" :options="projectFilterOpts" @update:value="load" />
 
       <n-popover v-model:show="filterPopOpen" trigger="click" placement="bottom-start" :style="{ padding: '12px 16px' }">
         <template #trigger>
-          <n-button size="small" :type="advancedCount ? 'primary' : 'default'" secondary>
+          <n-button :type="advancedCount ? 'primary' : 'default'" secondary>
             <template #icon><SlidersHorizontal :size="14" /></template>
             筛选<span v-if="advancedCount"> · {{ advancedCount }}</span>
           </n-button>
@@ -90,7 +90,7 @@
         </div>
       </n-popover>
 
-      <n-select v-model:value="filters.sort" size="small" style="width: 126px" :options="sortOptions" @update:value="load" />
+      <n-select v-model:value="filters.sort" style="width: 144px" :options="sortOptions" @update:value="load" />
       <n-button v-if="hasActiveFilter" size="small" text type="primary" @click="resetFilters">重置</n-button>
     </div>
 
@@ -796,7 +796,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.gallery-mode-tabs{display:flex;gap:8px;margin-bottom:12px}.gallery-workspace{display:flex;flex-direction:column;gap:14px;flex:1;min-height:0}
+.gallery-page { gap: 20px; padding: 24px 28px; }
+.gallery-mode-tabs { display: flex; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--pc-border); }
+.gallery-workspace { display: flex; flex-direction: column; gap: 24px; flex: 1; min-height: 0; }
+.gallery-search { width: 280px; flex: 1 1 260px !important; max-width: 420px; }
 .page-wrap {
   position: relative;
 }
@@ -833,6 +836,9 @@ onUnmounted(() => {
 .filter-bar > * {
   flex: 0 0 auto;
 }
+.filter-bar { gap: 12px; padding: 16px 18px; background: var(--pc-surface-2); border: 1px solid var(--pc-border); border-radius: 12px; flex-shrink: 0; }
+.top-ops { gap: 10px; }
+.gallery-mode-tabs :deep(.n-button) { min-height: 36px; padding: 0 22px; }
 
 .filter-pop {
   display: flex;
@@ -886,14 +892,14 @@ onUnmounted(() => {
 
 .masonry-cols {
   display: grid;
-  gap: 12px;
+  gap: 16px;
   align-items: start;
 }
 
 .masonry-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   min-width: 0;
 }
 
@@ -1120,5 +1126,14 @@ onUnmounted(() => {
   width: 10px;
   height: 10px;
   border-radius: 999px;
+}
+@media (max-width: 1000px) { .gallery-page > .page-title-row { flex-wrap: wrap; gap: 16px; } .top-ops { width: 100%; } }
+@media (max-width: 700px) {
+  .gallery-page { padding: 16px; gap: 16px; }
+  .filter-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; }
+  .filter-bar > * { width: 100% !important; max-width: none; min-width: 0; }
+  .gallery-search { grid-column: 1 / -1; }
+  .gallery-workspace { gap: 20px; }
+  .masonry-cols, .masonry-col { gap: 12px; }
 }
 </style>

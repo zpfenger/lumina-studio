@@ -166,19 +166,20 @@ onMounted(load); onUnmounted(() => { active = false; loadSequence += 1; testSequ
 </script>
 
 <style scoped>
-.llm-settings { display: flex; flex-direction: column; gap: 22px; }
-h3 { margin: 0; font-size: 15px; font-weight: 600; } p { margin: 6px 0 0; font-size: 12px; line-height: 1.7; }
+.llm-settings { display: flex; flex-direction: column; gap: 30px; }
+h3 { margin: 0; font-size: 20px; font-weight: 650; } p { margin: 9px 0 0; font-size: 14px; line-height: 1.8; }
 .section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.connection-row { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 16px 0; border-bottom: 1px solid var(--pc-border); }
-.connection-info { min-width: 0; }.connection-info strong { margin-right: 10px; }.connection-info p { overflow-wrap: anywhere; }
+.connection-row { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 22px 0; border-bottom: 1px solid var(--pc-border); }
+.connection-info { min-width: 0; }.connection-info strong { margin-right: 12px; font-size:16px; }.connection-info p { overflow-wrap: anywhere; }
 .row-actions, .form-actions, .test-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.editor { border: 1px solid var(--pc-border); border-radius: 12px; padding: 22px; display: flex; flex-direction: column; gap: 20px; }
-.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.field { display: flex; flex-direction: column; gap: 7px; font-size: 12px; min-width: 0; }.field > span { font-weight: 500; }.span-two { grid-column: 1 / -1; }
-.advanced summary { cursor: pointer; font-size: 13px; }.advanced .form-grid { margin-top: 16px; }
-.defaults, .model-editor { padding-top: 20px; border-top: 1px solid var(--pc-border); }.defaults .form-grid { margin-top: 18px; }
-.manual-model { display: flex; gap: 10px; margin: 16px 0; }.model-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; font-size: 12px; border-bottom: 1px solid var(--pc-border); }.model-row span { overflow-wrap: anywhere; }.model-row small { margin-left: auto; }
+.editor { border: 1px solid var(--pc-border); border-radius: 14px; background:var(--pc-surface-2); padding: 28px; display: flex; flex-direction: column; gap: 26px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.field { display: flex; flex-direction: column; gap: 10px; font-size: 14px; min-width: 0; }.field > span { font-weight: 550; }.field small { font-size:12px; line-height:1.7; }.span-two { grid-column: 1 / -1; }
+.advanced summary { cursor: pointer; font-size: 15px; padding:5px 0; }.advanced .form-grid { margin-top: 22px; }
+.defaults, .model-editor { padding-top: 28px; border-top: 1px solid var(--pc-border); }.defaults .form-grid { margin-top: 24px; }
+.manual-model { display: flex; gap: 12px; margin: 22px 0; }.model-row { display: flex; align-items: center; gap: 16px; padding: 16px 0; font-size: 14px; border-bottom: 1px solid var(--pc-border); }.model-row span { overflow-wrap: anywhere; }.model-row small { margin-left: auto; font-size:12px; }
 .test-row { margin-top: 16px; }.test-row :deep(.n-select) { flex: 1; min-width: 160px; }.test-status { white-space: pre-wrap; }
-.empty { padding: 24px 0; color: var(--pc-text-3); font-size: 13px; }
+.empty { padding: 28px 24px; border:1px dashed var(--pc-border); border-radius:12px; color: var(--pc-text-3); font-size: 14px; line-height:1.8; }
+.llm-settings :deep(.n-input-wrapper) { min-height:42px; align-items:center; }.llm-settings :deep(.n-base-selection-label) { min-height:42px; }.llm-settings :deep(.n-button) { min-height:36px; font-size:14px; }.llm-settings :deep(.n-input-number) { width:100%; }.llm-settings :deep(.n-base-selection) { font-size:14px; }.endpoint-preview { overflow-wrap:anywhere; padding:12px 16px; background:var(--pc-surface); border-radius:8px; }.form-actions { padding-top:4px; }
 @media (max-width: 700px) { .form-grid { grid-template-columns: 1fr; }.connection-row { align-items: flex-start; flex-direction: column; }.manual-model { flex-wrap: wrap; }.model-row { flex-wrap: wrap; }.model-row small { margin-left: 0; }.editor { padding: 16px; } }
 </style>

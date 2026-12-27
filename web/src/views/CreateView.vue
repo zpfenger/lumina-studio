@@ -69,6 +69,7 @@
           <n-button text size="tiny" :disabled="!prompt.trim()" title="把当前提示词存成模板，下次一键套用" @click="openSaveTpl">
             <template #icon><BookmarkPlus :size="13" /></template>存为模板
           </n-button>
+          <n-button text size="tiny" :loading="ideaLoading" :disabled="optimizing || ideaLoading" title="随机填入提示词模板" @click="fillIdea">灵感</n-button>
           <n-button text size="tiny" :class="{ 'tool-active': assistantInlineOpen }" @click="openAssistant('generate')">AI 生成提示词</n-button>
         </div>
       </div>
@@ -89,20 +90,28 @@
           <X :size="14" />
         </button>
         <div class="prompt-assistant-actions">
-          <button v-if="lastOptimized" type="button" class="prompt-undo-btn" @click="undoOptimize">撤销优化</button>
+          <button v-if="lastOptimized && prompt === lastOptimized.after" type="button" class="prompt-undo-btn" @click="undoOptimize">撤销优化</button>
           <button
             type="button"
             class="prompt-inspire-btn"
             :class="{ 'is-busy': optimizing || ideaLoading }"
-            :disabled="optimizing || ideaLoading"
-            :title="optimizing || ideaLoading ? '处理中…' : prompt.trim() ? '优化当前提示词' : '随机填入模板灵感'"
-            :aria-label="prompt.trim() ? '灵感：优化当前提示词' : '灵感：随机填入模板'"
-            @click="handleInspire"
+            :disabled="!prompt.trim() || optimizing || ideaLoading"
+            :title="optimizing ? '优化中…' : '优化提示词'"
+            aria-label="优化提示词"
+            @click="runOptimize"
           >
             <Sparkles :size="15" />
+            <span>{{ optimizing ? '优化中…' : '优化提示词' }}</span>
           </button>
         </div>
       </div>
+      <div v-if="pendingPromptEdit" class="prompt-result-status" role="status">
+        <span>输入已修改，{{ pendingPromptEdit.kind === 'optimize' ? '优化结果' : '模板灵感' }}已保留。</span>
+        <n-button size="tiny" text @click="applyPendingPromptEdit">应用结果</n-button>
+        <n-button size="tiny" text @click="copyPendingPromptEdit">复制</n-button>
+        <button type="button" aria-label="关闭提示词结果提示" @click="pendingPromptEdit = null"><X :size="12" /></button>
+      </div>
+      <div v-else-if="promptEditError" class="prompt-result-status creation-channel-error" role="alert"><span>{{ promptEditError }}</span><n-button size="tiny" text @click="lastPromptAction === 'optimize' ? runOptimize() : fillIdea()">重试</n-button></div>
 
       <!-- AI 生成提示词：直接在输入区下方填写并应用 -->
       <div v-show="assistantInlineOpen" class="composer-assistant">
@@ -246,10 +255,6 @@
 
         <div class="toolbar-submit">
           <n-button size="small" secondary @click="showChannels = true">渠道设置{{ generationChannels.length > 1 ? ` (${generationChannels.length})` : '' }}</n-button>
-          <span class="save-badge" title="所有生成的图片均自动保存至本地 out/ 目录">
-            <HardDriveDownload :size="13" />
-            <span>自动存本地</span>
-          </span>
           <button
             type="button"
             class="gen-primary-btn"
@@ -591,7 +596,7 @@ import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
   ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, X, ChevronDown,
-  HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp, Trash2,
+  Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp, Trash2,
 } from 'lucide-vue-next';
 import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToClipboard } from '@/api';
 import { useStudioStore } from '@/stores/studio';
@@ -606,7 +611,7 @@ import GenerationBatchFeed from '@/components/GenerationBatchFeed.vue';
 import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
 import PromptAssistantPanel from '@/components/PromptAssistantPanel.vue';
 import { channelEntryOptions, newSubmissionKey, plannedChannelImages, syncBatchTasks, validateGenerationChannel, type GenerationBatch, type GenerationChannel } from '@/generation-channels';
-import { creationBatchImages, creationReferenceCapabilities, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, ungroupedCreationTasks, type PendingCreationSubmission } from '@/create-batches';
+import { completeCreationPromptEdit, creationBatchImages, creationReferenceCapabilities, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, undoCreationPromptEdit, ungroupedCreationTasks, type CreationPromptUndo, type PendingCreationSubmission } from '@/create-batches';
 import type { LlmImageInput, LlmOperation } from '@/llm-types';
 import { runLlmJob } from '@/llm-direct';
 
@@ -683,6 +688,8 @@ const primaryPromptOnly = ref(false);
 const primaryChannelId = ref('primary');
 const showChannels = ref(false);
 const batchRecords = ref<GenerationBatch[]>([]);
+const removedBatchIds = reactive(new Set<string>());
+const removedTaskIds = reactive(new Set<string>());
 const pendingSubmissions = ref<PendingCreationSubmission[]>([]);
 const batchesError = ref('');
 let loadingBatches = false;
@@ -692,7 +699,12 @@ const assistantInlineOpen = ref(false);
 const assistantOperation = ref<LlmOperation>('generate');
 const assistantImage = ref<LlmImageInput>();
 const optimizing = ref(false);
-const lastOptimized = ref<{ before: string } | null>(null);
+const lastOptimized = ref<CreationPromptUndo | null>(null);
+const pendingPromptEdit = ref<{ kind: 'optimize' | 'idea'; result: string; negative?: string; templateId?: string } | null>(null);
+const promptEditError = ref('');
+const lastPromptAction = ref<'optimize' | 'idea'>('optimize');
+let promptRevision = 0, promptEditToken = 0;
+watch(prompt, () => { promptRevision += 1; }, { flush: 'sync' });
 const showAssistantConflict = ref(false);
 const assistantCandidate = ref('');
 const assistantCandidateImage = ref<LlmImageInput>();
@@ -855,7 +867,7 @@ const referenceCaps = computed(() => creationReferenceCapabilities(generationCha
 const plannedImages = computed(() => plannedChannelImages(generationChannels.value));
 const channelErrors = computed(() => generationChannels.value.flatMap((channel, index) => validateGenerationChannel(channel, studio.models, studio.providers, refs.value).map(error => `渠道 ${index + 1}：${error}`)));
 const batches = computed(() => batchRecords.value.map(batch => syncBatchTasks(batch, studio.tasks)));
-const standaloneTasks = computed(() => ungroupedCreationTasks(studio.tasks, batches.value));
+const standaloneTasks = computed(() => ungroupedCreationTasks(studio.tasks, batches.value, removedTaskIds));
 const allTaskImages = computed(() => creationBatchImages(batches.value, standaloneTasks.value));
 
 // 同步清理切换底模后的 LoRA，让随后恢复的预设参数可以正常保留。
@@ -923,47 +935,60 @@ function bgLabel(v: string) {
 const ideaLoading = ref(false);
 let ideaRecentIds: string[] = [];
 async function fillIdea() {
-  if (ideaLoading.value) return;
+  if (ideaLoading.value || optimizing.value) return;
+  const source = prompt.value, revision = promptRevision, token = ++promptEditToken;
+  pendingPromptEdit.value = null;
+  promptEditError.value = ''; lastPromptAction.value = 'idea';
   ideaLoading.value = true;
   try {
     const query = new URLSearchParams();
     if (ideaRecentIds.length) query.set('exclude', ideaRecentIds.join(','));
     const result = await get<{ item: PromptTemplate | null }>(`/api/prompts/random?${query}`);
+    if (token !== promptEditToken) return;
     if (!result.item) { msg.warning('提示词库为空，可到提示词中心添加或拉取模板'); return; }
     const template = result.item;
     ideaRecentIds = [...ideaRecentIds.filter(id => id !== template.id), template.id].slice(-20);
-    prompt.value = template.content;
-    lastOptimized.value = null;
-    if (template.negative && referenceCaps.value.canUseNegative) negativePrompt.value = template.negative;
-    patch(`/api/prompts/${template.id}`, { bumpUse: true }).catch(() => {});
-    lastOptimized.value = null;
-  } catch (error: any) { msg.error(error.message || '获取灵感失败'); }
+    const completed = completeCreationPromptEdit(prompt.value, source, template.content, promptRevision !== revision);
+    if (completed.applied) {
+      prompt.value = completed.prompt; lastOptimized.value = null;
+      if (template.negative && referenceCaps.value.canUseNegative) negativePrompt.value = template.negative;
+      patch(`/api/prompts/${template.id}`, { bumpUse: true }).catch(() => {});
+    } else pendingPromptEdit.value = { kind: 'idea', result: template.content, negative: template.negative, templateId: template.id };
+  } catch (error: any) { if (token === promptEditToken) promptEditError.value = error.message || '获取灵感失败'; }
   finally { ideaLoading.value = false; }
 }
 
 async function runOptimize() {
-  const source = prompt.value.trim();
-  if (!source || optimizing.value) return;
+  const source = prompt.value;
+  if (!source.trim() || optimizing.value || ideaLoading.value) return;
+  const revision = promptRevision, token = ++promptEditToken;
   optimizing.value = true;
-  lastOptimized.value = null;
+  pendingPromptEdit.value = null;
+  promptEditError.value = ''; lastPromptAction.value = 'optimize';
   try {
-    const job = await runLlmJob('optimize', { text: source, language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' });
-    lastOptimized.value = { before: prompt.value };
-    prompt.value = job.result;
-    msg.success('提示词已优化');
-  } catch (error: any) { msg.error(error.message || '优化失败'); }
+    const job = await runLlmJob('optimize', { text: source.trim(), language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' });
+    if (token !== promptEditToken) return;
+    const completed = completeCreationPromptEdit(prompt.value, source, job.result, promptRevision !== revision);
+    if (completed.applied) { lastOptimized.value = completed.undo; prompt.value = completed.prompt; msg.success('提示词已优化'); }
+    else pendingPromptEdit.value = { kind: 'optimize', result: job.result };
+  } catch (error: any) { if (token === promptEditToken) promptEditError.value = error.message || '优化失败'; }
   finally { optimizing.value = false; }
 }
 function undoOptimize() {
-  if (!lastOptimized.value) return;
-  prompt.value = lastOptimized.value.before;
+  prompt.value = undoCreationPromptEdit(prompt.value, lastOptimized.value);
   lastOptimized.value = null;
 }
-function handleInspire() {
-  if (optimizing.value || ideaLoading.value) return;
-  if (prompt.value.trim()) void runOptimize();
-  else void fillIdea();
+function applyPendingPromptEdit() {
+  const candidate = pendingPromptEdit.value; if (!candidate) return;
+  lastOptimized.value = candidate.kind === 'optimize' ? { before: prompt.value, after: candidate.result } : null;
+  prompt.value = candidate.result;
+  if (candidate.kind === 'idea') {
+    if (candidate.negative && referenceCaps.value.canUseNegative) negativePrompt.value = candidate.negative;
+    if (candidate.templateId) patch(`/api/prompts/${candidate.templateId}`, { bumpUse: true }).catch(() => {});
+  }
+  pendingPromptEdit.value = null;
 }
+async function copyPendingPromptEdit() { if (!pendingPromptEdit.value) return; try { await copyToClipboard(pendingPromptEdit.value.result); msg.success('已复制'); } catch { msg.error('复制失败'); } }
 
 async function uploadRefFiles(files: FileList | File[]) {
   if (!referenceCaps.value.canUseRefs) return msg.warning('当前渠道不支持参考图');
@@ -1109,13 +1134,15 @@ function savePendingSubmissions() {
   try { localStorage.setItem('lumina.create.pending', JSON.stringify(pendingSubmissions.value)); } catch { /* Keep the in-memory submission key when storage is unavailable. */ }
 }
 function rememberBatch(batch: GenerationBatch) {
-  if (batch.input.source !== 'create') return;
-  batchRecords.value = mergeCreationBatchRecords(batchRecords.value, [batch]);
+  if (batch.input.source !== 'create' || removedBatchIds.has(batch.id)) return;
+  batchRecords.value = mergeCreationBatchRecords(batchRecords.value, [batch], removedBatchIds);
   pendingSubmissions.value = resolveCreationSubmission(pendingSubmissions.value, batch);
   savePendingSubmissions();
 }
 function removeBatchRecord(batchId: string) {
+  removedBatchIds.add(batchId);
   const batch = batchRecords.value.find(item => item.id === batchId);
+  for (const item of batch?.items || []) { removedTaskIds.add(item.taskId); for (const history of item.history) removedTaskIds.add(history.taskId); }
   batchRecords.value = batchRecords.value.filter(item => item.id !== batchId);
   if (batch) pendingSubmissions.value = pendingSubmissions.value.filter(item => item.submissionKey !== batch.submissionKey);
   savePendingSubmissions();
@@ -1125,7 +1152,7 @@ async function loadBatches() {
   loadingBatches = true;
   try {
     const response = await get<{ items: GenerationBatch[] }>('/api/task-batches?source=create&limit=100');
-    batchRecords.value = mergeCreationBatchRecords(batchRecords.value, response.items);
+    batchRecords.value = mergeCreationBatchRecords(batchRecords.value, response.items, removedBatchIds);
     for (const batch of response.items) pendingSubmissions.value = resolveCreationSubmission(pendingSubmissions.value, batch);
     savePendingSubmissions(); batchesError.value = '';
   } catch (error: any) { batchesError.value = error.message || '批次任务加载失败'; }
@@ -1605,6 +1632,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  promptEditToken += 1;
   clearInterval(clockTimer);
   if (batchTimer) clearInterval(batchTimer);
   offImg?.();
@@ -1623,7 +1651,8 @@ onUnmounted(() => {
 .assistant-conflict pre { white-space: pre-wrap; font-family: inherit; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 @media(max-width:700px) { .assistant-conflict { grid-template-columns: 1fr; } }
 .idea-filters{display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:10px;margin-bottom:16px}.idea-title{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;font-size:13px}.idea-body{white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto;padding:14px;border:1px solid var(--pc-border);background:var(--pc-surface);border-radius:8px;font-size:13px;line-height:1.8}.idea-help{font-size:12px;margin:12px 0 0}.idea-empty{padding:32px 12px;line-height:1.8;display:flex;gap:10px;align-items:center;flex-direction:column}.idea-footer{display:flex;gap:8px;justify-content:flex-end}.idea-images{display:flex;gap:8px;margin-top:12px;overflow:auto}.idea-images img{width:120px;height:90px;object-fit:contain;border-radius:6px;background:var(--pc-surface)}@media(max-width:560px){.idea-filters{grid-template-columns:1fr}.idea-images img{width:90px;height:70px}}
-.common-reference-strip{display:flex;align-items:center;gap:8px;padding:0 16px 10px;font-size:11px;flex-wrap:wrap}.common-reference-strip > button:not(.n-button){width:36px;height:36px;border:1px solid var(--pc-border);padding:0;border-radius:5px;overflow:hidden;cursor:pointer;background:var(--pc-surface)}.common-reference-strip img{width:100%;height:100%;object-fit:cover}
+.prompt-result-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--pc-text-3); }
+.prompt-result-status > button:not(.n-button) { display: flex; padding: 3px; color: inherit; background: none; border: 0; cursor: pointer; }
 .create-shell {
   height: 100%;
   width: 100%;
@@ -1853,10 +1882,13 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
+  gap: 5px;
+  width: auto;
   height: 30px;
-  padding: 0;
-  border-radius: 50%;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  white-space: nowrap;
   border: 1px solid rgba(var(--pc-primary-rgb), 0.35);
   background: rgba(var(--pc-primary-rgb), 0.14);
   color: var(--pc-primary);
@@ -2049,21 +2081,6 @@ onUnmounted(() => {
 .comfy-lora-row .n-select { flex: 1; min-width: 0; }
 .comfy-lora-row .n-input-number { width: 96px; flex-shrink: 0; }
 .comfy-lora-error { color: #fb7185; }
-
-.save-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--pc-text-3);
-}
-
-/* 窄屏先收起说明性徽标，保证按钮留在第一行右侧，不再被挤到新的一行 */
-@media (max-width: 1420px) {
-  .save-badge {
-    display: none;
-  }
-}
 
 .gen-primary-btn {
   display: inline-flex;

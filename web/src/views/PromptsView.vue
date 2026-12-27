@@ -35,8 +35,7 @@
         </n-input>
         <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="loadPrompts()" />
         <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; loadPrompts()"><Star :size="12" />我的收藏</button>
-        <n-button size="small" secondary :disabled="!prompts.length" @click="selectVisiblePrompts">{{ selectedPromptIds.size === prompts.length && prompts.length ? '取消本页选择' : '选择已显示' }}</n-button>
-        <n-button size="small" secondary :loading="bulkTranslating" :disabled="!selectedPrompts.length || bulkTranslating" @click="translateSelected">{{ bulkTranslating ? '翻译中…' : `翻译所选 (${selectedPrompts.length})` }}</n-button>
+        <span class="prompt-library-count">{{ promptTotal }} 条提示词</span>
       </div>
       <div v-if="categories.length" class="category-bar">
         <div class="cat-pills">
@@ -54,6 +53,27 @@
       </div>
 
       <div class="page-scroll">
+        <div class="library-selection">
+          <n-checkbox :checked="Boolean(prompts.length && prompts.every(p => selectedPromptIds.has(p.id)))" :indeterminate="selectedPromptIds.size > 0 && selectedPromptIds.size < prompts.length" :disabled="!prompts.length" @update:checked="selectVisiblePrompts">选择当前已显示</n-checkbox>
+          <span class="muted-3">已选 {{ selectedPrompts.length }} 条</span>
+          <n-button secondary :loading="bulkTranslating" :disabled="!selectedPrompts.length || bulkTranslating" @click="translateSelected">翻译所选</n-button>
+          <n-button v-if="selectedPromptIds.size" text @click="selectedPromptIds = new Set()">清除选择</n-button>
+          <span class="selection-help">翻译直接执行，中文独立保存</span>
+        </div>
+        <section v-if="translationRows.length" class="translation-workspace" aria-label="翻译任务">
+          <div class="translation-workspace-head">
+            <div><strong>翻译任务</strong><span role="status">已保存 {{ translationSummary.succeeded }} · 进行中 {{ translationSummary.pending }} · 失败 {{ translationSummary.failed }}{{ translationSummary.canceled ? ` · 取消 ${translationSummary.canceled}` : '' }}</span></div>
+            <div class="translation-workspace-actions"><n-button v-if="translationSummary.failed" size="small" secondary @click="retryFailedTranslations">重试失败</n-button><n-button v-if="translationSummary.pending" size="small" @click="cancelTranslations">取消未完成</n-button><n-button text size="small" @click="translationTasksExpanded = !translationTasksExpanded">{{ translationTasksExpanded ? '收起任务' : '展开任务' }}</n-button></div>
+          </div>
+          <div v-if="translationTasksExpanded" class="translation-task-list">
+            <div v-for="row in translationRows" :key="row.id" class="translation-task-row">
+              <div><strong>{{ row.title }}</strong><span :class="{ 'inline-error': row.error }">{{ row.error || translationStatus(row) }}</span></div>
+              <n-button v-if="row.status === 'succeeded'" size="small" text type="primary" @click="showInlineTranslation(row.id)">查看对照</n-button>
+              <n-button v-if="['failed','canceled','not-submitted'].includes(row.status)" size="small" secondary :disabled="row.busy" @click="retryTranslation(row.id)">重试</n-button>
+              <n-button v-if="row.error && /尚未配置|密钥|停用|模型.*不存在/.test(row.error)" size="small" text @click="openLlmSettings">设置 LLM</n-button>
+            </div>
+          </div>
+        </section>
         <div v-if="promptsLoading && !prompts.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载提示词…</span></div>
         <div v-else-if="promptsError && !prompts.length" class="empty-wrap">
           <EmptyState :icon="BookMarked" title="提示词加载失败" :hint="promptsError"><n-button size="small" secondary @click="loadPrompts()">重试</n-button></EmptyState>
@@ -90,7 +110,14 @@
               </button>
             </div>
 
-            <div class="tpl-body line-clamp-3">{{ p.content }}</div>
+            <div class="card-language-tools">
+              <div class="card-language-switch"><button :class="{ active: !cardLanguages[p.id] || cardLanguages[p.id] === 'original' }" @click="cardLanguages[p.id] = 'original'">原文</button><button v-if="promptTranslations[p.id]?.content" :class="{ active: cardLanguages[p.id] === 'both' }" @click="cardLanguages[p.id] = cardLanguages[p.id] === 'both' ? 'original' : 'both'">中文对照</button></div>
+              <n-button size="small" text type="primary" :loading="isTranslating(p.id)" :disabled="isTranslating(p.id)" @click="translatePrompt(p)">{{ isTranslating(p.id) ? '翻译中' : translationTasks[p.id]?.status === 'failed' ? '重试翻译' : promptTranslations[p.id]?.content ? '重新翻译' : '翻译中文' }}</n-button>
+            </div>
+            <div v-if="cardLanguages[p.id] === 'both' && promptTranslations[p.id]?.content" class="card-compare"><div><span>原文</span><p>{{ p.content }}</p></div><div><span>中文译文{{ promptTranslations[p.id]?.stale ? ' · 原文已更新' : '' }}</span><p>{{ promptTranslations[p.id].content }}</p><n-button text size="tiny" @click="copy(promptTranslations[p.id].content)">复制中文</n-button></div></div>
+            <div v-else class="tpl-body line-clamp-3">{{ p.content }}</div>
+            <div v-if="translationTasks[p.id]?.error" class="card-translation-error"><span>{{ translationTasks[p.id].error }}</span><n-button v-if="/尚未配置|密钥|停用|模型.*不存在/.test(translationTasks[p.id].error)" text size="tiny" @click="openLlmSettings">LLM 设置</n-button></div>
+            <span v-else-if="translationTasks[p.id]" class="card-translation-status" role="status">{{ translationStatus(translationTasks[p.id]) }}</span>
             <div v-if="p.negative" class="tpl-neg line-clamp-2">负面：{{ p.negative }}</div>
             <div class="prompt-origin">
               <a v-if="safeExternalUrl(p.sourceUrl)" :href="safeExternalUrl(p.sourceUrl)" target="_blank" rel="noopener noreferrer">{{ p.sourceName || '原始来源' }}<ExternalLink :size="11" /></a>
@@ -315,8 +342,10 @@
           </div>
           <span v-if="translationsLoading" class="muted-3" style="font-size:12px">加载译文…</span>
           <span v-if="translationsError" class="inline-error">{{ translationsError }}</span>
-          <n-button size="small" secondary :loading="detailTranslating" :disabled="translationsLoading || detailTranslating" @click="translateDetail">{{ detailTranslating ? '翻译中…' : chineseTranslation ? '重新翻译' : '翻译为中文' }}</n-button>
+          <n-button size="small" secondary :loading="detailTranslating" :disabled="translationsLoading || detailTranslating" @click="translateDetail">{{ detailTranslating ? '翻译中…' : translationTasks[detailPrompt.id]?.status === 'failed' ? '重试翻译' : chineseTranslation ? '重新翻译' : '翻译为中文' }}</n-button>
+          <n-button v-if="detailTranslating" size="small" @click="cancelTranslation(detailPrompt.id)">取消翻译</n-button>
         </div>
+        <div v-if="translationTasks[detailPrompt.id]" class="detail-translation-state" role="status"><span :class="{ 'inline-error': translationTasks[detailPrompt.id].error }">{{ translationTasks[detailPrompt.id].error || translationStatus(translationTasks[detailPrompt.id]) }}</span><n-button v-if="/尚未配置|密钥|停用|模型.*不存在/.test(translationTasks[detailPrompt.id].error)" size="small" text @click="openLlmSettings">前往 LLM 设置</n-button></div>
         <p v-if="detailLanguage !== 'original' && chineseTranslation?.stale" class="translate-stale">原文已更新，当前译文可能过期。</p>
         <div v-if="detailLanguage === 'both' && chineseTranslation" class="detail-compare">
           <div><span class="compare-label">原文</span><div class="detail-content">{{ detailPrompt.content }}</div></div>
@@ -436,7 +465,7 @@ import PromptAssistantPanel from '@/components/PromptAssistantPanel.vue';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion, PromptSource } from '@/types';
 import type { LlmJob, PromptLocalization } from '@/llm-types';
-import { runLlmJob } from '@/llm-direct';
+import { runLlmJob, waitForLlmJob, type LlmJobObserver } from '@/llm-direct';
 
 const studio = useStudioStore();
 const router = useRouter();
@@ -473,13 +502,24 @@ const imagesUploading = ref(false);
 const detailPrompt = ref<PromptTemplate | null>(null);
 const detailShow = ref(false);
 const detailLanguage = ref<'original' | 'zh' | 'both'>('original');
-const detailTranslating = ref(false);
+const detailTranslating = computed(() => Boolean(detailPrompt.value && isTranslating(detailPrompt.value.id)));
 const translations = ref<PromptLocalization[]>([]), translationsLoading = ref(false), translationsError = ref('');
 const chineseTranslation = computed(() => translations.value.find(item => item.language === 'zh'));
 const displayedDetailText = computed(() => detailLanguage.value !== 'original' && chineseTranslation.value ? chineseTranslation.value.content : detailPrompt.value?.content || '');
 const assistantShow = ref(false), assistantOperation = ref<'translate' | 'generate' | 'reverse'>('generate'), assistantTarget = ref<PromptTemplate | null>(null);
 let translationRequest = 0;
 const selectedPromptIds = ref(new Set<string>()), bulkTranslating = ref(false);
+interface TranslationTask { id: string; title: string; status: LlmJob['status'] | 'submitting' | 'not-submitted'; job?: LlmJob; error: string; busy: boolean; startedAt: number; cancelRequested?: boolean }
+const translationTasks = reactive<Record<string, TranslationTask>>({}), translationTasksExpanded = ref(false);
+const promptTranslations = reactive<Record<string, PromptLocalization>>({}), cardLanguages = reactive<Record<string, 'original' | 'both'>>({});
+const translationRows = computed(() => Object.values(translationTasks).sort((a, b) => b.startedAt - a.startedAt));
+const translationSummary = computed(() => ({ succeeded: translationRows.value.filter(row => row.status === 'succeeded').length, failed: translationRows.value.filter(row => row.status === 'failed').length, pending: translationRows.value.filter(row => row.busy || ['submitting','queued','running'].includes(row.status)).length, canceled: translationRows.value.filter(row => row.status === 'canceled' || row.status === 'not-submitted').length }));
+const translationOriginals = new Map<string, string>();
+let bulkCanceled = false, translationCancelSequence = 0, restoredTranslationTasks = false;
+function isTranslating(id: string) { const row = translationTasks[id]; return Boolean(row && (row.busy || ['submitting','queued','running'].includes(row.status))); }
+function translationStatus(row: TranslationTask) { return ({ submitting: '正在提交…', queued: '已排队', running: '正在翻译…', succeeded: '中文译文已保存', failed: '翻译失败，可重试', canceled: '已取消', 'not-submitted': '已停止提交' }[row.status]); }
+function openLlmSettings() { router.push('/settings?section=llm'); }
+function showInlineTranslation(id: string) { cardLanguages[id] = 'both'; if (!promptTranslations[id]) fetchPromptTranslation(id).catch(() => {}); }
 const selectedPrompts = computed(() => prompts.value.filter(prompt => selectedPromptIds.value.has(prompt.id)).map(prompt => ({ id: prompt.id, title: prompt.title })));
 function togglePromptSelection(id: string, checked: boolean) { const next = new Set(selectedPromptIds.value); if (checked) next.add(id); else next.delete(id); selectedPromptIds.value = next; }
 function selectVisiblePrompts() { selectedPromptIds.value = prompts.value.every(prompt => selectedPromptIds.value.has(prompt.id)) ? new Set() : new Set(prompts.value.map(prompt => prompt.id)); }
@@ -741,6 +781,8 @@ async function loadPrompts(append = false) {
     categories.value = r.categories || [];
     promptTotal.value = r.total ?? items.length;
     hasMore.value = Boolean(r.hasMore);
+    loadVisibleTranslations(items);
+    if (!restoredTranslationTasks) { restoredTranslationTasks = true; restoreTranslationTasks(items); }
   } catch (error: any) {
     if (!unmounted && sequence === promptsRequest) promptsError.value = error.message || '提示词加载失败';
   } finally {
@@ -836,57 +878,50 @@ function applyEditorAssistant(value: string) {
   msg.success('已应用到内容');
 }
 
-const translatingIds = reactive(new Set<string>());
-async function translateSelected() {
-  const list = selectedPrompts.value.slice();
-  if (!list.length || bulkTranslating.value) return;
-  bulkTranslating.value = true;
-  const notice = msg.loading(`正在翻译所选 ${list.length} 条…`, { duration: 0 });
-  let succeeded = 0, failed = 0, cursor = 0;
+function translationObserver(row: TranslationTask): LlmJobObserver {
+  return { isActive: () => !unmounted, onUpdate: job => { row.job = job; row.status = job.status; row.error = job.status === 'failed' || job.status === 'canceled' ? job.error : ''; }, onQueryError: message => { row.error = `状态查询暂时失败：${message}。任务仍在执行，将继续查询。`; } };
+}
+async function finishTranslation(row: TranslationTask) {
+  if (unmounted) return;
+  try { await fetchPromptTranslation(row.id); cardLanguages[row.id] = 'both'; if (detailPrompt.value?.id === row.id) { await loadTranslations(row.id); detailLanguage.value = 'both'; } }
+  catch (failure: any) { row.error = `翻译已保存，暂时无法加载：${failure.message}`; }
+}
+async function performTranslation(item: { id: string; title: string }, existingJob?: LlmJob) {
+  if (isTranslating(item.id)) return;
+  const cancellation = translationCancelSequence;
+  const row: TranslationTask = translationTasks[item.id] = { ...item, status: 'submitting', error: '', busy: true, startedAt: Date.now() };
+  const observer = translationObserver(row);
+  const onUpdate = observer.onUpdate!;
+  observer.onUpdate = job => { onUpdate(job); if ((cancellation !== translationCancelSequence || row.cancelRequested) && ['queued','running'].includes(job.status)) post<{ item: LlmJob }>(`/api/llm/jobs/${job.id}/cancel`).then(data => { if (row.job?.id === data.item.id) { row.job = data.item; row.status = data.item.status; } }).catch(failure => { row.error = failure.message; }); };
   try {
-    const worker = async () => {
-      while (cursor < list.length) {
-        const item = list[cursor++];
-        try { await runLlmJob('translate', { promptId: item.id }); succeeded += 1; }
-        catch { failed += 1; }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(3, list.length) }, worker));
-    notice.destroy();
-    if (failed) msg.warning(`翻译完成 ${succeeded} 条，失败 ${failed} 条`);
-    else msg.success(`已完成 ${succeeded} 条翻译并保存`);
-    await loadPrompts();
-    if (detailPrompt.value) await loadTranslations(detailPrompt.value.id);
-  } catch (failure: any) { notice.destroy(); msg.error(failure.message || '批量翻译失败'); }
+    if (existingJob) { const data = await post<{ item: LlmJob }>(`/api/llm/jobs/${existingJob.id}/retry`); await waitForLlmJob(data.item, observer); }
+    else await runLlmJob('translate', { promptId: item.id }, observer);
+    await finishTranslation(row);
+  } catch (failure: any) { if (!unmounted) { if (row.job?.status === 'canceled') row.status = 'canceled'; else if (row.job?.status !== 'succeeded') row.status = 'failed'; row.error = failure.message || '翻译失败'; } }
+  finally { row.busy = false; }
+}
+async function translateSelected() {
+  const list = selectedPrompts.value.filter(item => !isTranslating(item.id)); if (!list.length || bulkTranslating.value) return;
+  bulkTranslating.value = true; bulkCanceled = false; translationTasksExpanded.value = true;
+  let cursor = 0;
+  try { const worker = async () => { while (cursor < list.length) { const item = list[cursor++]; if (bulkCanceled || unmounted) { translationTasks[item.id] = { ...item, status: 'not-submitted', error: '', busy: false, startedAt: Date.now() }; continue; } await performTranslation(item); } }; await Promise.all(Array.from({ length: Math.min(3, list.length) }, worker)); }
   finally { bulkTranslating.value = false; }
 }
-async function translatePrompt(prompt: PromptTemplate) {
-  if (translatingIds.has(prompt.id)) return;
-  translatingIds.add(prompt.id);
-  const notice = msg.loading(`正在翻译「${prompt.title}」…`, { duration: 0 });
-  try {
-    await runLlmJob('translate', { promptId: prompt.id });
-    notice.destroy();
-    msg.success(`「${prompt.title}」翻译完成并已保存`);
-    await loadPrompts();
-    if (detailPrompt.value?.id === prompt.id) { await loadTranslations(prompt.id); if (chineseTranslation.value) detailLanguage.value = 'zh'; }
-  } catch (failure: any) { notice.destroy(); msg.error(failure.message || '翻译失败'); }
-  finally { translatingIds.delete(prompt.id); }
+async function translatePrompt(prompt: PromptTemplate) { if (isTranslating(prompt.id)) return; const old = translationTasks[prompt.id]; await performTranslation(prompt, old?.job && ['failed','canceled'].includes(old.job.status) ? old.job : undefined); }
+async function translateDetail() { if (detailPrompt.value) await translatePrompt(detailPrompt.value); }
+async function retryTranslation(id: string) { const row = translationTasks[id]; if (!row || isTranslating(id)) return; await performTranslation(row, row.job && ['failed','canceled'].includes(row.job.status) ? row.job : undefined); }
+async function retryFailedTranslations() { await Promise.all(translationRows.value.filter(row => row.status === 'failed').map(row => retryTranslation(row.id))); }
+async function cancelTranslations() {
+  bulkCanceled = true; translationCancelSequence += 1;
+  await Promise.allSettled(translationRows.value.filter(row => row.job && ['queued','running'].includes(row.job.status)).map(async row => { try { const data = await post<{ item: LlmJob }>(`/api/llm/jobs/${row.job!.id}/cancel`); row.job = data.item; row.status = data.item.status; } catch (failure: any) { row.error = failure.message; } }));
 }
-async function translateDetail() {
-  if (!detailPrompt.value || detailTranslating.value) return;
-  const id = detailPrompt.value.id;
-  detailTranslating.value = true;
-  try {
-    await runLlmJob('translate', { promptId: id });
-    await loadTranslations(id);
-    if (detailPrompt.value?.id === id) {
-      detailLanguage.value = 'zh';
-      msg.success('翻译完成并已保存');
-    }
-    await loadPrompts();
-  } catch (failure: any) { msg.error(failure.message || '翻译失败'); }
-  finally { detailTranslating.value = false; }
+async function cancelTranslation(id: string) { const row = translationTasks[id]; if (!row) return; row.cancelRequested = true; if (!row.job) return; try { const data = await post<{ item: LlmJob }>(`/api/llm/jobs/${row.job.id}/cancel`); row.job = data.item; row.status = data.item.status; } catch (failure: any) { row.cancelRequested = false; row.error = failure.message; } }
+async function fetchPromptTranslation(id: string) { const data = await get<{ items: PromptLocalization[] }>(`/api/prompts/${id}/translations`); if (!unmounted) { const chinese = data.items.find(item => item.language === 'zh'); if (chinese) promptTranslations[id] = chinese; else delete promptTranslations[id]; } return data.items; }
+async function loadVisibleTranslations(items: PromptTemplate[]) { let cursor = 0; const worker = async () => { while (cursor < items.length && !unmounted) { const item = items[cursor++]; if (translationOriginals.get(item.id) === item.content) continue; try { await fetchPromptTranslation(item.id); translationOriginals.set(item.id, item.content); } catch { /* Card remains usable; explicit detail view can retry loading. */ } } }; await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker)); }
+async function restoreTranslationTasks(items: PromptTemplate[]) {
+  try { const data = await get<{ items: LlmJob[] }>('/api/llm/jobs?limit=200'); if (unmounted) return; const visible = new Map(items.map(item => [item.id, item])), seen = new Set<string>();
+    for (const job of data.items) { const id = String(job.input.promptId || ''); const item = visible.get(id); if (job.operation !== 'translate' || !item || translationTasks[id] || seen.has(id)) continue; seen.add(id); if (job.status === 'succeeded') continue; const row: TranslationTask = translationTasks[id] = { id, title: item.title, status: job.status, job, error: job.error, busy: false, startedAt: Date.parse(job.createdAt) || Date.now() }; if (['queued','running'].includes(job.status)) { row.busy = true; waitForLlmJob(job, translationObserver(row)).then(() => finishTranslation(row)).catch(failure => { if (!unmounted) row.error = failure.message; }).finally(() => { row.busy = false; }); } }
+  } catch { /* Existing translations still load independently from job history. */ }
 }
 
 const cardMenuOptions = [
@@ -916,7 +951,6 @@ function onCardAction(key: string, p: PromptTemplate) {
 function openDetail(p: PromptTemplate) {
   detailPrompt.value = p;
   detailLanguage.value = 'original';
-  detailTranslating.value = false;
   translations.value = [];
   detailShow.value = true;
   loadTranslations(p.id);
@@ -924,7 +958,7 @@ function openDetail(p: PromptTemplate) {
 
 async function loadTranslations(id: string) {
   const request = ++translationRequest; translationsLoading.value = true; translationsError.value = '';
-  try { const data = await get<{ items: PromptLocalization[] }>(`/api/prompts/${id}/translations`); if (request === translationRequest && detailPrompt.value?.id === id) translations.value = data.items; }
+  try { const items = await fetchPromptTranslation(id); if (request === translationRequest && detailPrompt.value?.id === id) translations.value = items; }
   catch (failure: any) { if (request === translationRequest) translationsError.value = failure.message; }
   finally { if (request === translationRequest) translationsLoading.value = false; }
 }
@@ -1108,6 +1142,27 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.page-wrap { padding: 26px; gap: 18px; }
+.page-title { font-size: 23px; font-weight: 650; }
+.page-scroll { padding-right: 4px; }
+.prompt-library-count { margin-left: auto; font-size: 13px; color: var(--pc-text-3); }
+.library-selection { display:flex; align-items:center; flex-wrap:wrap; gap:14px; margin:0 0 18px; font-size:13px; }
+.selection-help { margin-left:auto; font-size:13px; color:var(--pc-text-3); }
+.translation-workspace { border:1px solid var(--pc-border); border-radius:12px; background:var(--pc-surface-2); margin-bottom:20px; }
+.translation-workspace-head { display:flex; gap:18px; align-items:center; justify-content:space-between; padding:17px 20px; }
+.translation-workspace-head > div:first-child { display:flex; gap:16px; flex-wrap:wrap; align-items:center; min-width:0; }
+.translation-workspace-head strong { font-size:15px; }.translation-workspace-head span { font-size:13px; color:var(--pc-text-3); }
+.translation-workspace-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.translation-task-list { border-top:1px solid var(--pc-border); max-height:270px; overflow:auto; padding:0 20px; }
+.translation-task-row { display:flex; align-items:center; gap:12px; padding:13px 0; border-bottom:1px solid var(--pc-border); }.translation-task-row:last-child { border-bottom:0; }
+.translation-task-row > div { display:flex; flex-direction:column; gap:5px; min-width:0; flex:1; }.translation-task-row strong { font-size:13px; }.translation-task-row span { font-size:12px; color:var(--pc-text-3); overflow-wrap:anywhere; }
+.card-language-tools { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.card-language-switch { display:flex; gap:12px; }.card-language-switch button { padding:5px 0; background:none; border:0; border-bottom:2px solid transparent; color:var(--pc-text-3); cursor:pointer; font-size:12px; }.card-language-switch button.active { color:var(--pc-primary); border-bottom-color:var(--pc-primary); }
+.card-compare { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }.card-compare > div { padding:12px 14px; background:var(--pc-surface-2); border-radius:8px; }.card-compare span { font-size:11px; color:var(--pc-text-3); }.card-compare p { margin:6px 0 0; white-space:pre-wrap; font-size:13px; line-height:1.7; max-height:220px; overflow:auto; overflow-wrap:anywhere; }
+.card-translation-status { color:var(--pc-text-3); font-size:12px; }.card-translation-error { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#fb7185; overflow-wrap:anywhere; }
+.card-translation-error :deep(.n-button) { align-self:flex-start; }
+.detail-translation-state { display:flex; align-items:center; gap:12px; font-size:13px; color:var(--pc-text-3); }
+@media(max-width:760px) { .page-wrap { padding:16px; }.translation-workspace-head { align-items:flex-start; flex-direction:column; padding:15px; }.translation-workspace-actions { width:100%; }.translation-task-list { padding:0 15px; }.translation-task-row { flex-wrap:wrap; }.selection-help { margin-left:0; width:100%; }.prompt-library-count { display:none; } }
 .bar {
   display: flex;
   align-items: center;
@@ -1115,7 +1170,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-.header-ops { display: flex; align-items: center; gap: 8px; }
+.header-ops { display: flex; align-items: center; flex-wrap:wrap; gap: 10px; }
 .source-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
 .editor-field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; flex-wrap: wrap; }
 .editor-ai-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1229,14 +1284,14 @@ onUnmounted(() => {
 .tpl-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-  gap: 12px;
+  gap: 18px;
 }
 
 .tpl-card {
-  padding: 12px;
+  padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 13px;
 }
 
 .tpl-top {
@@ -1256,7 +1311,7 @@ onUnmounted(() => {
 }
 
 .tpl-title {
-  font-size: 14px;
+  font-size: 16px;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1276,8 +1331,8 @@ onUnmounted(() => {
 }
 
 .tpl-body {
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.75;
   color: var(--pc-text-2);
   white-space: pre-wrap;
 }

@@ -419,7 +419,6 @@
                       <button v-if="batchesForNode(node).length" type="button" class="pn-batch-open" :title="nodeBatchHint(node)" @click="openBatchTasks(node)">{{ nodeBatchHint(node) }}</button>
                       <button v-else-if="node.pendingGenerationSubmissions?.length" type="button" class="pn-batch-open" @click="openBatchTasks(node)">{{ node.pendingGenerationSubmissions.length }} 次提交待确认</button>
                       <span v-else-if="taskForNode(node)" class="pn-status">{{ taskStatusHint(taskForNode(node)!) }}</span>
-                      <span v-else class="muted-3" style="font-size: 11px; white-space:nowrap">自动存本地 out/</span>
                     </div>
                     <n-button
                       size="tiny"
@@ -3041,25 +3040,31 @@ function onKeyDown(e: KeyboardEvent) {
   }
   if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
   const mod = e.ctrlKey || e.metaKey;
+  if (mod) {
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if ((key === 'z' && e.shiftKey) || key === 'y') { e.preventDefault(); redo(); }
+    else if (key === 'a') { e.preventDefault(); selectedEdgeId.value = null; selectedIds.value = new Set(nodes.value.map((n) => n.id)); }
+    else if (key === 'c' && selectedIds.value.size) {
+      e.preventDefault();
+      clipboardNodes.value = JSON.parse(JSON.stringify(nodes.value.filter((n) => selectedIds.value.has(n.id))));
+      msg.info(`已复制 ${clipboardNodes.value.length} 个节点`);
+    }
+    return;
+  }
+  if (e.altKey) return;
   if (e.key === 'Escape') {
     if (wiring.value) wiring.value = null;
     else if (selectedEdgeId.value) selectedEdgeId.value = null;
     else if (ctxMenu.value.show) ctxMenu.value.show = false;
   }
   else if (e.code === 'Space') { spaceHeld.value = true; e.preventDefault(); }
-  else if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-  else if (mod && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')) { e.preventDefault(); redo(); }
-  else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); selectedEdgeId.value = null; selectedIds.value = new Set(nodes.value.map((n) => n.id)); }
-  else if (mod && e.key.toLowerCase() === 'c' && selectedIds.value.size) {
-    clipboardNodes.value = JSON.parse(JSON.stringify(nodes.value.filter((n) => selectedIds.value.has(n.id))));
-    msg.info(`已复制 ${clipboardNodes.value.length} 个节点`);
-  }
   else if (e.key === 'Delete' || e.key === 'Backspace') {
     if (selectedIds.value.size) deleteNodes([...selectedIds.value]);
     else if (selectedEdge.value) removeEdge(selectedEdge.value);
     else if (selectedGroupId.value) removeGroup(selectedGroupId.value);
   }
-  else if (e.key === 'v' || e.key === 'V') { if (!mod) toolMode.value = 'select'; }
+  else if (e.key === 'v' || e.key === 'V') { toolMode.value = 'select'; }
   else if (e.key === 'h' || e.key === 'H') toolMode.value = 'pan';
   else if (e.key === 'f' || e.key === 'F') fitView();
 }

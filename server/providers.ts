@@ -235,6 +235,23 @@ export function isPixelGateProvider(p: Provider): boolean {
     || host.includes('nel.de5.net');
 }
 
+/**
+ * PixelGate 的账号模型清单返回 slug（gpt-image-2.6-flare），
+ * 而 OpenAI 兼容接口实际识别的模型名是展示名（Image-Pro）。
+ * 生成请求前把已知 slug 映射为可调用的模型名，已填展示名时保持原样。
+ */
+const PIXELGATE_MODEL_ALIASES: Record<string, string> = {
+  'gpt-image-2': 'auto',
+  'gpt-image-2.6-flare': 'Image-Pro',
+  'gpt-image-2.6-sunburst': 'Image-Ultra',
+};
+
+export function resolveUpstreamModel(p: Provider, upstreamModel: string): string {
+  const model = String(upstreamModel || '').trim();
+  if (!model || !isPixelGateProvider(p)) return model;
+  return PIXELGATE_MODEL_ALIASES[model.toLowerCase()] || model;
+}
+
 function resolveRefLimit(p: Provider, asDataUrl: boolean): { maxBytes: number | null; forceDataUrl: boolean; normalizeMime: boolean } {
   const isPg = isPixelGateProvider(p);
   const explicit = Number(p.options.maxRefBytes);
@@ -616,7 +633,7 @@ export async function runGeneration(p: Provider, input: GenInput): Promise<GenRe
   }
 
   const fields: Record<string, unknown> = { prompt };
-  if (o.sendModel !== false && input.upstreamModel) fields.model = input.upstreamModel;
+  if (o.sendModel !== false && input.upstreamModel) fields.model = resolveUpstreamModel(p, input.upstreamModel);
   if (o.sendN !== false) fields.n = n;
   if (size) fields.size = size;
   if (params.quality && params.quality !== 'auto') fields.quality = params.quality;

@@ -7,7 +7,7 @@
       </nav>
       <div class="settings-content">
         <section v-show="selectedCategory === 'appearance'" id="settings-panel-appearance" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-appearance">
-          <div class="settings-section-head"><div><h2>外观与主题</h2><p class="muted-3">调整明暗、配色和背景，右侧实时预览。</p></div><span class="settings-save-status" :class="{ failed: studio.themeSaveState.status === 'error' }" role="status">{{ themeStatusText }}</span></div>
+          <div class="settings-section-head"><div><h2>外观与主题</h2><p class="muted-3">调整主题、配色和背景，效果即时预览。</p></div><span class="settings-save-status" :class="{ failed: studio.themeSaveState.status === 'error' }" role="status">{{ themeStatusText }}</span></div>
           <n-alert v-if="studio.themeSaveState.status === 'error'" type="error" class="settings-alert">{{ studio.themeSaveState.error }} <n-button size="small" @click="studio.retryThemeSave">重试保存</n-button></n-alert>
           <div class="appearance-grid">
             <div class="appearance-fields">
@@ -239,21 +239,27 @@ onMounted(() => { refreshImportedSettings(); if (selectedCategory.value === 'que
 
 <style scoped>
 .settings-page {
-  gap: 20px;
-  padding: 22px 26px 26px;
+  gap: 24px;
+  padding: 26px 32px;
 }
+.settings-page > .page-title-row .page-title { font-size: 24px; }
 .settings-layout {
-  display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  gap: 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
   flex: 1;
   min-height: 0;
 }
 .settings-nav {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 6px;
-  padding-top: 4px;
+  padding: 6px;
+  flex-shrink: 0;
+  overflow-x: auto;
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-border);
+  border-radius: 12px;
 }
 .settings-nav button {
   display: flex;
@@ -261,12 +267,14 @@ onMounted(() => { refreshImportedSettings(); if (selectedCategory.value === 'que
   gap: 12px;
   border: 1px solid transparent;
   border-radius: 10px;
-  padding: 14px 16px;
+  padding: 14px 18px;
+  justify-content: center;
+  flex: 1 0 148px;
   color: var(--pc-text-2);
   background: transparent;
   text-align: left;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 15px;
   white-space: nowrap;
   transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
@@ -275,7 +283,7 @@ onMounted(() => { refreshImportedSettings(); if (selectedCategory.value === 'que
   color: var(--pc-text);
 }
 .settings-nav button.active {
-  background: rgba(var(--pc-primary-rgb), 0.13);
+  background: var(--pc-surface);
   border-color: rgba(var(--pc-primary-rgb), 0.25);
   color: var(--pc-primary);
   font-weight: 600;
@@ -284,26 +292,25 @@ onMounted(() => { refreshImportedSettings(); if (selectedCategory.value === 'que
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  padding-right: 8px;
-  padding-bottom: 12px;
+  padding-right: 6px;
+  padding-bottom: 24px;
 }
 .settings-section {
   width: 100%;
-  padding: 32px 38px;
-  background: var(--pc-surface);
-  border: 1px solid var(--pc-border);
-  border-radius: 16px;
-  font-size: 14px;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 10px 4px 24px;
+  font-size: 15px;
 }
 .settings-section-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 20px;
-  margin-bottom: 28px;
+  margin-bottom: 32px;
 }
 h2 {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 650;
   margin: 0 0 8px;
 }
@@ -313,12 +320,12 @@ h3 {
   margin: 0 0 16px;
 }
 .settings-section-head p {
-  font-size: 13px;
+  font-size: 14px;
   margin: 0;
   line-height: 1.7;
 }
 .settings-save-status {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--pc-text-3);
   padding-top: 8px;
   white-space: nowrap;
@@ -327,8 +334,14 @@ h3 {
   margin-bottom: 20px;
 }
 .settings-section :deep(.n-button) {
-  font-size: 13px;
+  font-size: 14px;
+  min-height: 38px;
+  padding: 0 16px;
 }
+.settings-section :deep(.n-input__input-el) { min-height: 38px; font-size: 14px; }
+.settings-section :deep(.n-base-selection-label) { min-height: 38px; font-size: 14px; }
+.settings-section :deep(.n-color-picker) { min-height: 38px; }
+.settings-section :deep(.transfer-panel) { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .settings-section :deep(.llm-settings) {
   gap: 28px;
 }
@@ -354,8 +367,8 @@ h3 {
 }
 .appearance-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 36px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, .48fr);
+  gap: 48px;
   align-items: start;
 }
 .appearance-fields {
@@ -365,7 +378,7 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 22px 0;
+  padding: 24px 0;
   border-bottom: 1px solid var(--pc-border);
   font-size: 14px;
 }
@@ -376,7 +389,7 @@ h3 {
   border-bottom: 0;
 }
 .field-title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 550;
 }
 .field-heading {
@@ -408,13 +421,13 @@ h3 {
   gap: 8px;
   align-items: center;
   justify-content: center;
-  padding: 11px 8px;
+  padding: 14px 12px;
   background: transparent;
   border: 0;
   border-radius: 7px;
   color: var(--pc-text-2);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
 }
 .mode-grid button.active {
   background: var(--pc-surface);
@@ -431,8 +444,8 @@ h3 {
   flex-wrap: wrap;
 }
 .swatch {
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
   border: 3px solid var(--pc-surface);
   border-radius: 50%;
   outline: 1px solid var(--pc-border);
@@ -474,7 +487,7 @@ h3 {
 }
 .preset-thumb {
   width: 100%;
-  height: 48px;
+  height: 66px;
   background-color: var(--pc-bg);
   border-radius: 6px;
 }
@@ -668,11 +681,11 @@ h3 {
   border: 0;
 }
 .setting-row :deep(.n-input-number) {
-  width: 132px;
+  width: 176px;
   flex-shrink: 0;
 }
 .field-help {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.75;
   margin: 6px 0 0;
 }
@@ -722,13 +735,7 @@ h3 {
     position: static;
     max-width: 380px;
   }
-  .settings-section {
-    padding: 28px;
-  }
-  .settings-layout {
-    gap: 22px;
-    grid-template-columns: 188px minmax(0, 1fr);
-  }
+  .settings-layout { gap: 22px; }
 }
 
 @media (max-width: 800px) {
@@ -749,16 +756,16 @@ h3 {
   }
   .settings-nav button {
     flex-shrink: 0;
-    padding: 10px 13px;
-    font-size: 13px;
+    padding: 12px 15px;
+    font-size: 14px;
+    flex: 0 0 auto;
   }
   .settings-content {
     padding-right: 0;
     flex: 1;
   }
   .settings-section {
-    padding: 22px 18px;
-    border-radius: 14px;
+    padding: 10px 2px 22px;
   }
   .settings-section-head {
     flex-wrap: wrap;
@@ -780,7 +787,7 @@ h3 {
     font-size: 12px;
   }
   .setting-row :deep(.n-input-number) {
-    width: 104px;
+    width: 116px;
   }
   .appearance-grid {
     gap: 24px;
