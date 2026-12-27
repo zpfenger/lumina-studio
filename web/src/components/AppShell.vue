@@ -24,12 +24,12 @@
     </div>
 
     <!-- 左侧精简导航栏 -->
-    <aside class="sidebar glass-panel" :class="{ collapsed }">
+    <aside class="sidebar glass-panel" :class="{ collapsed: compactSidebar }">
       <div class="brand" @click="router.push('/create')">
         <div class="brand-mark">
           <Sparkles :size="18" />
         </div>
-        <div v-if="!collapsed" class="brand-text">
+        <div v-if="!compactSidebar" class="brand-text">
           <div class="brand-name">Lumina</div>
           <div class="brand-sub">Image Studio</div>
         </div>
@@ -42,10 +42,11 @@
           :to="item.to"
           class="nav-item"
           :class="{ active: route.path === item.to }"
-          :title="collapsed ? item.label : undefined"
+          :title="compactSidebar ? item.label : undefined"
+          :aria-label="item.label"
         >
           <component :is="item.icon" :size="18" class="nav-ico" />
-          <span v-if="!collapsed" class="nav-label">{{ item.label }}</span>
+          <span v-if="!compactSidebar" class="nav-label">{{ item.label }}</span>
           <span
             v-if="item.badge && item.badge() > 0"
             class="nav-badge"
@@ -62,12 +63,13 @@
           to="/settings"
           class="nav-item"
           :class="{ active: route.path === '/settings' }"
-          :title="collapsed ? '设置' : undefined"
+          :title="compactSidebar ? '设置' : undefined"
+          aria-label="设置"
         >
           <Settings :size="18" class="nav-ico" />
-          <span v-if="!collapsed" class="nav-label">设置</span>
+          <span v-if="!compactSidebar" class="nav-label">设置</span>
         </router-link>
-        <button class="foot-btn" :title="collapsed ? '展开侧栏' : '收起侧栏'" @click="collapsed = !collapsed">
+        <button v-if="!narrowScreen" class="foot-btn" :title="collapsed ? '展开侧栏' : '收起侧栏'" @click="collapsed = !collapsed">
           <PanelLeftOpen v-if="collapsed" :size="17" />
           <PanelLeftClose v-else :size="17" />
           <span v-if="!collapsed">收起侧栏</span>
@@ -106,6 +108,11 @@ const router = useRouter();
 const msg = useMessage();
 
 const collapsed = ref(localStorage.getItem('lumina.sidebar.collapsed') === '1');
+const sidebarMedia = window.matchMedia('(max-width: 800px)');
+const narrowScreen = ref(sidebarMedia.matches);
+const compactSidebar = computed(() => collapsed.value || narrowScreen.value);
+const updateSidebarMedia = (event: MediaQueryListEvent) => { narrowScreen.value = event.matches; };
+sidebarMedia.addEventListener('change', updateSidebarMedia);
 watch(collapsed, (v) => {
   try { localStorage.setItem('lumina.sidebar.collapsed', v ? '1' : '0'); } catch { /* ignore */ }
 });
@@ -133,6 +140,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  sidebarMedia.removeEventListener('change', updateSidebarMedia);
   offImg?.();
 });
 </script>
@@ -327,5 +335,11 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 12px;
+}
+@media (max-width: 600px) {
+  .studio-root { padding: 6px; gap: 6px; }
+  .sidebar.collapsed { width: 46px; padding: 10px 4px; }
+  .sidebar.collapsed .brand { padding: 4px 0 16px; justify-content: center; }
+  .sidebar.collapsed .nav-item { padding: 10px 7px; }
 }
 </style>

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { darkTheme, type GlobalThemeOverrides } from 'naive-ui';
 import { get, put } from '@/api';
+import { LatestSettingsSaver, type SettingsSaveState } from '@/settings-save';
 import type {
   ThemeConfig, ProxySetting, QueueSettings, Provider, Model, Project,
   ImageFacets, TaskItem, TaskStats, HandoffDraft, ImageItem,
@@ -140,14 +141,13 @@ export const useStudioStore = defineStore('studio', () => {
   } catch { /* ignore */ }
   watch([theme, isDark], applyThemeVars, { deep: true, immediate: true });
 
-  let themeSaveTimer: any = null;
+  const themeSaveState = ref<SettingsSaveState>({ status: 'idle', error: '' });
+  const themeSaver = new LatestSettingsSaver<ThemeConfig>(value => put('/api/settings/theme', { value }), state => { themeSaveState.value = state; });
   function updateTheme(patch: Partial<ThemeConfig>) {
     theme.value = { ...theme.value, ...patch };
-    clearTimeout(themeSaveTimer);
-    themeSaveTimer = setTimeout(() => {
-      put('/api/settings/theme', { value: theme.value }).catch(() => {});
-    }, 280);
+    themeSaver.schedule({ ...theme.value });
   }
+  function retryThemeSave() { themeSaver.schedule({ ...theme.value }); return themeSaver.flush(); }
 
   function resetTheme() {
     updateTheme({ ...DEFAULT_THEME });
@@ -156,7 +156,7 @@ export const useStudioStore = defineStore('studio', () => {
   const activeTaskCount = computed(() => (stats.value.counts.running || 0) + (stats.value.counts.queued || 0));
 
   async function bootstrap() {
-    clearTimeout(themeSaveTimer);
+    themeSaver.reset();
     const data = await get('/api/bootstrap');
     if (data.theme && Object.keys(data.theme).length) {
       theme.value = { ...DEFAULT_THEME, ...data.theme };
@@ -213,7 +213,7 @@ export const useStudioStore = defineStore('studio', () => {
     return () => dataImportListeners.delete(fn);
   }
   function notifyDataImported(type: DataImportType) {
-    if (type === 'config') clearTimeout(themeSaveTimer);
+    if (type === 'config') themeSaver.reset();
     for (const fn of dataImportListeners) fn(type);
   }
 
@@ -271,7 +271,10 @@ export const useStudioStore = defineStore('studio', () => {
 
   function sendToCreate(draft: HandoffDraft) {
     pendingDraft.value = draft;
+    for (const listener of createDraftListeners) listener();
   }
+  const createDraftListeners = new Set<() => void>();
+  function onCreateDraft(listener: () => void) { createDraftListeners.add(listener); return () => { createDraftListeners.delete(listener); }; }
 
   function consumeDraft(): HandoffDraft | null {
     const d = pendingDraft.value;
@@ -295,8 +298,8 @@ export const useStudioStore = defineStore('studio', () => {
   return {
     ready, outDir, theme, proxy, queue, providers, models, projects, facets, tasks, stats,
     isDark, naiveTheme, themeOverrides, activeTaskCount, providerMap, modelMap,
-    bootstrap, updateTheme, resetTheme,
+    bootstrap, updateTheme, resetTheme, themeSaveState, retryThemeSave,
     refreshProviders, refreshModels, refreshProjects, refreshTasks, refreshStats,
-    onImagesCreated, onDataImported, notifyDataImported, sendToCreate, consumeDraft, sendToCanvas, consumeCanvasImages,
+    onImagesCreated, onDataImported, notifyDataImported, onCreateDraft, sendToCreate, consumeDraft, sendToCanvas, consumeCanvasImages,
   };
 });

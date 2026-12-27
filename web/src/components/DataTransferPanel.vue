@@ -1,5 +1,5 @@
 <template>
-  <section class="transfer-panel glass-subtle" aria-labelledby="transfer-title">
+  <section class="transfer-panel glass-subtle" :class="{ compact: typeSelector }" aria-labelledby="transfer-title">
     <div class="transfer-head">
       <div>
         <div id="transfer-title" class="transfer-title"><Archive :size="17" /><span>数据导入 / 导出</span></div>
@@ -8,8 +8,9 @@
       <n-tag size="small" :bordered="false">分类备份</n-tag>
     </div>
 
-    <div class="transfer-grid">
-      <article v-for="item in types" :key="item.id" class="transfer-card">
+    <div v-if="typeSelector" class="transfer-type-selector"><span>选择数据类型</span><n-select v-model:value="displayedType" :options="typeOptions" :disabled="locked" aria-label="数据类型" /></div>
+    <div class="transfer-grid" :class="{ 'single-type': typeSelector }">
+      <article v-for="item in visibleTypes" :key="item.id" class="transfer-card">
         <div class="type-title"><component :is="item.icon" :size="16" /><span>{{ item.label }}</span></div>
         <p class="type-description muted-3">{{ item.description }}</p>
         <div v-if="item.id === 'config'" class="secret-option">
@@ -119,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { useMessage } from 'naive-ui';
 import { Archive, Download, Upload, Settings, Images, BookMarked, PanelsTopLeft } from 'lucide-vue-next';
 import { api, fmtBytes } from '@/api';
@@ -134,7 +135,8 @@ interface ImportResult { type: TransferType; total: number; inserted: number; up
 interface ExportPart { part: number; records: number; bytes: number }
 interface ExportPlan { type: TransferType; totalParts: number; parts: ExportPart[]; warnings?: string[] }
 
-const emit = defineEmits<{ imported: [type: TransferType] }>();
+const props = withDefaults(defineProps<{ typeSelector?: boolean }>(), { typeSelector: false });
+const emit = defineEmits<{ imported: [type: TransferType]; status: [summary: string] }>();
 const msg = useMessage();
 const studio = useStudioStore();
 const types = [
@@ -143,6 +145,9 @@ const types = [
   { id: 'prompts' as const, label: '提示词', icon: BookMarked, description: '个人及已拉取的提示词，包含参数、收藏、版本历史和示例图片。' },
   { id: 'canvases' as const, label: '画布', icon: PanelsTopLeft, description: '保存的画布布局、节点、分组、连线及引用图片。' },
 ];
+const displayedType = ref<TransferType>('config');
+const typeOptions = types.map(type => ({ label: type.label, value: type.id }));
+const visibleTypes = computed(() => props.typeSelector ? types.filter(type => type.id === displayedType.value) : types);
 const fileInput = ref<HTMLInputElement | null>(null);
 const selectedType = ref<TransferType | null>(null);
 const operation = ref<{ type: TransferType; action: Action } | null>(null);
@@ -163,6 +168,8 @@ let controller: AbortController | null = null;
 let unmounted = false;
 
 const labelFor = (type: TransferType) => types.find((item) => item.id === type)?.label || type;
+const operationSummary = computed(() => operation.value ? `${labelFor(operation.value.type)}：${operation.value.action === 'export' ? '正在导出' : operation.value.action === 'preview' ? '正在校验数据包' : '正在导入'}` : exportPlan.value ? `${labelFor(exportPlan.value.type)}：${exportPlan.value.totalParts} 个分包待下载` : pending.value ? `${labelFor(pending.value.type)}：等待确认导入` : errorMessage.value || importError.value || exportError.value ? '数据操作失败，可返回数据管理查看' : lastResult.value ? `${labelFor(lastResult.value.type)}导入完成` : '');
+watch(operationSummary, summary => emit('status', summary), { immediate: true });
 const isWorking = (type: TransferType, action: Action) => operation.value?.type === type && operation.value.action === action;
 const errorText = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试';
 
@@ -330,6 +337,10 @@ onUnmounted(() => { unmounted = true; controller?.abort(); });
 
 <style scoped>
 .transfer-panel { padding: 16px; margin-bottom: 12px; }
+.transfer-panel.compact { padding: 0; margin-bottom: 0; background: transparent; border: 0; box-shadow: none; }
+.transfer-type-selector { display: flex; flex-direction: column; gap: 10px; max-width: 380px; font-size: 13px; font-weight: 500; margin: 8px 0 22px; }
+.transfer-grid.single-type { grid-template-columns: minmax(0,1fr); }
+.compact .transfer-card { padding: 0; border: 0; border-radius: 0; }
 .transfer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .transfer-title, .type-title { display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .transfer-title { font-size: 15px; }
