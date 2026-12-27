@@ -98,6 +98,10 @@ export function channelDefaults(model: Model, provider: Provider, original: GenP
   }
   if (caps.seed && original.seed !== undefined) params.seed = original.seed;
   if (caps.loras && original.loras) params.loras = copy(original.loras);
+  if (provider.options.type === 'comfyui') {
+    if (typeof original.unet === 'string' && original.unet) params.unet = original.unet;
+    if (typeof original.clip === 'string' && original.clip) params.clip = original.clip;
+  }
   return params;
 }
 export function channelFromEntry(entry: string, models: Model[], providers: Provider[], params: GenParams = {}, existingId = newChannelId()): GenerationChannel {
@@ -130,6 +134,10 @@ export function validateGenerationChannel(channel: GenerationChannel, models: Mo
   }
   if (params.seed !== undefined && (!model.caps.seed || !Number.isSafeInteger(params.seed) || params.seed < 0)) errors.push('种子须为当前模型支持的非负整数');
   if (params.loras && (!model.caps.loras || params.loras.length > 3 || params.loras.some(item => !item.name || !Number.isFinite(item.strength)))) errors.push('请检查 LoRA 文件及强度');
+  if (provider.options.type === 'comfyui') {
+    if (params.unet !== undefined && (typeof params.unet !== 'string' || !params.unet.trim())) errors.push('请检查模型选择');
+    if (params.clip !== undefined && (typeof params.clip !== 'string' || !params.clip.trim())) errors.push('请检查 CLIP 选择');
+  }
   return errors;
 }
 export function plannedChannelImages(channels: GenerationChannel[]) {

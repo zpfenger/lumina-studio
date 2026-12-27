@@ -21,8 +21,8 @@ const ASPECT_RATIOS: Record<string, string> = {
 
 export const COMFY_PRESETS = [
   {
-    id: 'moss-image', name: 'MOSS-Image', description: '使用指定 MOSS API 工作流生图',
-    file: 'moss-image.json', outputNode: '16', maxRefs: 0, negativePrompt: true,
+    id: 'moss-image', name: 'MOSS-Image', description: '使用指定 MOSS 生图工作流生图；添加参考图时启用 MOSS-Image Edit 参考图编辑',
+    file: 'moss-image.json', outputNode: '16', maxRefs: 4, negativePrompt: true,
     defaultSize: '工作流默认（2MP · 9:16）',
     defaultAspectRatio: '9:16', defaultMegapixels: 2,
   },
@@ -72,13 +72,21 @@ function outputGraph(graph: ComfyWorkflow, outputNode: string): ComfyWorkflow {
     const node = graph[id];
     if (!node) throw new ComfyError(`工作流引用了缺失的节点 ${id}`);
     needed.add(id);
-    for (const value of Object.values(node.inputs)) {
-      if (Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && typeof value[1] === 'number') visit(value[0]);
-    }
+    const visitLinks = (value: unknown) => {
+      if (Array.isArray(value)) {
+        if (value.length === 2 && typeof value[0] === 'string' && typeof value[1] === 'number') visit(value[0]);
+        else for (const item of value) visitLinks(item);
+      } else if (value && typeof value === 'object') {
+        for (const item of Object.values(value as Record<string, unknown>)) visitLinks(item);
+      }
+    };
+    for (const value of Object.values(node.inputs)) visitLinks(value);
   };
   visit(outputNode);
   return Object.fromEntries(Object.entries(graph).filter(([id]) => needed.has(id)));
 }
+
+export const MOSS_EDIT_FORMAT = 'ai-toolkit';
 
 export function buildComfyWorkflow(id: string, input: GenInput, uploadedNames: string[] = [], actualSeed?: number): ComfyWorkflow {
   const preset = presetFor(id);
@@ -86,14 +94,36 @@ export function buildComfyWorkflow(id: string, input: GenInput, uploadedNames: s
   const seed = actualSeed ?? resolveSeed(input.params.seed);
   const count = Number(input.params.n ?? 1);
   if (!Number.isInteger(count) || count < 1 || count > (input.caps.maxCount ?? 1)) throw new ComfyError('生成数量超出该工作流支持范围');
+  const refCount = Math.max(input.refs.length, uploadedNames.length);
+  if (refCount > preset.maxRefs) {
+    throw new ComfyError(preset.maxRefs > 0 ? `该工作流最多支持 ${preset.maxRefs} 张参考图` : '该工作流不接收参考图');
+  }
   if (id === 'moss-image') {
-    if (input.refs.length || uploadedNames.length) throw new ComfyError('MOSS 生图工作流不接收参考图');
-    graph['3']!.inputs.text = input.prompt;
-    graph['5']!.inputs.text = input.negativePrompt ?? '';
     graph['7']!.inputs.seed = seed;
     graph['10']!.inputs.batch_size = count;
+    if (uploadedNames.length) {
+      // 参考图编辑：用 TextEncodeMOSSImageEdit 替换纯文本编码，正负提示词共用同一组参考图。
+      const images: Record<string, unknown> = {};
+      for (let index = 0; index < uploadedNames.length; index += 1) {
+        const nodeId = `lumina_ref_${index + 1}`;
+        graph[nodeId] = { class_type: 'LoadImage', inputs: { image: uploadedNames[index] } };
+        // io.Autogrow.TemplatePrefix 使用从 0 开始的键名：images.image_0、images.image_1…
+        images[`images.image_${index}`] = [nodeId, 0];
+      }
+      const encode = (text: string): ComfyNode => ({
+        class_type: 'TextEncodeMOSSImageEdit',
+        inputs: {
+          clip: ['2', 0], prompt: text, edit_format: MOSS_EDIT_FORMAT,
+          image_strength: 1, ...images, vae: ['4', 0],
+        },
+      });
+      graph['3'] = encode(input.prompt);
+      graph['5'] = encode(input.negativePrompt ?? '');
+    } else {
+      graph['3']!.inputs.text = input.prompt;
+      graph['5']!.inputs.text = input.negativePrompt ?? '';
+    }
   } else {
-    if (uploadedNames.length < 1 || uploadedNames.length > 4) throw new ComfyError('Qwen-Image 2.1 编辑需要 1–4 张参考图');
     graph['485']!.inputs.prompt = input.prompt;
     graph['485']!.inputs.negative_prompt = input.negativePrompt ?? '';
     graph['482']!.inputs.seed = seed;
@@ -104,6 +134,16 @@ export function buildComfyWorkflow(id: string, input: GenInput, uploadedNames: s
       if (index < uploadedNames.length) graph[loaders[index]!]!.inputs.image = uploadedNames[index];
       else delete graph['485']!.inputs[slot];
     }
+  }
+
+  // 可选的底模与文本编码器覆盖（来自 ComfyUI 下拉列表）；未指定时保留工作流默认值。
+  if (input.params.unet !== undefined) {
+    if (typeof input.params.unet !== 'string' || !input.params.unet.trim()) throw new ComfyError('模型名称不能为空');
+    graph[id === 'moss-image' ? '1' : '477']!.inputs.unet_name = input.params.unet.trim();
+  }
+  if (input.params.clip !== undefined) {
+    if (typeof input.params.clip !== 'string' || !input.params.clip.trim()) throw new ComfyError('CLIP 名称不能为空');
+    graph[id === 'moss-image' ? '2' : '478']!.inputs.clip_name = input.params.clip.trim();
   }
 
   const selectorNode = id === 'moss-image' ? '6' : '13';
@@ -276,7 +316,7 @@ export async function runComfyGeneration(p: Provider, input: GenInput): Promise<
     input.signal?.throwIfAborted();
     if (!promptId) {
       const seed = resolveSeed(input.params.seed);
-      if (input.refs.length > preset.maxRefs || (preset.maxRefs > 0 && input.refs.length === 0)) throw new ComfyError(preset.maxRefs ? 'Qwen-Image 2.1 编辑需要 1–4 张参考图' : 'MOSS 生图工作流不接收参考图');
+      if (input.refs.length > preset.maxRefs) throw new ComfyError(`该工作流最多支持 ${preset.maxRefs} 张参考图`);
       const placeholderNames = input.refs.map((_, index) => `lumina/reference_${index + 1}.png`);
       await validateNodes(p, buildComfyWorkflow(preset.id, input, placeholderNames, seed), input.signal);
       const uploadedNames: string[] = [];
@@ -397,7 +437,60 @@ export async function discoverComfyModels(p: Provider): Promise<{ models: string
   }
 }
 
-export async function listComfyLoras(p: Provider): Promise<string[]> {
-  const info = await nodeInfo(p, 'LoraLoaderModelOnly');
-  return choices(info, 'lora_name') ?? [];
+export interface ComfyResources {
+  models: string[];
+  clips: string[];
+  loras: string[];
+  source: 'api' | 'local' | 'mixed' | 'none';
+  localModelsDir?: string;
+  error?: string;
+}
+
+function mergeNames(...lists: string[][]): string[] {
+  return [...new Set(lists.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+export interface ComfyLocalScan { models: string[]; clips: string[]; loras: string[]; modelsDir?: string }
+
+/**
+ * 读取创作页下拉列表所需资源：
+ * 优先调用 ComfyUI 的 /object_info（包含 extra_model_paths 中的全部已注册文件），
+ * 并与设置页配置的本地模型目录扫描结果合并；ComfyUI 不可达时仍可用本地目录兜底。
+ */
+export async function listComfyResources(p: Provider, localScan?: ComfyLocalScan): Promise<ComfyResources> {
+  const local = { models: localScan?.models ?? [], clips: localScan?.clips ?? [], loras: localScan?.loras ?? [], modelsDir: localScan?.modelsDir || '' };
+  const errors: string[] = [];
+  const fetchChoices = async (node: string, field: string): Promise<string[]> => {
+    try {
+      const info = await nodeInfo(p, node);
+      return choices(info, field) ?? [];
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+      return [];
+    }
+  };
+  const [models, clips, loras] = await Promise.all([
+    fetchChoices('UNETLoader', 'unet_name'),
+    fetchChoices('CLIPLoader', 'clip_name'),
+    fetchChoices('LoraLoaderModelOnly', 'lora_name'),
+  ]);
+  const apiHas = models.length + clips.length + loras.length > 0;
+  const localHas = local.models.length + local.clips.length + local.loras.length > 0;
+  const merged = {
+    models: mergeNames(models, local.models),
+    clips: mergeNames(clips, local.clips),
+    loras: mergeNames(loras, local.loras),
+  };
+  const source: ComfyResources['source'] = apiHas && localHas ? 'mixed' : apiHas ? 'api' : localHas ? 'local' : 'none';
+  const uniqueErrors = [...new Set(errors)];
+  return {
+    ...merged,
+    source,
+    localModelsDir: local.modelsDir || undefined,
+    error: !apiHas && !localHas && uniqueErrors.length ? uniqueErrors[0] : undefined,
+  };
+}
+
+export async function listComfyLoras(p: Provider, localScan?: ComfyLocalScan): Promise<string[]> {
+  return (await listComfyResources(p, localScan)).loras;
 }

@@ -39,4 +39,8 @@ export function registerReferenceRoutes(app: Express) {
     const item = references.repair(previous.id, await downloadReference(previous.sourceUrl)); broadcast('references', {}); res.json({ item, ref: references.toRef(item), history: references.history(item.id) });
   }));
   app.patch('/api/references/:id', wrap((req, res) => { const item = references.patch(String(req.params.id), req.body || {}); broadcast('references', {}); res.json({ item }); }));
+  app.delete('/api/references/:id', wrap((req, res) => {
+    const result = references.remove(String(req.params.id)); broadcast('references', {});
+    res.json({ ok: true, mode: result.mode, id: result.asset.id });
+  }));
 }

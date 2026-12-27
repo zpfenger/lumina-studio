@@ -436,10 +436,7 @@ function releaseThumbSlot() {
   if (next) next();
 }
 
-export async function thumbnailFor(name: string, width: number): Promise<string | null> {
-  const src = path.join(OUT_DIR, name);
-  const w = [256, 512, 768, 1024].find((x) => x >= width) || 1024;
-  const out = path.join(THUMB_DIR, `${name}.${w}.webp`);
+async function createThumbnail(src: string, out: string, label: string, w: number): Promise<string | null> {
   if (fs.existsSync(out)) return out;
   const k = out;
   if (pendingThumbs.has(k)) return pendingThumbs.get(k)!;
@@ -449,6 +446,7 @@ export async function thumbnailFor(name: string, width: number): Promise<string 
       if (fs.existsSync(out)) return out;
       const sharp = await loadSharp();
       if (!sharp || !fs.existsSync(src)) return null;
+      fs.mkdirSync(path.dirname(out), { recursive: true });
       const tmp = `${out}.${process.pid}.${Date.now()}.tmp`;
       try {
         await sharp(src, { failOn: 'none', sequentialRead: true })
@@ -460,7 +458,7 @@ export async function thumbnailFor(name: string, width: number): Promise<string 
         return out;
       } catch (err: any) {
         fs.rmSync(tmp, { force: true });
-        console.warn(`  [thumb] ${name} 生成失败：${err.message}`);
+        console.warn(`  [thumb] ${label} 生成失败：${err.message}`);
         return null;
       }
     } finally {
@@ -470,6 +468,19 @@ export async function thumbnailFor(name: string, width: number): Promise<string 
   })();
   pendingThumbs.set(k, job);
   return job;
+}
+
+export async function thumbnailFor(name: string, width: number): Promise<string | null> {
+  const w = [256, 512, 768, 1024].find((x) => x >= width) || 1024;
+  return createThumbnail(path.join(OUT_DIR, name), path.join(THUMB_DIR, `${name}.${w}.webp`), name, w);
+}
+
+/** 参考图库缩略图：从 data/refs 生成并缓存到 out/.thumbs/refs，避免列表直接解码原图导致滚动卡顿。 */
+export async function refThumbnailFor(name: string, width: number): Promise<string | null> {
+  const safe = path.basename(name);
+  if (!safe || safe !== name || safe.startsWith('.') || !IMAGE_EXT.test(safe)) return null;
+  const w = [256, 512, 768, 1024].find((x) => x >= width) || 1024;
+  return createThumbnail(path.join(REFS_DIR, safe), path.join(THUMB_DIR, 'refs', `${safe}.${w}.webp`), `refs/${safe}`, w);
 }
 
 /* ------------------------------------------------------------------

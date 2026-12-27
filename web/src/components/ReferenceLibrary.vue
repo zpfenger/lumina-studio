@@ -13,19 +13,34 @@
       <div v-else class="reference-grid">
         <article v-for="asset in items" :key="asset.id" class="reference-card" :class="{ selected: selected.some(ref => ref.assetId === asset.id) }">
           <button class="reference-image" :disabled="asset.missing || selectable && isAdded(asset)" :aria-label="`${selectable ? '选择' : '查看'} ${asset.name}`" :aria-pressed="selectable ? selected.some(ref => ref.assetId === asset.id) : undefined" @click="selectable ? useAsset(asset) : openDetail(asset)">
-            <img v-if="!asset.missing" :src="asset.url" :alt="asset.name" loading="lazy" />
+            <img v-if="!asset.missing" :src="thumbUrl(asset)" :alt="asset.name" loading="lazy" decoding="async" />
             <span v-else>文件缺失</span>
             <span v-if="asset.favorite" class="reference-favorite">常用</span>
             <span v-if="selectable && selected.some(ref => ref.assetId === asset.id)" class="reference-order">{{ selected.findIndex(ref => ref.assetId === asset.id) + 1 }}</span>
           </button>
           <div class="reference-name" :title="asset.name">{{ asset.name }}</div>
           <div class="reference-meta muted-3">{{ asset.width }} × {{ asset.height }} · 使用 {{ asset.useCount }} 次</div>
-          <div class="reference-actions">
-            <n-button v-if="filter !== 'trash'" size="small" :disabled="asset.missing || selectable && isAdded(asset)" :type="selectable && selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ selectable ? isAdded(asset) ? '已添加' : selected.some(ref => ref.assetId === asset.id) ? '取消选择' : '选择' : '用作参考' }}</n-button>
-            <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
-            <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
-            <n-button v-if="filter !== 'trash'" size="tiny" text @click="change(asset, { favorite: !asset.favorite })">{{ asset.favorite ? '取消常用' : '设为常用' }}</n-button>
-            <n-button v-else size="tiny" text type="primary" @click="change(asset, { trash: false })">恢复</n-button>
+          <div class="reference-actions reference-card-actions">
+            <template v-if="!selectable">
+              <n-button v-if="filter !== 'trash'" size="tiny" text type="primary" :disabled="asset.missing" @click="useAsset(asset)">用作参考</n-button>
+              <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
+              <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
+              <n-button v-if="filter !== 'trash'" size="tiny" text @click="change(asset, { favorite: !asset.favorite })">{{ asset.favorite ? '取消常用' : '设为常用' }}</n-button>
+              <n-button v-else size="tiny" text type="primary" @click="change(asset, { trash: false })">恢复</n-button>
+              <n-popconfirm v-if="filter === 'trash'" @positive-click="removeAsset(asset)">
+                <template #trigger><n-button size="tiny" text type="error">彻底删除</n-button></template>
+                彻底删除后无法恢复，相关参考图文件也会被移除；图片库原作品不受影响。确定继续吗？
+              </n-popconfirm>
+              <n-popconfirm v-else @positive-click="change(asset, { trash: true })">
+                <template #trigger><n-button size="tiny" text type="error">删除</n-button></template>
+                删除后将移入参考图回收站，可随时恢复。确定删除吗？
+              </n-popconfirm>
+            </template>
+            <template v-else>
+              <n-button v-if="filter !== 'trash'" size="small" :disabled="asset.missing || isAdded(asset)" :type="selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ isAdded(asset) ? '已添加' : selected.some(ref => ref.assetId === asset.id) ? '取消选择' : '选择' }}</n-button>
+              <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
+              <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
+            </template>
           </div>
         </article>
       </div>
@@ -48,7 +63,17 @@
         <n-button v-if="!selectable && !detail.deletedAt" size="small" :disabled="detail.missing" secondary @click="openReverse(detail)">反推提示词</n-button>
         <n-button v-if="detail.missing && /^https?:\/\//i.test(detail.sourceUrl)" size="small" :loading="caching === detail.id" @click="cacheAsset(detail)">重新缓存</n-button>
         <n-button size="small" secondary @click="change(detail, { favorite: !detail.favorite })">{{ detail.favorite ? '取消常用' : '设为常用' }}</n-button>
-        <n-button v-if="!selectable" size="small" secondary :type="detail.deletedAt ? 'primary' : 'error'" @click="change(detail, { trash: !detail.deletedAt }); detailVisible = false">{{ detail.deletedAt ? '恢复参考图' : '移入回收站' }}</n-button>
+        <template v-if="!selectable">
+          <n-button v-if="detail.deletedAt" size="small" secondary type="primary" @click="change(detail, { trash: false }); detailVisible = false">恢复参考图</n-button>
+          <n-popconfirm v-else @positive-click="change(detail, { trash: true }); detailVisible = false">
+            <template #trigger><n-button size="small" secondary type="error">移入回收站</n-button></template>
+            删除后将移入参考图回收站，可随时恢复。确定删除吗？
+          </n-popconfirm>
+          <n-popconfirm v-if="detail.deletedAt" @positive-click="removeAsset(detail)">
+            <template #trigger><n-button size="small" secondary type="error">彻底删除</n-button></template>
+            彻底删除后无法恢复，相关参考图文件也会被移除；图片库原作品不受影响。确定继续吗？
+          </n-popconfirm>
+        </template>
         <n-button size="small" @click="detailVisible = false">关闭</n-button>
       </div></template>
     </n-modal>
@@ -60,7 +85,7 @@
 import { onMounted, onActivated, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
-import { get, post, patch, fileToDataUrl } from '@/api';
+import { get, post, patch, del, fileToDataUrl } from '@/api';
 import { useStudioStore } from '@/stores/studio';
 import type { ReferenceAsset, RefItem } from '@/types';
 import type { LlmImageInput } from '@/llm-types';
@@ -79,7 +104,8 @@ const isAdded = (asset: ReferenceAsset) => props.existing.some(ref => ref.assetI
 const caching = ref<string | null>(null);
 const detailVisible = ref(false); const detail = ref<ReferenceAsset | null>(null); const draftName = ref(''); const draftTags = ref('');
 const history = ref<{ usageKey: string; taskId: string | null; createdAt: string }[]>([]); let requestSeq = 0; let timer: ReturnType<typeof setTimeout> | undefined; let initialFallback = 0;
-const toRef = (asset: ReferenceAsset): RefItem => ({ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name });
+const toRef = (asset: ReferenceAsset): RefItem => ({ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name, sourceType: asset.sourceType });
+const thumbUrl = (asset: ReferenceAsset) => `/files/ref-thumb/${encodeURIComponent(asset.file)}?w=384`;
 async function load(append = false) {
   const seq = ++requestSeq; loading.value = true;
   const qs = new URLSearchParams({ limit: '48', offset: String(append ? items.value.length : 0) });
@@ -94,6 +120,15 @@ function debouncedLoad() { clearTimeout(timer); timer = setTimeout(() => load(),
 async function change(asset: ReferenceAsset, body: Record<string, unknown>) {
   try { const result = await patch(`/api/references/${asset.id}`, body); if (detail.value?.id === asset.id) detail.value = result.item; await load(); }
   catch (error: any) { msg.error(error.message || '更新参考图失败'); }
+}
+async function removeAsset(asset: ReferenceAsset) {
+  try {
+    await del(`/api/references/${asset.id}`);
+    if (detail.value?.id === asset.id) { detailVisible.value = false; detail.value = null; }
+    selected.value = selected.value.filter(ref => ref.assetId !== asset.id);
+    await load();
+    msg.success('参考图已彻底删除');
+  } catch (error: any) { msg.error(error.message || '删除参考图失败'); }
 }
 async function openDetail(asset: ReferenceAsset) {
   detail.value = asset; draftName.value = asset.name; draftTags.value = asset.tags.join(', '); history.value = []; detailVisible.value = true;
@@ -142,5 +177,20 @@ onMounted(() => load()); onActivated(() => load()); onUnmounted(() => { requestS
 .reference-image:disabled { cursor: default; opacity: .65; }
 .selectable .reference-image:not(:disabled) { cursor: pointer; }
 .reference-footer { padding-top: 14px; gap: 12px; }
-@media (max-width: 600px) { .reference-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .reference-card { padding: 9px; } .reference-image { height: 126px; } .reference-search { flex-basis: 100%; max-width: none; } }
+/* 参考图列表性能与操作行：缩略图 + 离屏跳过渲染 + 操作按钮单行不换行 */
+.reference-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.reference-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+.reference-card { content-visibility: auto; contain: layout paint style; contain-intrinsic-size: auto 262px; }
+.reference-card-actions { flex-wrap: nowrap; gap: 3px; overflow: visible; }
+.reference-card-actions :deep(.n-button) { padding: 0 3px; min-height: 24px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+.reference-card-actions :deep(.n-button.n-button--primary-type) { font-weight: 600; }
+.reference-library.selectable .reference-card-actions { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .reference-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .reference-card { padding: 9px; }
+  .reference-image { height: 126px; }
+  .reference-search { flex-basis: 100%; max-width: none; }
+  .reference-card-actions { flex-wrap: wrap; gap: 0; overflow: visible; }
+  .reference-card-actions :deep(.n-button) { font-size: 11px; padding: 0 3px; }
+}
 </style>

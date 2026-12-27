@@ -31,7 +31,7 @@
           >
             <img :src="r.url" :alt="r.name || 'ref'" draggable="false" />
             <span v-if="refs.length > 1" class="ref-order-tag">{{ idx + 1 }}</span>
-            <button class="ref-pill-del" title="移除" @click.stop="refs.splice(idx, 1)">×</button>
+            <button class="ref-pill-del" :title="isGalleryRef(r) ? '移除参考图' : '删除参考图'" @click.stop="removeRef(idx, r)">×</button>
           </div>
 
           <button
@@ -266,7 +266,17 @@
           </button>
         </div>
       </div>
-      <div v-if="caps.seed || caps.loras" class="comfy-controls">
+      <div v-if="caps.seed || caps.loras || isComfyProvider" class="comfy-controls">
+        <div v-if="isComfyProvider" class="comfy-assets">
+          <label class="comfy-asset-field">
+            <span>模型</span>
+            <n-select v-model:value="unetName" :options="unetOptions" :loading="lorasLoading" filterable clearable size="small" placeholder="工作流默认模型" :consistent-menu-width="false" />
+          </label>
+          <label class="comfy-asset-field">
+            <span>CLIP</span>
+            <n-select v-model:value="clipName" :options="clipOptions" :loading="lorasLoading" filterable clearable size="small" placeholder="工作流默认 CLIP" :consistent-menu-width="false" />
+          </label>
+        </div>
         <label v-if="caps.seed" class="comfy-seed">
           <span>种子</span>
           <n-input-number v-model:value="seed" :min="0" :max="Number.MAX_SAFE_INTEGER" :precision="0" size="small" placeholder="随机（留空）" :show-button="false" />
@@ -595,7 +605,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { useMessage } from 'naive-ui';
+import { useDialog, useMessage } from 'naive-ui';
 import {
   ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, X, ChevronDown,
   Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp, Trash2,
@@ -622,6 +632,7 @@ defineOptions({ name: 'CreateView' });
 const studio = useStudioStore();
 const router = useRouter();
 const msg = useMessage();
+const dialog = useDialog();
 
 /** 选中项格式：`modelId::providerId`，按供应商分组选择模型，无需额外供应商下拉 */
 const selectedEntry = ref('');
@@ -680,6 +691,10 @@ const background = ref('auto');
 const seed = ref<number | null>(null);
 const loras = ref<{ name: string; strength: number | null }[]>([]);
 const loraFiles = ref<string[]>([]);
+const comfyModels = ref<string[]>([]);
+const comfyClips = ref<string[]>([]);
+const unetName = ref<string | null>(null);
+const clipName = ref<string | null>(null);
 const lorasLoading = ref(false);
 const lorasError = ref('');
 let loraRequest = 0;
@@ -802,28 +817,37 @@ const isComfyProvider = computed(() => studio.providerMap.get(currentProviderId.
 const comfyDefaults = computed(() => getComfyResolutionDefaults(caps.value,
   currentModel.value?.endpoints.filter(endpoint => endpoint.enabled && endpoint.providerId === currentProviderId.value && (!parsedEntry.value.endpointId || endpoint.id === parsedEntry.value.endpointId)).sort((a, b) => a.priority - b.priority)[0]?.upstreamModel || currentModel.value?.id));
 const loraOptions = computed(() => [...new Set([...loraFiles.value, ...loras.value.map((l) => l.name).filter(Boolean)])].map((name) => ({ label: name, value: name })));
+const unetOptions = computed(() => [...new Set([...comfyModels.value, ...(unetName.value ? [unetName.value] : [])])].map((name) => ({ label: name, value: name })));
+const clipOptions = computed(() => [...new Set([...comfyClips.value, ...(clipName.value ? [clipName.value] : [])])].map((name) => ({ label: name, value: name })));
 
 async function loadLoras() {
   const request = ++loraRequest;
   const pid = currentProviderId.value;
   loraFiles.value = [];
+  comfyModels.value = [];
+  comfyClips.value = [];
   lorasError.value = '';
-  if (!pid || !caps.value.loras || studio.providerMap.get(pid)?.options.type !== 'comfyui') {
+  if (!pid || studio.providerMap.get(pid)?.options.type !== 'comfyui') {
     lorasLoading.value = false;
     return;
   }
   lorasLoading.value = true;
   try {
-    const result = await get<{ loras: string[] }>(`/api/providers/${encodeURIComponent(pid)}/comfyui-loras`);
-    if (request === loraRequest) loraFiles.value = result.loras || [];
+    const result = await get<{ loras: string[]; models?: string[]; clips?: string[]; error?: string }>(`/api/providers/${encodeURIComponent(pid)}/comfyui-resources`);
+    if (request === loraRequest) {
+      loraFiles.value = result.loras || [];
+      comfyModels.value = result.models || [];
+      comfyClips.value = result.clips || [];
+      lorasError.value = result.error || '';
+    }
   } catch (err: any) {
-    if (request === loraRequest) lorasError.value = err.message || 'LoRA 列表加载失败，请检查 ComfyUI 连接';
+    if (request === loraRequest) lorasError.value = err.message || '模型与 LoRA 列表加载失败，请检查 ComfyUI 连接';
   } finally {
     if (request === loraRequest) lorasLoading.value = false;
   }
 }
 
-watch([currentProviderId, () => caps.value.loras], loadLoras, { immediate: true });
+watch(currentProviderId, loadLoras, { immediate: true });
 
 const sizeGroups = computed(() => {
   const list = caps.value.sizes || [];
@@ -873,8 +897,8 @@ const batches = computed(() => batchRecords.value.map(batch => syncBatchTasks(ba
 const standaloneTasks = computed(() => ungroupedCreationTasks(studio.tasks, batches.value, removedTaskIds));
 const allTaskImages = computed(() => creationBatchImages(batches.value, standaloneTasks.value));
 
-// 同步清理切换底模后的 LoRA，让随后恢复的预设参数可以正常保留。
-watch(() => currentModel.value?.id, () => { loras.value = []; }, { flush: 'sync' });
+// 同步清理切换底模后的 LoRA、模型与 CLIP 选择，让随后恢复的预设参数可以正常保留。
+watch(() => currentModel.value?.id, () => { loras.value = []; unetName.value = null; clipName.value = null; }, { flush: 'sync' });
 // Update defaults synchronously so restored task/preset values are applied afterwards.
 watch(selectedEntry, () => {
   if (!isComfyProvider.value) return;
@@ -898,12 +922,12 @@ watch(currentModel, (m) => {
   if (c.edit && refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请修改该渠道或参考图后提交`);
 }, { immediate: true });
 
-watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, aspectRatio, megapixels, secondaryChannels, primaryChannelId, refs, useCustomSize, customW, customH], () => {
+watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, unetName, clipName, aspectRatio, megapixels, secondaryChannels, primaryChannelId, refs, useCustomSize, customW, customH], () => {
   try {
     localStorage.setItem('lumina.create.v2', JSON.stringify({
       selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
       quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
-      seed: seed.value, loras: loras.value,
+      seed: seed.value, loras: loras.value, unet: unetName.value, clip: clipName.value,
       aspectRatio: aspectRatio.value, megapixels: megapixels.value,
       negativePrompt: negativePrompt.value, secondaryChannels: secondaryChannels.value,
       primaryChannelId: primaryChannelId.value, refs: refs.value, useCustomSize: useCustomSize.value, customW: customW.value, customH: customH.value,
@@ -1074,11 +1098,68 @@ function openRefPreview(idx: number) {
   refPreviewShow.value = true;
 }
 
-function removePreviewRef() {
-  if (refPreviewIdx.value >= 0 && refPreviewIdx.value < refs.value.length) {
-    refs.value.splice(refPreviewIdx.value, 1);
+/** 参考图是否为图片库作品：作品只移除当前参考图显示，不删除原图或参考图库条目。 */
+function isGalleryRef(item: RefItem) {
+  return item.kind === 'image' || item.sourceType === 'gallery' || item.sourceType === 'image';
+}
+
+/** 删除前的二次确认，避免误删参考图。 */
+function confirmRemoveRef(target: RefItem): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => { if (!settled) { settled = true; resolve(value); } };
+    dialog.warning({
+      title: '删除参考图',
+      content: `确定删除参考图「${target.name || '未命名参考图'}」吗？删除后将移入参考图回收站，可在图片库 → 参考图 → 回收站中恢复。`,
+      positiveText: '删除',
+      negativeText: '取消',
+      onPositiveClick: () => finish(true),
+      onNegativeClick: () => finish(false),
+      onClose: () => finish(false),
+      onMaskClick: () => finish(false),
+    });
+  });
+}
+
+/**
+ * 删除参考图：
+ * - 图片库作品：仅从当前参考图条移除显示，不删除原作品或参考图库条目；
+ * - 上传 / 外部链接等参考图：二次确认后移入参考图回收站。
+ */
+async function removeRef(idx: number, item?: RefItem) {
+  const target = item || refs.value[idx];
+  if (!target) return;
+  if (isGalleryRef(target)) {
+    refs.value = refs.value.filter(entry => entry !== target);
+    return;
   }
+  if (target.kind !== 'ref' || !target.assetId) {
+    refs.value = refs.value.filter(entry => entry !== target);
+    return;
+  }
+  let assetId = target.assetId;
+  try {
+    if (!target.sourceType) {
+      const detail = await get<{ item: { sourceType?: string } }>(`/api/references/${encodeURIComponent(assetId)}`);
+      if (['gallery', 'image'].includes(detail.item?.sourceType || '')) {
+        refs.value = refs.value.filter(entry => entry !== target);
+        msg.success('已移除参考图');
+        return;
+      }
+    }
+    if (!(await confirmRemoveRef(target))) return;
+    await patch(`/api/references/${encodeURIComponent(assetId)}`, { trash: true });
+    refs.value = refs.value.filter(entry => entry !== target);
+    msg.success('参考图已移入回收站');
+  } catch (error: any) {
+    msg.error(error.message || '删除参考图失败');
+  }
+}
+
+async function removePreviewRef() {
+  const target = refs.value[refPreviewIdx.value];
   refPreviewShow.value = false;
+  if (target) await removeRef(refPreviewIdx.value, target);
 }
 
 function onResultsScroll() {
@@ -1255,6 +1336,10 @@ function generationParams(): GenParams {
   if (caps.value.formats?.length && format.value) params.format = format.value;
   if (caps.value.backgrounds?.length && background.value) params.background = background.value;
   if (caps.value.seed && seed.value !== null) params.seed = seed.value;
+  if (isComfyProvider.value) {
+    if (unetName.value) params.unet = unetName.value;
+    if (clipName.value) params.clip = clipName.value;
+  }
   if (caps.value.loras) params.loras = loras.value.map((l) => ({ name: l.name, strength: l.strength ?? Number.NaN }));
   return params;
 }
@@ -1264,6 +1349,8 @@ function restoreComfyParams(params: Record<string, unknown>) {
   aspectRatio.value = resolution.aspectRatio;
   megapixels.value = resolution.megapixels;
   seed.value = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) && params.seed >= 0 ? params.seed : null;
+  unetName.value = typeof params.unet === 'string' && params.unet ? params.unet : null;
+  clipName.value = typeof params.clip === 'string' && params.clip ? params.clip : null;
   loras.value = Array.isArray(params.loras) ? params.loras.filter((l: any) => typeof l?.name === 'string' && typeof l.strength === 'number').map((l: any) => ({ name: l.name, strength: l.strength })) : [];
 }
 
@@ -2076,6 +2163,10 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+.comfy-assets { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.comfy-asset-field { display: flex; align-items: center; gap: 6px; color: var(--pc-text-2); min-width: 0; }
+.comfy-asset-field > span { white-space: nowrap; }
+.comfy-asset-field .n-select { width: 220px; max-width: 46vw; }
 .comfy-seed {
   display: flex;
   align-items: center;

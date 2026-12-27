@@ -36,7 +36,7 @@
     </div>
 
     <div class="gallery-mode-tabs"><n-button size="small" :type="galleryMode === 'images' ? 'primary' : 'default'" secondary @click="galleryMode = 'images'">作品</n-button><n-button size="small" :type="galleryMode === 'references' ? 'primary' : 'default'" secondary @click="galleryMode = 'references'">参考图</n-button></div>
-    <div v-if="galleryMode === 'references'" class="page-scroll"><ReferenceLibrary /></div>
+    <div v-if="galleryMode === 'references'" class="page-scroll reference-page"><ReferenceLibrary /></div>
     <div v-show="galleryMode === 'images'" class="gallery-workspace">
     <!-- 筛选条：高频条件常驻，其余收进「筛选」弹层 -->
     <div class="filter-bar">
@@ -799,6 +799,8 @@ onUnmounted(() => {
 .gallery-page .page-title { font-size: 24px; }
 .gallery-mode-tabs { display: flex; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--pc-border); }
 .gallery-workspace { display: flex; flex-direction: column; gap: 24px; flex: 1; min-height: 0; }
+/* 参考图模式由内部 .reference-scroll 独立滚动，避免双重滚动容器造成卡顿与滚动穿透 */
+.reference-page { overflow: hidden; padding-right: 0; }
 .gallery-search { width: 280px; flex: 1 1 260px !important; max-width: 420px; }
 .page-wrap {
   position: relative;

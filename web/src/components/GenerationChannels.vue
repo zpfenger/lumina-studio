@@ -34,9 +34,11 @@
         <span v-if="refs.length && !channel.promptOnly">{{ refs.length }} 张参考图 · 最多 {{ modelFor(channel)?.caps.maxRefs || 6 }} 张</span>
         <span v-if="negativePrompt && !modelFor(channel)?.caps.negativePrompt">此渠道不接收负面提示词</span>
       </div>
-      <details v-if="modelFor(channel)?.caps.seed || modelFor(channel)?.caps.loras" class="gc-advanced">
-        <summary>种子与 LoRA</summary>
+      <details v-if="isComfy(channel) || modelFor(channel)?.caps.seed || modelFor(channel)?.caps.loras" class="gc-advanced">
+        <summary>模型、种子与 LoRA</summary>
         <div class="gc-parameters">
+          <label v-if="isComfy(channel)" class="gc-field gc-asset"><span>模型（空为工作流默认）</span><n-select :value="channel.params.unet || null" :options="assetOptions(channel.providerId, 'models', channel.params.unet)" filterable clearable size="small" :disabled="disabled" placeholder="工作流默认模型" :consistent-menu-width="false" @update:value="(value: string | null) => setParam(channel.id, 'unet', value || undefined)" /></label>
+          <label v-if="isComfy(channel)" class="gc-field gc-asset"><span>CLIP（空为工作流默认）</span><n-select :value="channel.params.clip || null" :options="assetOptions(channel.providerId, 'clips', channel.params.clip)" filterable clearable size="small" :disabled="disabled" placeholder="工作流默认 CLIP" :consistent-menu-width="false" @update:value="(value: string | null) => setParam(channel.id, 'clip', value || undefined)" /></label>
           <label v-if="modelFor(channel)?.caps.seed" class="gc-field"><span>种子（空为随机）</span><n-input-number :value="channel.params.seed ?? null" :min="0" :precision="0" size="small" :disabled="disabled" @update:value="(value: number | null) => setParam(channel.id, 'seed', value ?? undefined)" /></label>
         </div>
         <template v-if="modelFor(channel)?.caps.loras">
@@ -66,8 +68,15 @@ const entryOptions = computed(() => channelEntryOptions(props.models, props.prov
 const totalImages = computed(() => plannedChannelImages(props.modelValue));
 const ratioOptions = ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'].map(value => ({ label: value, value }));
 const loraFiles = reactive<Record<string, string[]>>({});
+const comfyModels = reactive<Record<string, string[]>>({});
+const comfyClips = reactive<Record<string, string[]>>({});
 const loraErrors = reactive<Record<string, string>>({});
 const loraLoading = new Set<string>();
+function assetOptions(providerId: string, kind: 'models' | 'clips', current?: unknown) {
+  const list = (kind === 'models' ? comfyModels[providerId] : comfyClips[providerId]) || [];
+  const selected = typeof current === 'string' && current ? [current] : [];
+  return stringOptions([...new Set([...list, ...selected])]);
+}
 function modelFor(channel: GenerationChannel) { return props.models.find(model => model.id === channel.modelId); }
 function isComfy(channel: GenerationChannel) { return props.providers.find(provider => provider.id === channel.providerId)?.options.type === 'comfyui'; }
 function errorsFor(channel: GenerationChannel) { return validateGenerationChannel(channel, props.models, props.providers, props.refs); }
@@ -95,11 +104,19 @@ function loraOptions(channel: GenerationChannel) { return stringOptions([...new 
 function updateLora(channel: GenerationChannel, index: number, patch: Partial<{ name: string; strength: number }>) { setParam(channel.id, 'loras', (channel.params.loras || []).map((lora, i) => i === index ? { ...lora, ...patch } : lora)); }
 function addLora(channel: GenerationChannel) { setParam(channel.id, 'loras', [...(channel.params.loras || []), { name: '', strength: 1 }]); }
 function removeLora(channel: GenerationChannel, index: number) { setParam(channel.id, 'loras', (channel.params.loras || []).filter((_lora, i) => i !== index)); }
-watch(() => props.modelValue.map(channel => ({ providerId: channel.providerId, hasLoras: Boolean(modelFor(channel)?.caps.loras) })), channels => {
+watch(() => props.modelValue.map(channel => ({ providerId: channel.providerId, isComfy: isComfy(channel) })), channels => {
   for (const channel of channels) {
-    if (!channel.hasLoras || loraFiles[channel.providerId] || loraLoading.has(channel.providerId)) continue;
+    if (!channel.isComfy || loraFiles[channel.providerId] || loraLoading.has(channel.providerId)) continue;
     loraLoading.add(channel.providerId);
-    get<{ loras: string[] }>(`/api/providers/${encodeURIComponent(channel.providerId)}/comfyui-loras`).then(result => { loraFiles[channel.providerId] = result.loras || []; }).catch(error => { loraErrors[channel.providerId] = error.message || 'LoRA 列表未能加载'; loraFiles[channel.providerId] = []; }).finally(() => loraLoading.delete(channel.providerId));
+    get<{ loras: string[]; models?: string[]; clips?: string[]; error?: string }>(`/api/providers/${encodeURIComponent(channel.providerId)}/comfyui-resources`)
+      .then(result => {
+        loraFiles[channel.providerId] = result.loras || [];
+        comfyModels[channel.providerId] = result.models || [];
+        comfyClips[channel.providerId] = result.clips || [];
+        loraErrors[channel.providerId] = result.error || '';
+      })
+      .catch(error => { loraErrors[channel.providerId] = error.message || '模型与 LoRA 列表未能加载'; loraFiles[channel.providerId] = []; comfyModels[channel.providerId] = []; comfyClips[channel.providerId] = []; })
+      .finally(() => loraLoading.delete(channel.providerId));
   }
 }, { immediate: true, deep: true });
 watch(() => props.modelValue.every(channel => errorsFor(channel).length === 0), valid => emit('validity', valid), { immediate: true });
@@ -119,6 +136,7 @@ watch(() => props.modelValue.every(channel => errorsFor(channel).length === 0), 
 .gc-parameters { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .gc-field { width: 136px; display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--pc-text-3); }
 .gc-size { width: 180px; }
+.gc-asset { width: 220px; }
 .gc-reference-info { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 11px; color: var(--pc-text-3); }
 .gc-check { display: flex; align-items: center; gap: 5px; }
 .gc-check input { accent-color: var(--pc-primary); }

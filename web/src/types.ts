@@ -118,6 +118,8 @@ export interface RefItem {
   file?: string;
   url: string;
   name?: string;
+  /** 参考图来源：gallery / image 为图片库作品，upload / url 等其他来源可直接删除 */
+  sourceType?: string;
 }
 
 export interface ReferenceAsset {
@@ -136,6 +138,8 @@ export interface GenParams {
   n?: number;
   seed?: number;
   loras?: { name: string; strength: number }[];
+  unet?: string;
+  clip?: string;
   [k: string]: unknown;
 }
 

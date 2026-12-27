@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { dataUrlToBuffer, extFromMime, imageDimensions, sniffMime } from './util.ts';
 
-export interface ReferenceInput { kind: 'image' | 'ref' | 'url'; assetId?: string; file?: string; url?: string; name?: string }
+export interface ReferenceInput { kind: 'image' | 'ref' | 'url'; assetId?: string; file?: string; url?: string; name?: string; sourceType?: string }
 export interface ReferenceAsset {
   id: string; hash: string; file: string; url: string; name: string; sourceType: string; sourceFile: string;
   sourceUrl: string; favorite: boolean; tags: string[]; width: number; height: number; bytes: number;
@@ -69,7 +69,25 @@ export class ReferenceLibrary {
     return this.get(id)!;
   }
   upload(data: string, name?: string) { return this.registerBuffer(dataUrlToBuffer(data).buf, { name, type: 'upload' }); }
-  toRef(asset: ReferenceAsset): ReferenceInput & { url: string } { return { kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name }; }
+  toRef(asset: ReferenceAsset): ReferenceInput & { url: string } { return { kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name, sourceType: asset.sourceType }; }
+  /** 图片库作品：删除参考图条目时只移除参考图显示，不删除作品图库里的原图。 */
+  static isGalleryAsset(asset: Pick<ReferenceAsset, 'sourceType'>) { return asset.sourceType === 'gallery' || asset.sourceType === 'image'; }
+  /** 永久删除参考图条目；删除记录、使用记录和 refs 目录中的快照文件（图片库原图位于 out/，不受影响）。 */
+  remove(id: string): { asset: ReferenceAsset; mode: 'display' | 'deleted' } {
+    const asset = this.get(id); if (!asset) throw new ReferenceError('参考图不存在');
+    const mode = ReferenceLibrary.isGalleryAsset(asset) ? 'display' : 'deleted';
+    const db = this.options.db; db.exec('SAVEPOINT reference_remove');
+    try {
+      db.prepare('DELETE FROM reference_usage WHERE asset_id=?').run(id);
+      db.prepare('DELETE FROM reference_assets WHERE id=?').run(id);
+      if (asset.file && asset.file === path.basename(asset.file) && /^[a-f0-9]{64}\.[a-z0-9]+$/i.test(asset.file)) {
+        const remaining = db.prepare('SELECT COUNT(*) AS n FROM reference_assets WHERE file=?').get(asset.file) as any;
+        if (!Number(remaining?.n)) fs.rmSync(path.join(this.options.refsDir, asset.file), { force: true });
+      }
+      db.exec('RELEASE reference_remove');
+      return { asset, mode };
+    } catch (error) { db.exec('ROLLBACK TO reference_remove'); db.exec('RELEASE reference_remove'); throw error; }
+  }
   normalize(input: ReferenceInput, options: { allowMissing?: boolean; allowDeleted?: boolean } = {}): ReferenceInput & { url: string } {
     if (input.assetId) {
       const asset = this.get(String(input.assetId)); if (!asset) throw new ReferenceError('参考图不存在，请重新选择');

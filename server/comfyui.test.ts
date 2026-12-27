@@ -3,7 +3,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { buildComfyWorkflow, cancelComfyPrompt, runComfyGeneration, ComfyError } from './comfyui.ts';
+import { buildComfyWorkflow, cancelComfyPrompt, runComfyGeneration, listComfyResources, ComfyError } from './comfyui.ts';
 import type { ComfyWorkflow } from './comfyui.ts';
 import type { GenInput, Provider } from './providers.ts';
 
@@ -28,7 +28,12 @@ async function mockComfy(options: MockOptions = {}) {
     const json = (body: unknown, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (route.startsWith('/object_info/')) {
       const type = route.slice('/object_info/'.length);
-      json(type === options.missingNode ? {} : { [type]: { input: { required: { lora_name: [['moss/style.safetensors']] } } } });
+      const info = options.missingNode === type ? undefined : ({
+        UNETLoader: { input: { required: { unet_name: [['moss\\Moody-Moss-Mix-V6_00001-fp8.safetensors', 'qwen2.1\\redcraftHybridH3Krea2t_redcraft30Fixqw21t_fp8.safetensors', 'custom\\unet.safetensors']] } } },
+        CLIPLoader: { input: { required: { clip_name: [['qwen3.5_9b_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'custom-clip.safetensors']], type: [['moss_image', 'qwen_image']] } } },
+        LoraLoaderModelOnly: { input: { required: { lora_name: [['moss/style.safetensors']] } } },
+      } as Record<string, unknown>)[type] ?? { input: { required: { lora_name: [['moss/style.safetensors']] } } };
+      json(info ? { [type]: info } : {});
       return;
     }
     if (route.startsWith('/history/')) {
@@ -105,7 +110,63 @@ test('explicit size and multiple LoRAs change only intended inputs before the op
   assert.deepEqual(graph['lumina_lora_2']!.inputs.model, ['lumina_lora_1', 0]);
   assert.deepEqual(graph['lumina_lora_1']!.inputs.model, ['1', 0]);
   assert.throws(() => buildComfyWorkflow('moss-image', { ...task, params: { size: '1025x1024' } }), /16 的倍数/);
-  assert.throws(() => buildComfyWorkflow('qwen-image-2.1-edit', input('qwen-image-2.1-edit')), /1–4/);
+});
+
+test('Qwen without references keeps the edit graph without image inputs or upload loaders', () => {
+  const task = input('qwen-image-2.1-edit');
+  const graph = buildComfyWorkflow('qwen-image-2.1-edit', task);
+  assert.equal(graph['485']!.inputs.prompt, '一只坐在窗边的猫');
+  assert.equal(graph['485']!.inputs.negative_prompt, '模糊');
+  for (const slot of ['images.image_1', 'images.image_2', 'images.image_3', 'images.image_4']) assert.equal(graph['485']!.inputs[slot], undefined);
+  for (const node of ['470', '475', '490', '495', '487']) assert.equal(graph[node], undefined);
+  assert.deepEqual(graph['482']!.inputs.positive, ['489', 0]);
+});
+
+test('MOSS with references switches to TextEncodeMOSSImageEdit and shares loaded references', () => {
+  const task = input('moss-image', 2);
+  const graph = buildComfyWorkflow('moss-image', task, ['lumina/ref1.png', 'lumina/ref2.png']);
+  assert.equal(graph['3']!.class_type, 'TextEncodeMOSSImageEdit');
+  assert.equal(graph['5']!.class_type, 'TextEncodeMOSSImageEdit');
+  assert.equal(graph['3']!.inputs.prompt, '一只坐在窗边的猫');
+  assert.equal(graph['5']!.inputs.prompt, '模糊');
+  assert.equal(graph['3']!.inputs.edit_format, 'ai-toolkit');
+  assert.deepEqual(graph['3']!.inputs['images.image_0'], ['lumina_ref_1', 0]);
+  assert.deepEqual(graph['3']!.inputs['images.image_1'], ['lumina_ref_2', 0]);
+  assert.equal(graph['3']!.inputs['images.image_2'], undefined);
+  assert.equal(graph['3']!.inputs.images, undefined);
+  assert.deepEqual(graph['5']!.inputs['images.image_0'], ['lumina_ref_1', 0]);
+  assert.deepEqual(graph['5']!.inputs['images.image_1'], ['lumina_ref_2', 0]);
+  assert.deepEqual(graph['3']!.inputs.vae, ['4', 0]);
+  assert.deepEqual(graph['lumina_ref_1']!.inputs, { image: 'lumina/ref1.png' });
+  assert.deepEqual(graph['lumina_ref_2']!.inputs, { image: 'lumina/ref2.png' });
+  assert.equal(graph['lumina_ref_1']!.class_type, 'LoadImage');
+  assert.throws(() => buildComfyWorkflow('moss-image', input('moss-image', 5), ['a', 'b', 'c', 'd', 'e']), /最多支持 4 张参考图/);
+});
+
+test('model and CLIP overrides replace the workflow defaults for both presets', () => {
+  const moss = input(); moss.params.unet = 'custom\\unet.safetensors'; moss.params.clip = 'custom-clip.safetensors';
+  const mossGraph = buildComfyWorkflow('moss-image', moss);
+  assert.equal(mossGraph['1']!.inputs.unet_name, 'custom\\unet.safetensors');
+  assert.equal(mossGraph['2']!.inputs.clip_name, 'custom-clip.safetensors');
+  const qwen = input('qwen-image-2.1-edit'); qwen.params.unet = 'custom\\unet.safetensors'; qwen.params.clip = 'custom-clip.safetensors';
+  const qwenGraph = buildComfyWorkflow('qwen-image-2.1-edit', qwen);
+  assert.equal(qwenGraph['477']!.inputs.unet_name, 'custom\\unet.safetensors');
+  assert.equal(qwenGraph['478']!.inputs.clip_name, 'custom-clip.safetensors');
+  assert.throws(() => buildComfyWorkflow('qwen-image-2.1-edit', { ...qwen, params: { ...qwen.params, unet: '  ' } }), /模型名称不能为空/);
+  assert.throws(() => buildComfyWorkflow('qwen-image-2.1-edit', { ...qwen, params: { ...qwen.params, clip: '' } }), /CLIP 名称不能为空/);
+});
+
+test('model and CLIP overrides are validated against ComfyUI object_info before submission', async () => {
+  const mock = await mockComfy();
+  try {
+    const task = input('qwen-image-2.1-edit'); task.params.unet = 'custom\\unet.safetensors'; task.params.clip = 'custom-clip.safetensors';
+    const result = await runComfyGeneration(mock.provider, task);
+    assert.equal(mock.submissions[0]!.prompt['477']!.inputs.unet_name, 'custom\\unet.safetensors');
+    assert.equal(mock.submissions[0]!.prompt['478']!.inputs.clip_name, 'custom-clip.safetensors');
+    assert.ok(result.images[0]!.sourceUrl!.includes('qwen.png'));
+    const missing = input('qwen-image-2.1-edit'); missing.params.unet = 'missing\\model.safetensors';
+    await assert.rejects(runComfyGeneration(mock.provider, missing), /ComfyUI 找不到工作流文件：missing\\model\.safetensors/);
+  } finally { await mock.close(); }
 });
 
 test('aspect ratio and megapixels feed both original ResolutionSelectors without direct pixel dimensions', () => {
@@ -189,6 +250,29 @@ test('four Qwen references are uploaded and mapped in order', async () => {
     ['470', '475', '490', '495'].forEach((id, index) => assert.equal(graph[id]!.inputs.image, `lumina/reference_${index + 1}.png`));
     assert.ok(result.images[0]!.sourceUrl!.includes('qwen.png'));
   } finally { await mock.close(); }
+});
+
+test('resources merge ComfyUI object_info lists with the configured local model directory', async () => {
+  const mock = await mockComfy();
+  try {
+    const result = await listComfyResources(mock.provider, { models: ['local\\model.safetensors'], clips: ['local-clip.safetensors'], loras: [], modelsDir: 'C:\\models' });
+    assert.ok(result.models.includes('custom\\unet.safetensors'));
+    assert.ok(result.models.includes('local\\model.safetensors'));
+    assert.ok(result.clips.includes('custom-clip.safetensors'));
+    assert.ok(result.clips.includes('local-clip.safetensors'));
+    assert.ok(result.loras.includes('moss/style.safetensors'));
+    assert.equal(result.source, 'mixed');
+    assert.equal(result.error, undefined);
+  } finally { await mock.close(); }
+});
+
+test('resources fall back to local files when ComfyUI is unreachable', async () => {
+  const mock = await mockComfy();
+  await mock.close();
+  const result = await listComfyResources(mock.provider, { models: ['local\\model.safetensors'], clips: [], loras: [], modelsDir: 'C:\\models' });
+  assert.deepEqual(result.models, ['local\\model.safetensors']);
+  assert.equal(result.source, 'local');
+  assert.equal(result.error, undefined);
 });
 
 test('lost submit response queries the same UUID and never resubmits', async () => {

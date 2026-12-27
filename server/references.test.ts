@@ -24,6 +24,30 @@ test('content deduplicates across upload and gallery while retaining an independ
   fs.unlinkSync(path.join(dirs.out, 'gallery.png')); assert.equal(library.get(first.id)!.missing, false); assert.deepEqual(fs.readFileSync(path.join(dirs.refs, first.file)), PNG);
   assert.notEqual(library.registerBuffer(Buffer.concat([PNG, Buffer.from('different')]), { name: '上传.png' }).id, first.id);
 });
+test('permanent delete removes uploaded references and files while gallery works only lose the reference entry', (t) => {
+  const { dirs, library } = setup(t);
+  const uploaded = library.registerBuffer(PNG, { name: '上传' });
+  const galleryBuffer = Buffer.concat([PNG, Buffer.from('gallery')]);
+  const gallery = library.registerBuffer(galleryBuffer, { name: '作品', type: 'gallery', file: 'gallery.png' });
+  library.recordUsage([library.toRef(uploaded)], 'u', 't');
+  assert.equal(library.toRef(uploaded).sourceType, 'upload');
+  assert.equal(library.toRef(gallery).sourceType, 'gallery');
+  const removedUpload = library.remove(uploaded.id);
+  assert.equal(removedUpload.mode, 'deleted');
+  assert.equal(library.get(uploaded.id), null);
+  assert.equal(fs.existsSync(path.join(dirs.refs, uploaded.file)), false);
+  assert.equal(library.history(uploaded.id).length, 0);
+  fs.writeFileSync(path.join(dirs.out, 'gallery.png'), galleryBuffer);
+  const removedGallery = library.remove(gallery.id);
+  assert.equal(removedGallery.mode, 'display');
+  assert.equal(library.get(gallery.id), null);
+  assert.equal(fs.existsSync(path.join(dirs.refs, gallery.file)), false);
+  assert.ok(fs.existsSync(path.join(dirs.out, 'gallery.png')));
+  const normalized = library.normalize({ kind: 'image', file: 'gallery.png', url: '/files/out/gallery.png' });
+  assert.equal(library.remove(normalized.assetId!).mode, 'display');
+  assert.ok(fs.existsSync(path.join(dirs.out, 'gallery.png')));
+  assert.throws(() => library.remove(uploaded.id), /参考图不存在/);
+});
 test('favorite, ordered reference use and batch counts persist without duplicate usage', (t) => {
   const { db, dirs, library } = setup(t); const a = library.registerBuffer(PNG); const b = library.registerBuffer(Buffer.concat([PNG, Buffer.from('2')]));
   library.patch(a.id, { favorite: true, tags: ['人物','人物'] }); const refs = [library.toRef(b), library.toRef(a)];

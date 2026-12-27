@@ -33,6 +33,41 @@
           <div class="settings-group"><h3>生图队列</h3><div class="setting-row" @focusout="confirmQueue($event)" @keydown.enter.prevent="saveQueue"><div><span class="field-title">全局最大并发数</span><p class="field-help muted-3">超过上限的任务继续排队。</p></div><n-input-number v-model:value="queueForm.maxConcurrency" :min="1" :max="16" aria-label="生图全局最大并发数" /></div><div class="setting-row" @focusout="confirmQueue($event)" @keydown.enter.prevent="saveQueue"><div><span class="field-title">失败自动重试次数</span><p class="field-help muted-3">0 表示关闭；已生成的结果会保留。</p></div><n-input-number v-model:value="queueForm.autoRetry" :min="0" :max="5" aria-label="失败自动重试次数" /></div><div class="inline-actions"><n-button size="small" secondary @click="saveQueue">保存生图设置</n-button><span role="status" :class="queueValidationError || queueSaveState.status === 'error' ? 'failed' : 'muted-3'">{{ queueValidationError || (queueDirty && queueSaveState.status !== 'saving' && queueSaveState.status !== 'error' ? '有未保存更改' : saveStateText(queueSaveState)) }}</span></div><p class="field-help muted-3">各供应商的独立并发在 <router-link to="/providers">API 配置</router-link> 中管理，任务进度在 <router-link to="/tasks">任务中心</router-link> 查看。</p></div>
           <div class="settings-group"><h3>LLM 队列</h3><n-alert v-if="llmQueueLoadError" type="error" class="settings-alert">{{ llmQueueLoadError }} <n-button size="small" @click="loadLlmQueue">重试读取</n-button></n-alert><div class="setting-row" @focusout="confirmQueue($event, true)" @keydown.enter.prevent="saveLlmQueue"><div><span class="field-title">LLM 全局最大并发数</span><p class="field-help muted-3">优化、翻译和反推不占用生图并发额度。</p></div><n-input-number v-model:value="llmConcurrency" :min="1" :max="16" aria-label="LLM全局最大并发数" /></div><div class="inline-actions"><n-button size="small" secondary @click="saveLlmQueue">保存 LLM 设置</n-button><span role="status" :class="llmValidationError || llmQueueSaveState.status === 'error' ? 'failed' : 'muted-3'">{{ llmValidationError || (llmQueueDirty && llmQueueSaveState.status !== 'saving' && llmQueueSaveState.status !== 'error' ? '有未保存更改' : saveStateText(llmQueueSaveState)) }}</span></div></div>
         </section>
+        <section v-show="selectedCategory === 'comfyui'" id="settings-panel-comfyui" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-comfyui">
+          <div class="settings-section-head"><div><h2>本地 ComfyUI</h2><p class="muted-3">配置本地 ComfyUI 的访问地址与本机模型目录，创作页的模型、CLIP、LoRA 下拉列表将从这里读取。</p></div>
+            <span class="settings-save-status" :class="{ failed: Boolean(comfyError) || comfyStatusFailed }" role="status">{{ comfyError || comfyStatus || (comfyDirty ? '有未保存更改' : '配置已同步') }}</span>
+          </div>
+          <div class="settings-group">
+            <h3>连接设置</h3>
+            <div class="setting-row">
+              <div><span class="field-title">主机地址</span><p class="field-help muted-3">ComfyUI 运行所在主机，本机通常为 127.0.0.1。</p></div>
+              <n-input v-model:value="comfyForm.host" placeholder="127.0.0.1" aria-label="ComfyUI 主机地址" class="comfy-input" />
+            </div>
+            <div class="setting-row">
+              <div><span class="field-title">端口</span><p class="field-help muted-3">保存后同步到「本地 ComfyUI」供应商的 Base URL（默认 8188）。</p></div>
+              <n-input-number v-model:value="comfyForm.port" :min="1" :max="65535" :precision="0" :show-button="false" aria-label="ComfyUI 端口" />
+            </div>
+            <p class="field-help muted-3">当前接口地址：<code class="comfy-code">{{ comfyPayload?.baseUrl || '—' }}</code></p>
+          </div>
+          <div class="settings-group">
+            <h3>本地模型路径</h3>
+            <div class="setting-field">
+              <span class="field-title">ComfyUI 主目录</span>
+              <n-input v-model:value="comfyForm.installDir" placeholder="例如 G:\ComfyUI-aki-v3.2\ComfyUI（包含 models 文件夹）" aria-label="ComfyUI 主目录" />
+              <p class="field-help muted-3">用于定位 models 目录以及 extra_model_paths.yaml；路径可留空，仅通过 ComfyUI 接口读取资源。</p>
+            </div>
+            <div class="setting-field">
+              <span class="field-title">模型目录（可选）</span>
+              <n-input v-model:value="comfyForm.modelsDir" placeholder="留空则使用 <ComfyUI 主目录>\models" aria-label="ComfyUI 模型目录" />
+              <p class="field-help muted-3">优先于主目录下的 models；当前实际读取：<code class="comfy-code">{{ comfyPayload?.modelsDir || '未配置（仅使用 ComfyUI 接口）' }}</code><span v-if="comfyPayload?.modelsDir && !comfyPayload?.modelsDirExists" class="failed">（目录不存在）</span></p>
+            </div>
+            <div class="inline-actions">
+              <n-button size="small" type="primary" :loading="comfySaving" @click="saveComfy(false)">保存 ComfyUI 配置</n-button>
+              <n-button size="small" secondary :loading="comfySaving" @click="saveComfy(true)">保存并测试连接</n-button>
+              <span class="muted-3">会扫描该目录下的 diffusion_models / unet、text_encoders / clip、loras 文件夹。</span>
+            </div>
+          </div>
+        </section>
         <section v-show="selectedCategory === 'network'" id="settings-panel-network" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-network">
           <div class="settings-section-head"><div><h2>网络与存储</h2><p class="muted-3">查看本地保存目录，设置上游请求使用的代理。</p></div></div>
           <div class="settings-group"><h3>本地存储</h3><div class="storage-path"><span class="field-title">图片保存目录</span><code>{{ studio.outDir || 'out/' }}</code><div class="inline-actions"><n-button size="small" secondary @click="copyPath">复制路径</n-button><n-button size="small" secondary @click="openDir('out')"><template #icon><FolderOpen :size="14" /></template>打开图片目录</n-button><n-button size="small" secondary @click="openDir('trash')"><template #icon><Trash2 :size="14" /></template>打开回收站</n-button></div><p class="field-help muted-3">生成结果自动落盘，移入回收站的图片先保留在本地。</p></div></div>
@@ -53,7 +88,7 @@ import type { LlmDefaults } from '@/llm-types';
 import { useMessage } from 'naive-ui';
 import {
   Settings, Palette, Wallpaper, HardDrive, SlidersHorizontal,
-  Sun, Moon, Monitor, Upload, Images, FolderOpen, Trash2, Archive, Sparkles,
+  Sun, Moon, Monitor, Upload, Images, FolderOpen, Trash2, Archive, Sparkles, Boxes,
 } from 'lucide-vue-next';
 import { useStudioStore, COLOR_SWATCHES, BG_PRESETS } from '@/stores/studio';
 import { get, post, put, del, fileToDataUrl, copyToClipboard } from '@/api';
@@ -65,11 +100,12 @@ import LlmSettingsPanel from '@/components/LlmSettingsPanel.vue';
 const studio = useStudioStore();
 const msg = useMessage();
 const route = useRoute();
-type Category = 'appearance' | 'llm' | 'queue' | 'network' | 'data';
+type Category = 'appearance' | 'llm' | 'queue' | 'comfyui' | 'network' | 'data';
 const categories = [
   { id: 'appearance' as const, label: '外观与主题', icon: Palette },
   { id: 'llm' as const, label: 'LLM 服务', icon: Sparkles },
   { id: 'queue' as const, label: '生成与队列', icon: SlidersHorizontal },
+  { id: 'comfyui' as const, label: '本地 ComfyUI', icon: Boxes },
   { id: 'network' as const, label: '网络与存储', icon: HardDrive },
   { id: 'data' as const, label: '数据管理', icon: Archive },
 ];
@@ -113,6 +149,58 @@ const queueSaver = new LatestSettingsSaver<typeof studio.queue>(async (value, is
 const proxySaving = ref(false); const proxySaved = ref(false); const proxyError = ref('');
 let proxySaveRevision = 0;
 const proxyDirty = computed(() => proxyForm.enabled !== studio.proxy.enabled || proxyForm.url.trim() !== studio.proxy.url);
+
+interface ComfyConfigPayload {
+  config: { host: string; port: number; installDir: string; modelsDir: string };
+  baseUrl: string; modelsDir: string; modelsDirExists: boolean;
+}
+const comfyPayload = ref<ComfyConfigPayload | null>(null);
+const comfyForm = reactive<{ host: string; port: number | null; installDir: string; modelsDir: string }>({ host: '127.0.0.1', port: 8188, installDir: '', modelsDir: '' });
+const comfySaving = ref(false); const comfyStatus = ref(''); const comfyError = ref(''); const comfyStatusFailed = ref(false);
+const comfyDirty = computed(() => {
+  const saved = comfyPayload.value?.config;
+  if (!saved) return true;
+  return comfyForm.host.trim() !== saved.host || comfyForm.port !== saved.port
+    || comfyForm.installDir.trim() !== (saved.installDir || '') || comfyForm.modelsDir.trim() !== (saved.modelsDir || '');
+});
+function applyComfyPayload(payload: ComfyConfigPayload) {
+  comfyPayload.value = payload;
+  comfyForm.host = payload.config.host;
+  comfyForm.port = payload.config.port;
+  comfyForm.installDir = payload.config.installDir || '';
+  comfyForm.modelsDir = payload.config.modelsDir || '';
+}
+async function loadComfyConfig() {
+  try {
+    applyComfyPayload(await get<ComfyConfigPayload>('/api/comfyui/config'));
+    if (comfyError.value) { comfyError.value = ''; comfyStatusFailed.value = false; }
+  } catch (error: any) { comfyError.value = error.message || '读取 ComfyUI 配置失败'; }
+}
+async function saveComfy(test = false) {
+  if (comfySaving.value) return;
+  const port = comfyForm.port;
+  if (!comfyForm.host.trim()) { comfyError.value = '请填写 ComfyUI 主机地址'; return; }
+  if (port === null || !Number.isInteger(port) || port < 1 || port > 65535) { comfyError.value = '端口须为 1–65535 的整数'; return; }
+  comfySaving.value = true; comfyError.value = ''; comfyStatusFailed.value = false; comfyStatus.value = '正在保存…';
+  try {
+    const payload = await put<ComfyConfigPayload>('/api/comfyui/config', {
+      host: comfyForm.host.trim(), port,
+      installDir: comfyForm.installDir.trim(), modelsDir: comfyForm.modelsDir.trim(),
+    });
+    applyComfyPayload(payload);
+    await studio.refreshProviders();
+    comfyStatus.value = `已保存 · 地址 ${payload.baseUrl}`;
+    if (test) {
+      comfyStatus.value = '已保存，正在测试连接…';
+      const probe = await post<{ ok: boolean; message: string }>('/api/comfyui/test');
+      if (probe.ok) { comfyStatus.value = `已保存 · ${probe.message}`; msg.success('ComfyUI 配置已保存，连接正常'); }
+      else { comfyStatusFailed.value = true; comfyStatus.value = `已保存，但连接失败：${probe.message}`; msg.warning('配置已保存，但 ComfyUI 连接失败'); }
+    } else msg.success('ComfyUI 配置已保存');
+  } catch (error: any) {
+    comfyError.value = error.message || '保存 ComfyUI 配置失败'; comfyStatus.value = '';
+    msg.error(comfyError.value);
+  } finally { comfySaving.value = false; }
+}
 const llmConcurrency = ref<number | null>(2); const llmSavedConcurrency = ref(2); const llmQueueLoadError = ref('');
 const llmQueueSaveState = ref<SettingsSaveState>({ status: 'idle', error: '' }); const llmValidationError = ref('');
 const llmQueueDirty = computed(() => llmConcurrency.value !== llmSavedConcurrency.value);
@@ -130,9 +218,7 @@ async function saveLlmQueue() {
   llmValidationError.value = ''; llmQueueSaver.schedule(llmConcurrency.value); await llmQueueSaver.flush();
 }
 function confirmQueue(event: FocusEvent, llm = false) { if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return; if (llm) void saveLlmQueue(); else void saveQueue(); }
-async function copyPath() { try { await copyToClipboard(studio.outDir || 'out/'); msg.success('保存路径已复制'); } catch { msg.warning('复制失败，请手动复制路径'); } }
-
-const modes = [
+async function copyPath() { try { await copyToClipboard(studio.outDir || 'out/'); msg.success('保存路径已复制'); } catch { msg.warning('复制失败，请手动复制路径'); } }const modes = [
   { id: 'light' as const, label: '亮色', icon: Sun },
   { id: 'dark' as const, label: '暗色', icon: Moon },
   { id: 'system' as const, label: '跟随系统', icon: Monitor },
@@ -228,6 +314,7 @@ function refreshImportedSettings() {
   bgUrlInput.value = studio.theme.bgImage || '';
   proxyForm.url = studio.proxy.url;
   proxyForm.enabled = studio.proxy.enabled;
+  loadComfyConfig();
   queueForm.maxConcurrency = studio.queue.maxConcurrency || 4;
   queueForm.autoRetry = studio.queue.autoRetry || 0;
   loadBgs();
@@ -684,6 +771,9 @@ h3 {
   width: 176px;
   flex-shrink: 0;
 }
+.comfy-input { width: 240px; max-width: 100%; }
+.comfy-input :deep(.n-input__input-el) { min-height: 38px; font-size: 14px; }
+.comfy-code { font-family: Consolas, monospace; font-size: 13px; background: var(--pc-surface-2); padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
 .field-help {
   font-size: 14px;
   line-height: 1.75;

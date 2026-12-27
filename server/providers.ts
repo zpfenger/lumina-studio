@@ -87,7 +87,7 @@ export interface Model {
   createdAt: string;
 }
 
-export interface RefItem { kind: 'image' | 'ref' | 'url'; assetId?: string; file?: string; url?: string; name?: string }
+export interface RefItem { kind: 'image' | 'ref' | 'url'; assetId?: string; file?: string; url?: string; name?: string; sourceType?: string }
 
 export interface GenParams {
   size?: string;
@@ -99,6 +99,10 @@ export interface GenParams {
   n?: number;
   seed?: number;
   loras?: { name: string; strength: number }[];
+  /** ComfyUI：覆盖工作流默认的底模（UNETLoader.unet_name） */
+  unet?: string;
+  /** ComfyUI：覆盖工作流默认的文本编码器（CLIPLoader.clip_name） */
+  clip?: string;
 }
 
 export interface GenInput {

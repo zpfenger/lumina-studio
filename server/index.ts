@@ -18,7 +18,7 @@ import {
 import { accountAction, resolveAccountDriver, HttpError } from './account.ts';
 import {
   queryImagesPage, getImage, facets, syncOutDir, trashImages, restoreImages, purgeImages,
-  thumbnailFor, saveRef, saveGenerated, imagesByIds,
+  thumbnailFor, refThumbnailFor, saveRef, saveGenerated, imagesByIds,
 } from './images.ts';
 import {
   createTask, listTasks, getTask, taskStats, cancelTask, pauseTask, resumeTask,
@@ -33,7 +33,8 @@ import { registerDataTransfer } from './data-transfer.ts';
 import { registerLlm } from './llm.ts';
 import { createLlmImageReader } from './llm-image-reader.ts';
 import { references, registerReferenceRoutes, cacheReferences } from './reference-store.ts';
-import { listComfyLoras } from './comfyui.ts';
+import { listComfyResources, probeComfyProvider } from './comfyui.ts';
+import { getComfyConfig, saveComfyConfig, comfyBaseUrl, resolveComfyModelsDir, scanLocalComfyAssets } from './comfyui-local.ts';
 import { getComfyPreset } from './comfyui-presets.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
 
@@ -216,11 +217,58 @@ app.post('/api/providers/:id/discover', wrap(async (req, res) => {
   res.json(await discoverModels(p));
 }));
 
+function localComfyScan() {
+  try { return scanLocalComfyAssets(getComfyConfig()); } catch { return undefined; }
+}
 app.get('/api/providers/:id/comfyui-loras', wrap(async (req, res) => {
   const p = getProvider(String(req.params.id));
   if (!p) throw new HttpError(404, '供应商不存在');
-  if (p.options.type !== 'comfyui') throw new HttpError(400, '仅 ComfyUI 供应商支持本地 LoRA 列表');
-  res.json({ loras: await listComfyLoras(p) });
+  if (p.options.type !== 'comfyui') throw new HttpError(400, '仅 ComfyUI 供应商支持本地模型资源列表');
+  res.json(await listComfyResources(p, localComfyScan()));
+}));
+
+app.get('/api/providers/:id/comfyui-resources', wrap(async (req, res) => {
+  const p = getProvider(String(req.params.id));
+  if (!p) throw new HttpError(404, '供应商不存在');
+  if (p.options.type !== 'comfyui') throw new HttpError(400, '仅 ComfyUI 供应商支持本地模型资源列表');
+  res.json(await listComfyResources(p, localComfyScan()));
+}));
+
+/* ------------------------------------------------------------------
+ * 本地 ComfyUI 配置（端口 / 模型目录）
+ * ------------------------------------------------------------------ */
+function comfyConfigPayload() {
+  const config = getComfyConfig();
+  const modelsDir = resolveComfyModelsDir(config);
+  return {
+    config,
+    baseUrl: comfyBaseUrl(config),
+    modelsDir,
+    modelsDirExists: Boolean(modelsDir && fs.existsSync(modelsDir)),
+    providerId: 'comfyui-local',
+    providerExists: Boolean(get('SELECT id FROM providers WHERE id = ?', 'comfyui-local')),
+  };
+}
+
+app.get('/api/comfyui/config', wrap((_req, res) => { res.json(comfyConfigPayload()); }));
+
+app.put('/api/comfyui/config', wrap((req, res) => {
+  saveComfyConfig(req.body || {});
+  broadcast('providers', {});
+  res.json(comfyConfigPayload());
+}));
+
+app.post('/api/comfyui/test', wrap(async (_req, res) => {
+  const config = getComfyConfig();
+  const provider = getProvider('comfyui-local') ?? {
+    id: 'comfyui-local', name: '本地 ComfyUI', baseUrl: comfyBaseUrl(config), apiPath: '', apiKey: '',
+    enabled: true, concurrency: 1, useProxy: false, options: { type: 'comfyui' as const }, note: '',
+    sort: 0, createdAt: '', updatedAt: '',
+  };
+  const probe = await probeComfyProvider({ ...provider, baseUrl: comfyBaseUrl(config) });
+  let local = { models: [] as string[], clips: [] as string[], loras: [] as string[], modelsDir: resolveComfyModelsDir(config) };
+  try { local = scanLocalComfyAssets(config); } catch { /* ignore unreadable directory */ }
+  res.json({ ...probe, config, modelsDir: local.modelsDir, counts: { models: local.models.length, clips: local.clips.length, loras: local.loras.length } });
 }));
 
 app.get('/api/providers/:id/quota', wrap(async (req, res) => {
@@ -889,6 +937,21 @@ app.get('/files/thumb/:name', wrap(async (req, res) => {
 }));
 
 app.get('/files/refs/:name', (req, res) => safeServe(res, REFS_DIR, String(req.params.name)));
+
+/** 参考图库缩略图（按需生成并缓存为 WebP），列表与选择器优先使用，详情预览仍加载原图。 */
+app.get('/files/ref-thumb/:name', wrap(async (req, res) => {
+  const name = path.basename(String(req.params.name));
+  const w = Math.min(Math.max(Number(req.query.w) || 384, 128), 1024);
+  const thumb = await refThumbnailFor(name, w);
+  if (thumb && fs.existsSync(thumb)) {
+    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    fs.createReadStream(thumb).pipe(res);
+    return;
+  }
+  if (!fs.existsSync(path.join(REFS_DIR, name))) return res.status(404).end('Not found');
+  safeServe(res, REFS_DIR, name, false);
+}));
 app.get('/files/backgrounds/:name', (req, res) => safeServe(res, BG_DIR, String(req.params.name)));
 
 /** 兼容旧链接 /api/out?name=xxx */
@@ -931,7 +994,8 @@ if (fs.existsSync(WEB_DIST)) {
  * 统一错误处理
  * ------------------------------------------------------------------ */
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-  const status = err instanceof HttpError ? err.status : 500;
+  const numericStatus = Number(err?.status);
+  const status = err instanceof HttpError ? err.status : (Number.isInteger(numericStatus) && numericStatus >= 400 && numericStatus < 500 ? numericStatus : 500);
   const message = err?.message || '服务器内部错误';
   if (status >= 500) console.error('  [error]', message);
   res.status(status).json({ error: { message } });
