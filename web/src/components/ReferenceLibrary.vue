@@ -78,14 +78,14 @@ watch(selected, refs => emit('selection-change', refs.map(ref => ({ ...ref }))),
 const isAdded = (asset: ReferenceAsset) => props.existing.some(ref => ref.assetId === asset.id || ref.kind === 'ref' && ref.file === asset.file);
 const caching = ref<string | null>(null);
 const detailVisible = ref(false); const detail = ref<ReferenceAsset | null>(null); const draftName = ref(''); const draftTags = ref('');
-const history = ref<{ usageKey: string; taskId: string | null; createdAt: string }[]>([]); let requestSeq = 0; let timer: ReturnType<typeof setTimeout> | undefined; let initialFallback = false;
+const history = ref<{ usageKey: string; taskId: string | null; createdAt: string }[]>([]); let requestSeq = 0; let timer: ReturnType<typeof setTimeout> | undefined; let initialFallback = 0;
 const toRef = (asset: ReferenceAsset): RefItem => ({ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name });
 async function load(append = false) {
   const seq = ++requestSeq; loading.value = true;
   const qs = new URLSearchParams({ limit: '48', offset: String(append ? items.value.length : 0) });
   if (search.value.trim()) qs.set('q', search.value.trim());
   if (filter.value === 'favorite') qs.set('favorite', '1'); if (filter.value === 'recent') qs.set('recent', '1'); if (filter.value === 'trash') qs.set('trash', '1');
-  try { const result = await get(`/api/references?${qs}`); if (seq !== requestSeq) return; items.value = append ? [...items.value, ...result.items] : result.items; total.value = result.total; hasMore.value = result.hasMore; if (!initialFallback && props.selectable && filter.value === 'favorite' && !search.value && !result.total) { initialFallback = true; filter.value = 'recent'; await load(); } else initialFallback = true; }
+  try { const result = await get(`/api/references?${qs}`); if (seq !== requestSeq) return; items.value = append ? [...items.value, ...result.items] : result.items; total.value = result.total; hasMore.value = result.hasMore; if (initialFallback < 2 && props.selectable && ['favorite', 'recent'].includes(filter.value) && !search.value && !result.total) { initialFallback += 1; filter.value = filter.value === 'favorite' ? 'recent' : 'all'; await load(); } else initialFallback = 2; }
   catch (error: any) { msg.error(error.message || '加载参考图失败'); }
   finally { if (seq === requestSeq) loading.value = false; }
 }
@@ -127,4 +127,20 @@ onMounted(() => load()); onActivated(() => load()); onUnmounted(() => { requestS
 
 <style scoped>
 .reference-library{display:flex;flex-direction:column;gap:12px;min-height:0;height:100%}.reference-toolbar,.reference-actions,.reference-footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.reference-search{width:240px;max-width:100%}.reference-scroll{flex:1;min-height:0;overflow-y:auto;padding-right:4px}.reference-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.reference-card{padding:8px;border:1px solid var(--pc-border);border-radius:10px;background:var(--pc-surface)}.reference-card.selected{border-color:var(--pc-primary)}.reference-image{display:block;position:relative;width:100%;height:140px;background:var(--pc-surface-2);border:0;border-radius:6px;overflow:hidden;color:var(--pc-text-3);cursor:pointer}.reference-image img{width:100%;height:100%;object-fit:cover}.reference-favorite{position:absolute;top:7px;right:7px;padding:2px 6px;border-radius:4px;background:var(--pc-primary);color:#fff;font-size:11px}.reference-name{font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:8px}.reference-meta{font-size:11px;margin:4px 0 8px}.reference-empty{padding:40px 15px;text-align:center}.reference-footer{justify-content:flex-end;font-size:12px;padding-top:10px;border-top:1px solid var(--pc-border);flex-shrink:0}.reference-footer .reference-selected{margin-left:auto;color:var(--pc-text-2)}.reference-preview{display:flex;align-items:center;justify-content:center;min-height:160px;max-height:60vh;background:var(--pc-surface-2);border-radius:8px}.reference-preview img{max-width:100%;max-height:60vh;object-fit:contain}.reference-detail-info{font-size:12px;margin:14px 0;overflow-wrap:anywhere}.reference-editor{display:grid;grid-template-columns:1fr 1fr auto;gap:8px}.reference-history{font-size:12px;max-height:120px;overflow:auto;margin-top:14px}.reference-image:focus-visible{outline:2px solid var(--pc-primary);outline-offset:2px}@media(max-width:600px){.reference-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.reference-editor{grid-template-columns:1fr}.reference-image{height:120px}.reference-footer{flex-wrap:wrap}}
+.reference-toolbar { gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--pc-border); flex-shrink: 0; }
+.reference-toolbar :deep(.n-button) { min-height: 36px; }
+.reference-search { flex: 1 1 220px; max-width: 360px; }
+.reference-grid { grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 16px; padding-bottom: 12px; }
+.reference-card { padding: 12px; transition: border-color .16s ease, background .16s ease; }
+.reference-card:hover { border-color: var(--pc-border-strong); }
+.reference-card.selected { border-color: var(--pc-primary); background: rgba(var(--pc-primary-rgb), .06); }
+.reference-image { height: 160px; }
+.reference-name { font-size: 14px; margin-top: 12px; }
+.reference-meta { font-size: 12px; line-height: 1.6; margin: 6px 0 10px; }
+.reference-actions { gap: 10px; }
+.reference-order { position: absolute; top: 10px; left: 10px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 14px; font-weight: 600; background: var(--pc-primary); box-shadow: 0 2px 8px #0003; }
+.reference-image:disabled { cursor: default; opacity: .65; }
+.selectable .reference-image:not(:disabled) { cursor: pointer; }
+.reference-footer { padding-top: 14px; gap: 12px; }
+@media (max-width: 600px) { .reference-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .reference-card { padding: 9px; } .reference-image { height: 126px; } .reference-search { flex-basis: 100%; max-width: none; } }
 </style>

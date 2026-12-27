@@ -84,7 +84,7 @@
         <span class="muted">正在载入 Lumina Studio…</span>
       </div>
       <router-view v-else v-slot="{ Component }">
-        <keep-alive :include="['CreateView', 'CanvasView', 'GalleryView']">
+        <keep-alive :include="['CreateView', 'CanvasView', 'GalleryView', 'PromptsView']">
           <component :is="Component" />
         </keep-alive>
       </router-view>

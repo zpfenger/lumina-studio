@@ -111,7 +111,7 @@
         <n-button size="tiny" text @click="copyPendingPromptEdit">复制</n-button>
         <button type="button" aria-label="关闭提示词结果提示" @click="pendingPromptEdit = null"><X :size="12" /></button>
       </div>
-      <div v-else-if="promptEditError" class="prompt-result-status creation-channel-error" role="alert"><span>{{ promptEditError }}</span><n-button size="tiny" text @click="lastPromptAction === 'optimize' ? runOptimize() : fillIdea()">重试</n-button></div>
+      <div v-else-if="promptEditError" class="prompt-result-status creation-channel-error" role="alert"><span>{{ promptEditError }}</span><n-button size="tiny" text :disabled="optimizing || ideaLoading" @click="lastPromptAction === 'optimize' ? runOptimize() : fillIdea()">重试</n-button></div>
 
       <!-- AI 生成提示词：直接在输入区下方填写并应用 -->
       <div v-show="assistantInlineOpen" class="composer-assistant">
@@ -703,8 +703,9 @@ const lastOptimized = ref<CreationPromptUndo | null>(null);
 const pendingPromptEdit = ref<{ kind: 'optimize' | 'idea'; result: string; negative?: string; templateId?: string } | null>(null);
 const promptEditError = ref('');
 const lastPromptAction = ref<'optimize' | 'idea'>('optimize');
-let promptRevision = 0, promptEditToken = 0;
+let promptRevision = 0, negativePromptRevision = 0, promptEditToken = 0;
 watch(prompt, () => { promptRevision += 1; }, { flush: 'sync' });
+watch(negativePrompt, () => { negativePromptRevision += 1; }, { flush: 'sync' });
 const showAssistantConflict = ref(false);
 const assistantCandidate = ref('');
 const assistantCandidateImage = ref<LlmImageInput>();
@@ -936,7 +937,7 @@ const ideaLoading = ref(false);
 let ideaRecentIds: string[] = [];
 async function fillIdea() {
   if (ideaLoading.value || optimizing.value) return;
-  const source = prompt.value, revision = promptRevision, token = ++promptEditToken;
+  const source = prompt.value, revision = promptRevision, negativeSource = negativePrompt.value, negativeRevision = negativePromptRevision, token = ++promptEditToken;
   pendingPromptEdit.value = null;
   promptEditError.value = ''; lastPromptAction.value = 'idea';
   ideaLoading.value = true;
@@ -948,7 +949,7 @@ async function fillIdea() {
     if (!result.item) { msg.warning('提示词库为空，可到提示词中心添加或拉取模板'); return; }
     const template = result.item;
     ideaRecentIds = [...ideaRecentIds.filter(id => id !== template.id), template.id].slice(-20);
-    const completed = completeCreationPromptEdit(prompt.value, source, template.content, promptRevision !== revision);
+    const completed = completeCreationPromptEdit(prompt.value, source, template.content, promptRevision !== revision || negativePromptRevision !== negativeRevision || negativePrompt.value !== negativeSource);
     if (completed.applied) {
       prompt.value = completed.prompt; lastOptimized.value = null;
       if (template.negative && referenceCaps.value.canUseNegative) negativePrompt.value = template.negative;
@@ -966,7 +967,11 @@ async function runOptimize() {
   pendingPromptEdit.value = null;
   promptEditError.value = ''; lastPromptAction.value = 'optimize';
   try {
-    const job = await runLlmJob('optimize', { text: source.trim(), language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' });
+    const job = await runLlmJob('optimize', { text: source.trim(), language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' }, {
+      onUpdate: () => { if (token === promptEditToken) promptEditError.value = ''; },
+      onQueryError: message => { if (token === promptEditToken) promptEditError.value = `连接暂时中断：${message}。正在继续查询原任务。`; },
+      isActive: () => token === promptEditToken,
+    });
     if (token !== promptEditToken) return;
     const completed = completeCreationPromptEdit(prompt.value, source, job.result, promptRevision !== revision);
     if (completed.applied) { lastOptimized.value = completed.undo; prompt.value = completed.prompt; msg.success('提示词已优化'); }

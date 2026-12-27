@@ -4,7 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PromptCenter } from './prompt-center.ts';
+import http from 'node:http';
+import express from 'express';
+import { PromptCenter, registerPromptCenter } from './prompt-center.ts';
 import type { SourceEntry, SourceSnapshot } from './prompt-sources/types.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VioAAAAASUVORK5CYII=', 'base64');
@@ -263,4 +265,24 @@ test('random inspiration handles empty, filtered empty and single-candidate libr
   assert.equal(center.randomPrompt().item,null);
   const single=await center.createPrompt({title:'唯一模板',content:'Single prompt'}); assert.equal(center.randomPrompt({exclude:[single.id]}).item!.id,single.id);
   assert.deepEqual(center.randomPrompt({category:'无此分类'}),{item:null,total:0,available:0});
+});
+
+for (const hiddenDirectory of [false, true]) test(`prompt example images serve from ${hiddenDirectory ? 'hidden' : 'regular'} storage and errors are not cached`, async t => {
+  const db = new DatabaseSync(':memory:');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-prompt-images-routes-'));
+  const mediaDir = hiddenDirectory ? path.join(root, '.cache', 'prompt-images') : root;
+  const app = express(); app.use(express.json());
+  registerPromptCenter(app, { db, mediaDir, fetcher: async () => new Response(null, { status: 404 }) });
+  app.use((failure: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(failure.status || 500).json({ error: { message: failure.message } }); });
+  const server = http.createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  t.after(async () => { await new Promise<void>((resolve, reject) => server.close(failure => failure ? reject(failure) : resolve())); db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const uploaded = await fetch(base + '/api/prompt-images', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: 'data:image/png;base64,' + PNG.toString('base64') }) });
+  assert.equal(uploaded.status, 200); const info = await uploaded.json() as { url: string };
+  const image = await fetch(base + info.url); assert.equal(image.status, 200); assert.match(image.headers.get('content-type') || '', /image\/png/); assert.equal(image.headers.get('cache-control'), 'public, max-age=31536000, immutable'); assert.deepEqual(Buffer.from(await image.arrayBuffer()), PNG);
+  for (const name of ['missing.png', 'a'.repeat(64) + '.png']) {
+    const missing = await fetch(base + '/files/prompt-images/' + name); assert.equal(missing.status, 404); assert.equal(missing.headers.get('cache-control'), 'no-store');
+  }
+  const directoryName = 'b'.repeat(64) + '.png'; fs.mkdirSync(path.join(mediaDir, directoryName));
+  const unreadable = await fetch(base + '/files/prompt-images/' + directoryName); assert.equal(unreadable.ok, false); assert.equal(unreadable.headers.get('cache-control'), 'no-store');
 });

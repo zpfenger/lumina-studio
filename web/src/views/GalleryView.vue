@@ -762,7 +762,6 @@ onMounted(async () => {
 
 onDeactivated(() => {
   isActiveView = false;
-  if (scrollRef.value) savedScrollTop = scrollRef.value.scrollTop;
 });
 
 onActivated(() => {
@@ -797,6 +796,7 @@ onUnmounted(() => {
 
 <style scoped>
 .gallery-page { gap: 20px; padding: 24px 28px; }
+.gallery-page .page-title { font-size: 24px; }
 .gallery-mode-tabs { display: flex; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--pc-border); }
 .gallery-workspace { display: flex; flex-direction: column; gap: 24px; flex: 1; min-height: 0; }
 .gallery-search { width: 280px; flex: 1 1 260px !important; max-width: 420px; }

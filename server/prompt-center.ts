@@ -678,6 +678,18 @@ export function registerPromptCenter(app: Express, options: PromptCenterOptions)
   app.delete('/api/prompts/:id', wrap((req, res) => { center.removePrompt(String(req.params.id)); res.json({ ok: true }); }));
   app.get('/api/prompts/:id/versions', wrap((req, res) => res.json({ items: center.versions(String(req.params.id)) })));
   app.post('/api/prompt-images', wrap((req, res) => res.json(center.uploadImage(String(req.body?.data ?? '')))));
-  app.get('/files/prompt-images/:name', wrap((req, res) => { const file = center.imageFile(String(req.params.name)); res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); res.sendFile(file); }));
+  app.get('/files/prompt-images/:name', wrap(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = center.imageFile(String(req.params.name));
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    await new Promise<void>((resolve, reject) => {
+      // imageFile restricts access to a content-hash image; configured storage may be inside a hidden directory.
+      res.sendFile(file, { dotfiles: 'allow' }, failure => {
+        if (!failure) { resolve(); return; }
+        if (!res.headersSent) res.setHeader('Cache-Control', 'no-store');
+        reject(failure);
+      });
+    });
+  }));
   return center;
 }

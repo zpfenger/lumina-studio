@@ -20,7 +20,8 @@ export async function llmBindingFor(operation: LlmOperation) {
   const preferred = wantsVision
     ? data.preferences.vision
     : data.preferences[operation] || data.preferences.text;
-  const selected = models.find(model => preferred && model.connectionId === preferred.connectionId && model.modelId === preferred.modelId) || models[0] || null;
+  const selected = preferred ? models.find(model => model.connectionId === preferred.connectionId && model.modelId === preferred.modelId) || null : models[0] || null;
+  if (preferred && !selected) throw new Error('默认模型已停用、移除或不支持此输入，请到设置 → LLM 服务重新选择');
   if (!selected) throw new Error(wantsVision ? '尚未配置可用视觉模型，请到设置 → LLM 服务添加' : '尚未配置可用文本模型，请到设置 → LLM 服务添加');
   return selected;
 }
