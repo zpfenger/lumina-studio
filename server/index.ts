@@ -23,7 +23,9 @@ import {
 import {
   createTask, listTasks, getTask, taskStats, cancelTask, pauseTask, resumeTask,
   retryTask, pullTaskImages, deleteTask, clearTasks, recoverOnBoot, tick,
+  publishTaskUpdates,
 } from './queue.ts';
+import { TaskBatchService, registerTaskBatchRoutes } from './task-batches.ts';
 import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
 import { registerPromptCenter } from './prompt-center.ts';
@@ -464,6 +466,19 @@ app.post('/api/refs', wrap((req, res) => {
 /* ------------------------------------------------------------------
  * 任务中心
  * ------------------------------------------------------------------ */
+const taskBatches = new TaskBatchService({
+  db, getModel, getProvider, getTask,
+  insertTask: input => createTask(input, { deferEvents: true }),
+  publishTasks: tasks => publishTaskUpdates(tasks.map(task => task.id)),
+  cancelTask,
+  resumeComfyTask: (id, providerId) => {
+    const task = retryTask(id, providerId, { deferEvents: true });
+    if (!task) throw new HttpError(404, '任务不存在');
+    return task;
+  },
+});
+registerTaskBatchRoutes(app, taskBatches, { prepareReferences: cacheReferences });
+
 app.get('/api/tasks', wrap((req, res) => {
   const status = String(req.query.status || '').trim();
   const statuses = status ? status.split(',').filter(Boolean) : null;

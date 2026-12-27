@@ -1,3 +1,5 @@
+import type { GenerationChannel } from './generation-channels';
+
 export interface ThemeConfig {
   mode: 'light' | 'dark' | 'system';
   primaryColor: string;
@@ -313,7 +315,33 @@ export interface CanvasNode {
   negativePrompt?: string;
   refNodeIds?: string[];
   taskId?: string;
+  channels?: GenerationChannel[];
+  generationBatchIds?: string[];
+  generationBatchLayouts?: CanvasBatchLayout[];
+  pendingGenerationSubmissions?: CanvasPendingSubmission[];
+  generationDismissedImageIds?: number[];
+  generationBatchId?: string;
+  generationChannelId?: string;
+  generationTaskId?: string;
+  generationImageIndex?: number;
   params?: GenParams;
+  batchCount?: number;
+}
+
+export interface CanvasBatchLayout {
+  batchId: string;
+  x: number;
+  y: number;
+  height: number;
+  channels: { channelId: string; position: number }[];
+}
+
+export interface CanvasPendingSubmission {
+  submissionKey: string;
+  fingerprint: string;
+  layout: Omit<CanvasBatchLayout, 'batchId'>;
+  body?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface CanvasGroup {

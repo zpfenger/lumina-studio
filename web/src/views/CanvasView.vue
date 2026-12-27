@@ -319,6 +319,7 @@
                     <span v-if="node.refNodeIds?.length" class="pill-tag">{{ node.refNodeIds.length }} 参考图</span>
                   </div>
                   <div class="pn-head-ops" @pointerdown.stop>
+                    <button type="button" class="pn-tpl-btn" title="选择多个生图渠道" @click="openChannelEditor(node)">渠道 {{ channelsForNode(node).length }}</button>
                     <button type="button" class="pn-tpl-btn" title="从提示词模板填入" @click="openTemplatePicker(node)">
                       <BookMarked :size="12" />
                       <span>模板</span>
@@ -327,7 +328,7 @@
                   </div>
                 </div>
                 <div class="pn-body" @pointerdown.stop="bringToFront(node)">
-                  <div class="pn-row">
+                  <div v-if="channelsForNode(node).length <= 1" class="pn-row">
                     <n-select
                       v-model:value="node.modelId"
                       size="tiny"
@@ -349,7 +350,7 @@
                       @update:value="commitHistory()"
                     />
                   </div>
-                  <div v-if="isComfyEntry(node.modelId)" class="pn-resolution-row">
+                  <div v-if="channelsForNode(node).length <= 1 && isComfyEntry(node.modelId)" class="pn-resolution-row">
                     <label>
                       <span>宽高比</span>
                       <n-select
@@ -374,6 +375,9 @@
                       />
                     </label>
                   </div>
+                  <div v-if="channelsForNode(node).length > 1" class="pn-channel-summary">
+                    <button type="button" class="pn-tpl-btn" @click="openChannelEditor(node)">{{ channelsForNode(node).length }} 个渠道 · 预计 {{ plannedChannelImages(channelsForNode(node)) }} 张 · 编辑渠道</button>
+                  </div>
                   <textarea
                     v-model="node.prompt"
                     class="pn-textarea"
@@ -391,23 +395,26 @@
                   <div class="pn-foot">
                     <div style="display:flex; align-items:center; gap:6px; min-width:0; flex:1">
                       <n-select
-                        v-if="(modelFromEntry(node.modelId)?.caps.maxCount || 1) > 1"
+                        v-if="channelsForNode(node).length <= 1 && (modelFromEntry(node.modelId)?.caps.maxCount || 1) > 1"
                         :value="nodeBatchCount(node)"
                         size="tiny"
                         style="width: 64px; flex-shrink:0"
                         :options="[1, 2, 3, 4].slice(0, modelFromEntry(node.modelId)?.caps.maxCount || 1).map((n) => ({ label: `${n}张`, value: n }))"
                         @update:value="(v: number) => setNodeBatchCount(node, v)"
                       />
-                      <span v-if="taskForNode(node)" class="pn-status">{{ taskStatusHint(taskForNode(node)!) }}</span>
+                      <button v-if="batchesForNode(node).length" type="button" class="pn-batch-open" :title="nodeBatchHint(node)" @click="openBatchTasks(node)">{{ nodeBatchHint(node) }}</button>
+                      <button v-else-if="node.pendingGenerationSubmissions?.length" type="button" class="pn-batch-open" @click="openBatchTasks(node)">{{ node.pendingGenerationSubmissions.length }} 次提交待确认</button>
+                      <span v-else-if="taskForNode(node)" class="pn-status">{{ taskStatusHint(taskForNode(node)!) }}</span>
                       <span v-else class="muted-3" style="font-size: 11px; white-space:nowrap">自动存本地 out/</span>
                     </div>
                     <n-button
                       size="tiny"
                       type="primary"
-                      :loading="taskForNode(node)?.status === 'running' || taskForNode(node)?.status === 'queued'"
+                      :loading="submittingNodes.has(node.id)"
+                      :disabled="submittingNodes.has(node.id)"
                       @click="generateFromNode(node)"
                     >
-                      <template #icon><Sparkles :size="12" /></template>生成
+                      <template #icon><Sparkles :size="12" /></template>{{ submittingNodes.has(node.id) ? '提交中' : '生成' }}
                     </n-button>
                   </div>
                 </div>
@@ -838,12 +845,39 @@
       @update:image-id="(id) => detailId = id"
       @deleted="() => loadAssets(false)"
     />
+    <n-modal v-model:show="showChannelEditor" preset="card" title="生图渠道" style="width:min(780px,94vw)">
+      <GenerationChannels v-if="channelEditorTarget" v-model="channelEditorValue" :models="studio.models" :providers="studio.providers" :refs="refsForNode(channelEditorTarget)" :negative-prompt="channelEditorTarget.negativePrompt || ''" :disabled="submittingNodes.has(channelEditorTarget.id)" />
+      <div class="canvas-modal-actions"><n-button @click="showChannelEditor = false">完成</n-button></div>
+    </n-modal>
+    <n-modal v-model:show="showBatchTasks" preset="card" title="节点生成任务" style="width:min(780px,94vw)">
+      <p v-if="nodeById(batchTasksNodeId)?.pendingGenerationSubmissions?.length" class="muted-3">还有 {{ nodeById(batchTasksNodeId)?.pendingGenerationSubmissions?.length }} 次提交待确认，结果位置已预留。再次生成相同内容会恢复原提交，不重复创建任务。</p>
+      <div v-for="pending in nodeById(batchTasksNodeId)?.pendingGenerationSubmissions || []" :key="pending.submissionKey" class="canvas-retry-row">
+        <span class="muted-3">{{ pending.createdAt }} · 待确认</span>
+        <n-button size="tiny" :disabled="submittingNodes.has(batchTasksNodeId) || !pending.body" @click="restorePendingSubmission(pending.submissionKey)">恢复这次提交</n-button>
+      </div>
+      <div v-if="!taskModalBatches.length" class="muted-3">此节点暂无生成批次。</div>
+      <section v-for="batch in taskModalBatches" :key="batch.id" class="canvas-batch-card">
+        <div class="canvas-batch-head"><b>{{ canvasBatchSummary(batch).message }}</b><n-button v-if="canvasBatchSummary(batch).active && !batch.id.startsWith('legacy_')" size="tiny" :disabled="batchActions.has(batch.id)" @click="cancelBatch(batch)">取消本批</n-button></div>
+        <div v-for="item in batch.items" :key="item.channelId" class="canvas-batch-channel">
+          <div><strong>{{ item.input.providerName || item.input.providerId }} / {{ item.input.modelName }}</strong><span class="muted-3"> · {{ taskStatusHint(item.task) }} · 第 {{ item.attempt }} 次</span></div>
+          <p v-if="item.task?.error" class="canvas-batch-error">{{ item.task.error }}</p>
+          <div class="canvas-retry-row">
+            <n-button v-if="item.task && ['queued','running','paused'].includes(item.task.status)" size="tiny" :disabled="batchActions.has(item.taskId)" @click="cancelChannel(batch, item)">取消渠道</n-button>
+            <template v-if="item.task && ['failed','canceled'].includes(item.task.status) && !batch.id.startsWith('legacy_')">
+              <n-select size="small" :value="retryEntries[`${batch.id}:${item.channelId}`] || `${item.input.modelId}::${item.input.providerId}::${item.input.endpointId}`" :options="retryChannelOptions(item)" placeholder="重试供应商" @update:value="(value: string) => retryEntries[`${batch.id}:${item.channelId}`] = value" />
+              <n-button size="tiny" :disabled="batchActions.has(item.taskId)" @click="retryChannel(batch, item)">重试此渠道</n-button>
+            </template>
+            <span v-if="item.history.length" class="muted-3">保留 {{ item.history.length }} 次历史尝试</span>
+          </div>
+        </div>
+      </section>
+    </n-modal>
     <ReferencePickerModal v-model:show="showReferencePicker" :max="20" @select="addReferenceNodes" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
@@ -860,6 +894,9 @@ import type {
 } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
+import GenerationChannels from '@/components/GenerationChannels.vue';
+import { channelFromEntry, channelEntryOptions, plannedChannelImages, newSubmissionKey, syncBatchTasks, validateGenerationChannel, type GenerationChannel, type GenerationBatch, type GenerationBatchItem } from '@/generation-channels';
+import { canvasBatchSummary, recoverCanvasBatch, reserveCanvasBatchLayout, legacyCanvasBatch } from '@/canvas-batches';
 import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
 
 defineOptions({ name: 'CanvasView' });
@@ -902,10 +939,35 @@ const uploadRef = ref<HTMLInputElement | null>(null);
 const importRef = ref<HTMLInputElement | null>(null);
 const canvases = ref<CanvasRecord[]>([]);
 const activeCanvasId = ref('');
+let loadedCanvasId = '';
 const saving = ref(false);
 
 const viewport = ref({ x: 80, y: 80, zoom: 1 });
 const nodes = ref<CanvasNode[]>([]);
+const batchRecords = ref<Record<string, GenerationBatch>>({});
+const submittingNodes = ref<Set<string>>(new Set());
+const batchActions = ref<Set<string>>(new Set());
+const retryEntries = ref<Record<string, string>>({});
+const pendingBatchRequests = new Map<string, { fingerprint: string; body: Record<string, unknown> }>();
+const loadingBatches = new Map<string, Promise<void>>();
+const showChannelEditor = ref(false);
+const channelEditorNodeId = ref('');
+const showBatchTasks = ref(false);
+const batchTasksNodeId = ref('');
+const channelEditorTarget = computed(() => nodeById(channelEditorNodeId.value));
+const channelEditorValue = computed<GenerationChannel[]>({
+  get: () => channelEditorTarget.value ? channelsForNode(channelEditorTarget.value) : [],
+  set: channels => {
+    const node = channelEditorTarget.value; if (!node) return;
+    node.channels = channels;
+    const primary = channels[0];
+    if (primary) { node.modelId = `${primary.modelId}::${primary.providerId}::${primary.endpointId || ''}`; node.params = { ...primary.params }; node.size = primary.params.size || ''; node.batchCount = primary.params.n ?? 1; }
+    commitHistory();
+  },
+});
+const taskModalBatches = computed(() => {
+  const node = nodeById(batchTasksNodeId.value); return node ? batchesForNode(node).slice().reverse() : [];
+});
 const groups = ref<CanvasGroup[]>([]);
 const edges = ref<CanvasEdge[]>([]);
 const edgeMeta = ref<Record<string, CanvasEdgeMeta>>({});
@@ -1249,6 +1311,7 @@ function sendToBack(node: CanvasNode) {
 }
 
 function isNodeGenerating(node: CanvasNode) {
+  if (batchesForNode(node).some(batch => canvasBatchSummary(batch).active > 0)) return true;
   const t = taskForNode(node);
   return t?.status === 'running' || t?.status === 'queued';
 }
@@ -1467,22 +1530,11 @@ const stageBgStyle = computed(() => {
 
 /** 按供应商分组的模型选项 */
 const providerGroupedModelOptions = computed(() => {
-  const res: any[] = [];
-  for (const p of studio.providers) {
-    if (!p.enabled) continue;
-    const children: any[] = [];
-    for (const m of studio.models) {
-      if (!m.enabled) continue;
-      if (!m.endpoints.some((e) => e.enabled && e.providerId === p.id)) continue;
-      children.push({ label: m.name, value: `${m.id}::${p.id}` });
-    }
-    if (children.length) res.push({ type: 'group', label: `${p.name}${p.options.type === 'comfyui' || p.hasKey ? '' : '（未配密钥）'}`, key: p.id, children });
-  }
-  return res;
+  return channelEntryOptions(studio.models, studio.providers);
 });
 
 function defaultModelEntry() {
-  return providerGroupedModelOptions.value[0]?.children?.[0]?.value || '';
+  return providerGroupedModelOptions.value.flatMap(group => group.children).find(entry => !entry.disabled)?.value || providerGroupedModelOptions.value[0]?.children?.[0]?.value || '';
 }
 
 function modelFromEntry(entry?: string) {
@@ -1497,8 +1549,8 @@ function isComfyEntry(entry?: string) {
 
 function comfyDefaultsFor(entry?: string) {
   const model = modelFromEntry(entry);
-  const [, providerId] = (entry || '').split('::');
-  const upstreamModel = model?.endpoints.find((endpoint) => endpoint.enabled && endpoint.providerId === providerId)?.upstreamModel;
+  const [, providerId, endpointId] = (entry || '').split('::');
+  const upstreamModel = model?.endpoints.find((endpoint) => endpoint.enabled && endpoint.providerId === providerId && (!endpointId || endpoint.id === endpointId))?.upstreamModel;
   return getComfyResolutionDefaults(model?.caps, upstreamModel || model?.id);
 }
 
@@ -1588,11 +1640,11 @@ function onPromptNodeModelChange(node: CanvasNode) {
 }
 
 function nodeBatchCount(node: CanvasNode) {
-  return Number((node as any).batchCount) || 1;
+  return Number(node.batchCount ?? node.params?.n) || 1;
 }
 
 function setNodeBatchCount(node: CanvasNode, n: number) {
-  (node as any).batchCount = n;
+  node.batchCount = n;
   commitHistory();
 }
 
@@ -3204,6 +3256,10 @@ function duplicateSelected() {
 
 function deleteNodes(ids: string[]) {
   const set = new Set(ids);
+  for (const removed of nodes.value.filter(node => set.has(node.id) && node.imageId && node.generationBatchId)) {
+    const source = nodes.value.find(node => node.type === 'prompt' && node.generationBatchIds?.includes(removed.generationBatchId!));
+    if (source && removed.imageId) source.generationDismissedImageIds = [...new Set([...(source.generationDismissedImageIds || []), removed.imageId])];
+  }
   nodes.value = nodes.value.filter((n) => !set.has(n.id));
   edges.value = edges.value.filter((e) => !set.has(e.from) && !set.has(e.to));
   for (const n of nodes.value) {
@@ -3229,64 +3285,173 @@ function taskForNode(node: CanvasNode): TaskItem | undefined {
   return studio.tasks.find((t) => t.id === node.taskId);
 }
 
-function taskStatusHint(t: TaskItem) {
+function taskStatusHint(t?: TaskItem | null) {
+  if (!t) return '任务记录缺失';
   if (t.status === 'queued') return '排队中…';
   if (t.status === 'running') return '生成中…';
   if (t.status === 'succeeded') return `完成 (${t.images.length} 张)`;
   if (t.status === 'failed') return `失败：${t.error}`;
+  if (t.status === 'paused') return '已暂停';
+  if (t.status === 'canceled') return '已取消';
   return t.status;
 }
 
-async function generateFromNode(node: CanvasNode) {
-  const m = modelFromEntry(node.modelId);
-  if (!m) return msg.warning('请选择模型');
-  if (!node.prompt?.trim()) return msg.warning('请输入提示词');
-  const [, pid] = (node.modelId || '').split('::');
-  const provider = pid ? studio.providerMap.get(pid) : null;
-  if (!provider?.enabled || (!provider.hasKey && provider.options.type !== 'comfyui')) return msg.warning('所选供应商不可用，请检查启用状态与配置');
-  const refs: RefItem[] = (node.refNodeIds || [])
+function refsForNode(node: CanvasNode): RefItem[] {
+  return (node.refNodeIds || [])
     .map((id) => nodeById(id))
     .filter((n): n is CanvasNode => Boolean(n && n.type === 'image' && (n.file || n.url)))
     .map((n) => ({
       kind: n.refKind || (n.imageId ? 'image' : 'ref'),
+      assetId: n.referenceAssetId,
       file: n.file,
       url: n.url || '',
       name: n.title || n.file,
     }));
-  if (m.caps.requireRefs && !refs.length) return msg.warning('图像编辑需要连接至少一张参考图');
-  if (refs.length && !m.caps.edit) return msg.warning('该模型仅支持文生图，请移除参考图连接或选择编辑模型');
-  if (refs.length > (m.caps.maxRefs || 6)) return msg.warning(`该模型最多支持 ${m.caps.maxRefs || 6} 张参考图，请移除多余连接`);
-  const params = { ...node.params, n: Math.min(nodeBatchCount(node), m.caps.maxCount || 1) };
+}
+
+function channelsForNode(node: CanvasNode): GenerationChannel[] {
+  if (node.channels && node.channels.length > 1) return node.channels;
+  const params = { ...node.params, n: nodeBatchCount(node) };
   if (isComfyEntry(node.modelId)) {
     const megapixels = nodeMegapixels(node);
-    if (megapixels === null || !Number.isFinite(megapixels) || megapixels < 0.1 || megapixels > 16) {
-      return msg.warning('请填写 0.1 到 16 之间的百万像素值');
-    }
     Object.assign(params, comfyResolutionFor(node), { megapixels });
     delete params.size;
-    node.params = { ...params };
-    node.size = '';
   } else {
     params.size = node.size || node.params?.size || undefined;
     delete params.aspectRatio;
     delete params.megapixels;
   }
+  const primary = channelFromEntry(node.modelId || '', studio.models, studio.providers, params, node.channels?.[0]?.id || `${node.id}_primary`);
+  primary.promptOnly = Boolean(node.channels?.[0]?.promptOnly);
+  if (isComfyEntry(node.modelId) && nodeMegapixels(node) === null) delete primary.params.megapixels;
+  return [primary];
+}
+
+function openChannelEditor(node: CanvasNode) { channelEditorNodeId.value = node.id; showChannelEditor.value = true; }
+function batchesForNode(node: CanvasNode) { return (node.generationBatchIds || []).map(id => batchRecords.value[id]).filter((batch): batch is GenerationBatch => Boolean(batch && batch.input.meta?.canvasId === loadedCanvasId && batch.input.meta?.promptNodeId === node.id)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)); }
+function nodeBatchHint(node: CanvasNode) {
+  const batches = batchesForNode(node); const latest = batches[batches.length - 1];
+  if (!latest) return '查看生成任务';
+  const activeOthers = batches.slice(0, -1).filter(batch => canvasBatchSummary(batch).active).length;
+  const unknown = node.pendingGenerationSubmissions?.length || 0;
+  return canvasBatchSummary(latest).message + (activeOthers ? ` · 另有 ${activeOthers} 批执行中` : '') + (unknown ? ` · ${unknown} 次待确认` : '');
+}
+function openBatchTasks(node: CanvasNode) { batchTasksNodeId.value = node.id; showBatchTasks.value = true; void recoverCanvasBatches(loadedCanvasId); }
+function currentCanvasData(): CanvasData { return { viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value }; }
+function applyBatch(batch: GenerationBatch, persist = true) {
+  const recovered = recoverCanvasBatch(loadedCanvasId, currentCanvasData(), batch);
+  if (recovered.changed) { nodes.value = recovered.data.nodes; edges.value = recovered.data.edges || []; if (persist) commitHistory(); }
+  return recovered.changed;
+}
+function rememberBatch(batch: GenerationBatch) {
+  const fresh = syncBatchTasks(batch, studio.tasks);
+  batchRecords.value = { ...batchRecords.value, [batch.id]: fresh };
+  const sourceId = String(batch.input.meta?.promptNodeId || '');
+  const pending = pendingBatchRequests.get(sourceId);
+  if (pending?.body.submissionKey === batch.submissionKey) pendingBatchRequests.delete(sourceId);
+  return fresh;
+}
+async function attachBatch(batch: GenerationBatch) {
+  const fresh = rememberBatch(batch); const canvasId = String(batch.input.meta?.canvasId || '');
+  if (!canvasId) return;
+  if (loadedCanvasId === canvasId) { applyBatch(fresh); return; }
   try {
-    const r = await post('/api/tasks', {
-      modelId: m.id,
-      providerId: pid || null,
-      prompt: node.prompt.trim(),
-      negativePrompt: m.caps.negativePrompt && node.negativePrompt ? node.negativePrompt.trim() : '',
-      params,
-      refs,
-      source: 'canvas',
-      meta: { canvasId: activeCanvasId.value, promptNodeId: node.id },
-    });
-    node.taskId = r.item.id;
+    const result = await get<{ item: { data: CanvasData } }>(`/api/canvases/${encodeURIComponent(canvasId)}`);
+    if (loadedCanvasId === canvasId) { applyBatch(fresh); return; }
+    const recovered = recoverCanvasBatch(canvasId, result.item.data, fresh);
+    if (recovered.changed) await persistCanvasSnapshot(canvasId, recovered.data);
+  } catch { /* A deleted source canvas does not cancel successful generation or recreate nodes. */ }
+}
+async function fetchBatch(id: string) {
+  if (loadingBatches.has(id)) return loadingBatches.get(id)!;
+  const promise = (async () => { try { const result = await get<{ item: GenerationBatch }>(`/api/task-batches/${encodeURIComponent(id)}`); await attachBatch(result.item); } catch { /* Imported canvases may refer to unavailable task history. */ } finally { loadingBatches.delete(id); } })();
+  loadingBatches.set(id, promise); return promise;
+}
+async function recoverCanvasBatches(canvasId: string) {
+  if (!canvasId) return;
+  const sequence = canvasLoadSeq;
+  try {
+    const result = await get<{ items: GenerationBatch[] }>(`/api/task-batches?canvasId=${encodeURIComponent(canvasId)}&limit=500`);
+    if (loadedCanvasId !== canvasId || sequence !== canvasLoadSeq) return;
+    let changed = false;
+    for (const batch of result.items || []) changed = applyBatch(rememberBatch(batch), false) || changed;
+    if (changed) commitHistory();
+    const missing = new Set(nodes.value.flatMap(node => node.generationBatchIds || []).filter(id => !batchRecords.value[id]));
+    await Promise.all([...missing].filter(id => !id.startsWith('legacy_')).map(fetchBatch));
+    const legacyIds = new Map<string, string>();
+    for (const node of nodes.value.filter(node => node.type === 'prompt')) {
+      if (node.taskId) legacyIds.set(node.taskId, node.id);
+      for (const batchId of node.generationBatchIds || []) if (batchId.startsWith('legacy_')) legacyIds.set(batchId.slice(7), node.id);
+    }
+    await Promise.all([...legacyIds].map(async ([taskId, nodeId]) => {
+      try { const task = studio.tasks.find(item => item.id === taskId) || (await get<{ item: TaskItem }>(`/api/tasks/${encodeURIComponent(taskId)}`)).item;
+        if (loadedCanvasId !== canvasId || sequence !== canvasLoadSeq) return;
+        const node = nodeById(nodeId); if (node) applyBatch(rememberBatch(legacyCanvasBatch(canvasId, node, task)));
+      } catch { /* Legacy task history is not part of old data transfer packages. */ }
+    }));
+  } catch (error: any) { if (canvasActive && loadedCanvasId === canvasId) msg.warning(error.message || '生成任务暂未恢复，可稍后重新查看任务'); }
+}
+function markBatchAction(id: string, active: boolean) { const next = new Set(batchActions.value); if (active) next.add(id); else next.delete(id); batchActions.value = next; }
+function retryChannelOptions(item: GenerationBatchItem) { return channelEntryOptions(studio.models.filter(model => model.id === item.input.modelId), studio.providers); }
+async function cancelBatch(batch: GenerationBatch) {
+  markBatchAction(batch.id, true);
+  try { const result = await post<{ item: GenerationBatch }>(`/api/task-batches/${batch.id}/cancel`); await attachBatch(result.item); } catch (error: any) { msg.error(error.message || '取消失败'); } finally { markBatchAction(batch.id, false); }
+}
+async function cancelChannel(batch: GenerationBatch, item: GenerationBatchItem) {
+  markBatchAction(item.taskId, true);
+  try { await post(`/api/tasks/${item.taskId}/cancel`); if (!batch.id.startsWith('legacy_')) await fetchBatch(batch.id); } catch (error: any) { msg.error(error.message || '取消失败'); } finally { markBatchAction(item.taskId, false); }
+}
+async function retryChannel(batch: GenerationBatch, item: GenerationBatchItem) {
+  markBatchAction(item.taskId, true);
+  try {
+    const entry = retryEntries.value[`${batch.id}:${item.channelId}`] || `${item.input.modelId}::${item.input.providerId}::${item.input.endpointId}`;
+    const [modelId, providerId, endpointId] = entry.split('::');
+    const result = await post<{ item: GenerationBatch }>(`/api/task-batches/${batch.id}/channels/${encodeURIComponent(item.channelId)}/retry`, { modelId, providerId, endpointId, params: item.input.params });
+    await attachBatch(result.item);
+  } catch (error: any) { msg.error(error.message || '重试失败'); } finally { markBatchAction(item.taskId, false); }
+}
+async function restorePendingSubmission(submissionKey: string) {
+  const node = nodeById(batchTasksNodeId.value); const pending = node?.pendingGenerationSubmissions?.find(item => item.submissionKey === submissionKey);
+  if (!node || !pending?.body || submittingNodes.value.has(node.id)) return;
+  const meta = pending.body.meta as Record<string, unknown> | undefined;
+  if (meta?.canvasId !== loadedCanvasId || meta.promptNodeId !== node.id) return msg.warning('此提交来自其他画布，原有结果仍保留在图库');
+  submittingNodes.value = new Set([...submittingNodes.value, node.id]);
+  try { const result = await post<{ item: GenerationBatch }>('/api/task-batches', pending.body); await attachBatch(result.item); msg.success('已恢复该次提交'); }
+  catch (error: any) { msg.error(error.message || '恢复提交失败，已保留原请求与预留位置'); }
+  finally { const next = new Set(submittingNodes.value); next.delete(node.id); submittingNodes.value = next; }
+}
+
+async function generateFromNode(node: CanvasNode) {
+  if (submittingNodes.value.has(node.id)) return;
+  if (!node.prompt?.trim()) return msg.warning('请输入提示词');
+  const canvasId = loadedCanvasId; if (!canvasId) return msg.warning('请先打开画布');
+  const channels = JSON.parse(JSON.stringify(channelsForNode(node))) as GenerationChannel[];
+  const refs = refsForNode(node);
+  for (const [index, channel] of channels.entries()) { const errors = validateGenerationChannel(channel, studio.models, studio.providers, refs); if (errors.length) { openChannelEditor(node); return msg.warning(`渠道 ${index + 1}：${errors.join('；')}`); } }
+  const fingerprint = JSON.stringify({ canvasId, nodeId: node.id, prompt: node.prompt.trim(), negativePrompt: node.negativePrompt || '', channels, refs });
+  let pending = pendingBatchRequests.get(node.id);
+  if (!pending || pending.fingerprint !== fingerprint) {
+    const saved = node.pendingGenerationSubmissions?.find(item => item.fingerprint === fingerprint && item.body);
+    pending = saved?.body ? { fingerprint, body: saved.body } : { fingerprint, body: { submissionKey: newSubmissionKey(), prompt: node.prompt.trim(), negativePrompt: node.negativePrompt || '', channels, refs, source: 'canvas', meta: { canvasId, promptNodeId: node.id, canvasBatchLayout: reserveCanvasBatchLayout(node, channels) } } };
+    pendingBatchRequests.set(node.id, pending);
+  }
+  const pendingKey = pending.body.submissionKey;
+  if (!node.pendingGenerationSubmissions?.some(item => item.submissionKey === pendingKey)) {
+    const layout = (pending.body.meta as Record<string, unknown>).canvasBatchLayout as Omit<import('@/types').CanvasBatchLayout, 'batchId'>;
+    node.pendingGenerationSubmissions = [...(node.pendingGenerationSubmissions || []), { submissionKey: String(pendingKey), fingerprint, layout, body: JSON.parse(JSON.stringify(pending.body)), createdAt: new Date().toISOString() }];
+  }
+  submittingNodes.value = new Set([...submittingNodes.value, node.id]);
+  try {
     scheduleSave();
-    msg.success('已提交生成，结果将自动落到节点右侧并存本地 out/');
+    await flushCanvasSave();
+    const result = await post<{ item: GenerationBatch; reused: boolean }>('/api/task-batches', pending.body);
+    if (pendingBatchRequests.get(node.id)?.body.submissionKey === pendingKey) pendingBatchRequests.delete(node.id);
+    await attachBatch(result.item);
+    msg.success(`${result.reused ? '已恢复' : '已提交'} ${channels.length} 个渠道任务，可继续编辑或生成其他批次`);
   } catch (err: any) {
-    msg.error(err.message || '生成失败');
+    msg.error(err.message || '提交失败，可重试恢复原批次');
+  } finally {
+    const next = new Set(submittingNodes.value); next.delete(node.id); submittingNodes.value = next;
   }
 }
 
@@ -3294,6 +3459,22 @@ function openNodeDetail(id: number) {
   detailId.value = id;
   detailVisible.value = true;
 }
+
+watch(() => studio.tasks, tasks => {
+  if (!canvasActive || !loadedCanvasId) return;
+  let changed = false;
+  for (const batch of Object.values(batchRecords.value)) {
+    if (batch.input.meta?.canvasId !== loadedCanvasId) continue;
+    const fresh = syncBatchTasks(batch, tasks);
+    batchRecords.value[batch.id] = fresh;
+    changed = applyBatch(fresh, false) || changed;
+  }
+  if (changed) commitHistory();
+  for (const task of tasks) {
+    if (task.meta?.canvasId !== loadedCanvasId || !task.meta.batchId || batchRecords.value[String(task.meta.batchId)]) continue;
+    void fetchBatch(String(task.meta.batchId));
+  }
+}, { deep: true });
 
 /* 首次进入或手动导入最近作品排布 */
 function seedStarterBoard(force = false) {
@@ -3361,19 +3542,32 @@ function seedStarterBoard(force = false) {
 
 /* 画布持久化 */
 let saveTimer: any = null;
+let pendingCanvasSave: { id: string; data: CanvasData } | null = null;
+let canvasDataVersion = 0;
+const canvasSaveChains = new Map<string, Promise<void>>();
+function persistCanvasSnapshot(canvasId: string, data: CanvasData) {
+  const version = canvasDataVersion;
+  const snapshot = JSON.parse(JSON.stringify(data)) as CanvasData;
+  const previous = canvasSaveChains.get(canvasId) || Promise.resolve();
+  const promise = previous.catch(() => {}).then(async () => { if (version !== canvasDataVersion) return; await put(`/api/canvases/${encodeURIComponent(canvasId)}`, { data: snapshot }); });
+  canvasSaveChains.set(canvasId, promise);
+  const cleanup = () => { if (canvasSaveChains.get(canvasId) === promise) canvasSaveChains.delete(canvasId); };
+  void promise.then(cleanup, cleanup);
+  return promise;
+}
+async function flushCanvasSave() {
+  clearTimeout(saveTimer);
+  const pending = pendingCanvasSave; pendingCanvasSave = null;
+  if (!pending) return;
+  try { await persistCanvasSnapshot(pending.id, pending.data); }
+  finally { saving.value = Boolean(pendingCanvasSave || canvasSaveChains.size); }
+}
 function scheduleSave() {
-  if (!activeCanvasId.value || canvasDirtyWhileAway || canvasReloading) return;
+  if (!loadedCanvasId || canvasDirtyWhileAway || canvasReloading) return;
   saving.value = true;
   clearTimeout(saveTimer);
-  const canvasId = activeCanvasId.value;
-  const data: CanvasData = { viewport: viewport.value, nodes: nodes.value, groups: groups.value, edges: edges.value, edgeMeta: edgeMeta.value };
-  saveTimer = setTimeout(async () => {
-    try {
-      await put(`/api/canvases/${canvasId}`, { data });
-    } catch { /* ignore */ } finally {
-      saving.value = false;
-    }
-  }, 420);
+  pendingCanvasSave = { id: loadedCanvasId, data: JSON.parse(JSON.stringify(currentCanvasData())) as CanvasData };
+  saveTimer = setTimeout(() => { void flushCanvasSave().catch(error => msg.error(error.message || '画布保存失败，请稍后重试')); }, 420);
 }
 
 function debouncedLoadAssets() {
@@ -3436,13 +3630,19 @@ async function loadCanvasList() {
 
 async function switchCanvas(id: string) {
   const seq = ++canvasLoadSeq;
-  saving.value = false;
+  showChannelEditor.value = false; showBatchTasks.value = false;
+  try { await flushCanvasSave(); } catch (error: any) { if (seq === canvasLoadSeq) activeCanvasId.value = loadedCanvasId; msg.error(error.message || '切换前保存失败，请稍后重试'); return; }
   activeCanvasId.value = id;
   const r = await get(`/api/canvases/${id}`);
   if (seq !== canvasLoadSeq || activeCanvasId.value !== id) return;
+  loadedCanvasId = id;
   const d: CanvasData = r.item?.data || { viewport: { x: 80, y: 80, zoom: 1 }, nodes: [], groups: [], edges: [], edgeMeta: {} };
   viewport.value = d.viewport || { x: 80, y: 80, zoom: 1 };
   nodes.value = d.nodes || [];
+  for (const node of nodes.value.filter(item => item.type === 'prompt' && item.modelId && item.modelId.split('::').length < 3)) {
+    const channel = channelFromEntry(node.modelId || '', studio.models, studio.providers);
+    if (channel.endpointId) node.modelId = `${channel.modelId}::${channel.providerId}::${channel.endpointId}`;
+  }
   groups.value = d.groups || [];
   edges.value = d.edges || [];
   edgeMeta.value = d.edgeMeta && typeof d.edgeMeta === 'object' ? d.edgeMeta : {};
@@ -3451,6 +3651,8 @@ async function switchCanvas(id: string) {
   selectedEdgeId.value = null;
   closeWireDropMenu();
   resetHistory();
+
+  void recoverCanvasBatches(id);
 
   if (id === 'canvas_default' && !nodes.value.length && !groups.value.length) {
     seedStarterBoard(false);
@@ -3505,6 +3707,7 @@ function deleteCurrentCanvas() {
     negativeText: '取消',
     onPositiveClick: async () => {
       await del(`/api/canvases/${activeCanvasId.value}`);
+      clearTimeout(saveTimer); pendingCanvasSave = null; loadedCanvasId = '';
       activeCanvasId.value = '';
       await loadCanvasList();
     },
@@ -3545,6 +3748,8 @@ onMounted(async () => {
   offDataImport = studio.onDataImported((type) => {
     if (type !== 'images' && type !== 'canvases') return;
     clearTimeout(saveTimer);
+    canvasDataVersion += 1;
+    pendingCanvasSave = null;
     saving.value = false;
     canvasLoadSeq += 1;
     canvasDirtyWhileAway = true;
@@ -3558,42 +3763,13 @@ onMounted(async () => {
   await loadAssets();
   await loadCanvasList();
   absorbPendingImages();
-  offImg = studio.onImagesCreated(async ({ ids, meta }) => {
+  offImg = studio.onImagesCreated(async ({ taskId, meta }) => {
     if (canvasActive) loadAssets(false);
     else assetsDirtyWhileAway = true;
-    if (!meta?.promptNodeId || meta.canvasId !== activeCanvasId.value) return;
-    const pnode = nodeById(meta.promptNodeId);
-    if (!pnode) return;
-    for (let i = 0; i < ids.length; i += 1) {
-      try {
-        const r = await get(`/api/images/${ids[i]}`);
-        const img = r.item as ImageItem;
-        const ratio = img.width && img.height ? img.width / img.height : 1;
-        const w = 250;
-        const h = Math.max(140, Math.min(400, Math.round(w / ratio)));
-        const newId = nid('gen_');
-        nodes.value.push({
-          id: newId,
-          type: 'image',
-          x: Math.round(pnode.x + pnode.w + 90),
-          y: Math.round(pnode.y + i * (h + 24)),
-          w,
-          h,
-          z: maxZ() + 1,
-          imageId: img.id,
-          file: img.file,
-          url: img.url,
-          thumb: `${img.thumb}?w=512`,
-          refKind: 'image',
-          title: img.prompt.slice(0, 26) || img.file,
-          prompt: img.prompt,
-          params: img.params ? JSON.parse(JSON.stringify(img.params)) : pnode.params ? JSON.parse(JSON.stringify(pnode.params)) : undefined,
-          model: img.model,
-        });
-        edges.value.push({ id: nid('e_'), from: pnode.id, to: newId });
-      } catch { /* ignore */ }
-    }
-    commitHistory();
+    if (!canvasActive || !meta?.promptNodeId || meta.canvasId !== loadedCanvasId) return;
+    if (meta.batchId) { await fetchBatch(String(meta.batchId)); return; }
+    const pnode = nodeById(meta.promptNodeId); if (!pnode) return;
+    try { const result = await get<{ item: TaskItem }>(`/api/tasks/${encodeURIComponent(taskId)}`); if (meta.canvasId === loadedCanvasId && nodeById(pnode.id)) await attachBatch(legacyCanvasBatch(loadedCanvasId, pnode, result.item)); } catch { /* Keep the original gallery result even when task history was cleared. */ }
   });
 });
 
@@ -3602,6 +3778,7 @@ onActivated(async () => {
   if (canvasDirtyWhileAway) await reloadImportedCanvas();
   if (!canvasActive || canvasDirtyWhileAway) return;
   absorbPendingImages();
+  await recoverCanvasBatches(loadedCanvasId);
   if (assetsDirtyWhileAway) {
     assetsDirtyWhileAway = false;
     loadAssets(false);
@@ -3610,12 +3787,13 @@ onActivated(async () => {
 
 onDeactivated(() => {
   canvasActive = false;
+  void flushCanvasSave().catch(() => {});
 });
 
 onUnmounted(() => {
   offImg?.();
   offDataImport?.();
-  clearTimeout(saveTimer);
+  void flushCanvasSave().catch(() => {});
   clearTimeout(assetSearchTimer);
 });
 </script>
@@ -4379,6 +4557,16 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.pn-batch-open { background: none; border: 0; padding: 0; color: var(--pc-primary); cursor: pointer; font: inherit; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.pn-channel-summary { flex-shrink: 0; }
+.canvas-modal-actions { display: flex; justify-content: flex-end; margin-top: 18px; }
+.canvas-batch-card { border: 1px solid var(--pc-border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+.canvas-batch-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; font-size: 13px; margin-bottom: 10px; }
+.canvas-batch-channel { padding: 10px 0; border-top: 1px solid var(--pc-border); font-size: 12px; }
+.canvas-batch-error { color: var(--pc-danger, #d64e5a); margin: 8px 0; overflow-wrap: anywhere; }
+.canvas-retry-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.canvas-retry-row :deep(.n-select) { width: min(360px, 100%); }
 
 .resize-handle {
   position: absolute;

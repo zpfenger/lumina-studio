@@ -74,3 +74,25 @@ test('image packages include standalone reference assets, favorite flags and ind
   const imported=target.library.get(asset.id)!; assert.ok(imported.favorite); assert.deepEqual(imported.tags,['人物']); assert.equal(imported.missing,false); assert.deepEqual(fs.readFileSync(path.join(target.dirs.refs,imported.file)),PNG);
   assert.equal(targetTransfer.preview('images',zip).duplicates,1);
 });
+
+test('batch tasks and result images retain one reference use after repeated backfill and missing task recovery', t => {
+  const { db, library } = setup(t); const asset = library.registerBuffer(PNG);
+  const refs = JSON.stringify([library.toRef(asset)]);
+  for (const [index, taskId] of ['task-a', 'task-b'].entries()) {
+    db.prepare('INSERT INTO tasks VALUES (?,?,?,?)').run(taskId, refs, JSON.stringify({ batchId: 'batch-shared' }), '2026-01-01');
+    db.prepare('INSERT INTO images(id,file,refs,task_id,created_at) VALUES (?,?,?,?,?)').run(index + 1, `result-${index}.png`, refs, taskId, '2026-01-01');
+  }
+  library.recordUsage([library.toRef(asset)], 'batch-shared', 'task-a');
+  library.backfill(); library.backfill(); assert.equal(library.get(asset.id)!.useCount, 1);
+  assert.deepEqual(library.history(asset.id).map(row => row.usageKey), ['batch-shared']);
+  // Repair the duplicate legacy per-task keys that older backfill logic could create.
+  library.recordUsage([library.toRef(asset)], 'task-a', 'task-a');
+  library.backfill(); assert.equal(library.get(asset.id)!.useCount, 1);
+  db.exec("DELETE FROM tasks WHERE id='task-a'");
+  library.backfill(); assert.equal(library.get(asset.id)!.useCount, 1);
+  // A second channel may not be the task_id retained by the deduplicated usage row.
+  db.exec('CREATE TABLE generation_batch_items(batch_id TEXT,task_id TEXT)');
+  db.prepare('INSERT INTO generation_batch_items VALUES (?,?)').run('batch-shared', 'task-b');
+  db.exec("DELETE FROM tasks WHERE id='task-b'");
+  library.backfill(); library.backfill(); assert.equal(library.get(asset.id)!.useCount, 1);
+});

@@ -155,8 +155,14 @@ export class ReferenceLibrary {
       const refs = parse<ReferenceInput[]>(row.refs, []); if (!Array.isArray(refs)) continue;
       const normalized: ReferenceInput[] = [];
       for (const ref of refs) { try { const next = this.normalize(ref, { allowMissing: true, allowDeleted: true }); normalized.push(next); indexed += 1; if (this.get(next.assetId!)?.missing) missing += 1; } catch { normalized.push(ref); } }
-      const meta = parse<Record<string, any>>(row.meta, {}); const key = String(meta.batchId || meta.generationBatchId || (table === 'tasks' ? row.id : row.task_id || `legacy-image:${row.id}`));
-      this.recordUsage(normalized, key, table === 'tasks' ? row.id : row.task_id || null, row.created_at);
+      const taskId = table === 'tasks' ? row.id : row.task_id || null;
+      const task = table === 'images' && taskId && exists('tasks') ? this.options.db.prepare('SELECT meta FROM tasks WHERE id=?').get(taskId) as { meta: string } | undefined : undefined;
+      const meta = parse<Record<string, any>>(table === 'tasks' ? row.meta : task?.meta, {});
+      const batch = taskId && exists('generation_batch_items') ? this.options.db.prepare('SELECT batch_id FROM generation_batch_items WHERE task_id=? LIMIT 1').get(taskId) as { batch_id: string } | undefined : undefined;
+      const previous = taskId ? this.options.db.prepare('SELECT usage_key FROM reference_usage WHERE task_id=? ORDER BY created_at LIMIT 1').get(taskId) as { usage_key: string } | undefined : undefined;
+      const key = String(meta.batchId || meta.generationBatchId || batch?.batch_id || previous?.usage_key || taskId || `legacy-image:${row.id}`);
+      if (taskId && key !== taskId) for (const ref of normalized) if (ref.assetId) this.options.db.prepare('DELETE FROM reference_usage WHERE usage_key=? AND asset_id=? AND task_id=?').run(taskId, ref.assetId, taskId);
+      this.recordUsage(normalized, key, taskId, row.created_at);
       this.options.db.prepare(`UPDATE ${table} SET refs=? WHERE id=?`).run(JSON.stringify(normalized), row.id);
     }
     if (exists('canvases')) for (const row of this.options.db.prepare('SELECT id,data FROM canvases').all() as any[]) {

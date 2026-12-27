@@ -1,6 +1,7 @@
 import { all, get, run, insert, update, parseJson, nowIso, uid } from './db.ts';
 import { queueSettings } from './settings.ts';
 import { references } from './reference-store.ts';
+import { detachTaskBatchMeta } from './task-batches.ts';
 import { broadcast } from './events.ts';
 import {
   getModel, getProvider, listProviders, runGeneration, GenError,
@@ -153,6 +154,12 @@ function emit(id: string) {
   if (r) broadcast('task', rowToTask(r, true, { includeResponse: false }));
 }
 
+/** Batch insertions publish only after their transaction commits. */
+export function publishTaskUpdates(ids: string[]) {
+  for (const id of ids) emit(id);
+  setImmediate(tick);
+}
+
 export function listTasks(statuses: string[] | null, limit = 300) {
   const rows = statuses?.length
     ? all(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT ?`, ...statuses, limit)
@@ -227,10 +234,10 @@ export function createTask(input: CreateTaskInput, options: { deferEvents?: bool
  * ------------------------------------------------------------------ */
 const busyCount = (pid: string) => [...running.values()].filter((v) => v.providerId === pid).length;
 
-function candidates(model: Model, forced: string | null): { ep: Endpoint; p: Provider }[] {
+function candidates(model: Model, forced: string | null, endpointId?: string): { ep: Endpoint; p: Provider }[] {
   const providers = new Map(listProviders().map((p) => [p.id, p]));
   return model.endpoints
-    .filter((e) => e.enabled && (!forced || e.providerId === forced))
+    .filter((e) => e.enabled && (!forced || e.providerId === forced) && (!endpointId || e.id === endpointId))
     .map((ep) => ({ ep, p: providers.get(ep.providerId)! }))
     .filter((x) => x.p && x.p.enabled && (x.p.options.type === 'comfyui' || x.p.apiKey))
     .sort((a, b) => a.ep.priority - b.ep.priority);
@@ -252,14 +259,16 @@ export function tick() {
         continue;
       }
       const snapshot = comfySnapshot(t);
-      const list = candidates(model, snapshot?.providerId || t.forced_provider);
+      const generation = parseJson<Record<string, any>>(t.meta, {}).generation;
+      const list = candidates(model, snapshot?.providerId || t.forced_provider, generation?.endpointId);
       if (!list.length) {
         finishFail(t.id, '该模型没有可用的供应商入口，请检查供应商启用状态、模型绑定及所需密钥（本地 ComfyUI 无需密钥）');
         continue;
       }
       const free = list.find((x) => busyCount(x.p.id) < Math.max(1, x.p.concurrency));
       if (!free) continue; // 都在忙，等下一轮
-      start(t, model, free.ep, free.p);
+      const effectiveModel = generation?.modelCaps ? { ...model, name: t.model_name || model.name, caps: generation.modelCaps as Model['caps'] } : model;
+      start(t, effectiveModel, free.ep, free.p);
     }
   } finally {
     ticking = false;
@@ -304,7 +313,8 @@ function start(t: any, model: Model, ep: Endpoint, p: Provider) {
 
   const params = parseJson<GenParams>(t.params, {});
   const refs = parseJson<RefItem[]>(t.refs, []);
-  const upstreamModel = snapshot?.upstreamModel || ep.upstreamModel || model.name;
+  const generation = parseJson<Record<string, any>>(t.meta, {}).generation;
+  const upstreamModel = snapshot?.upstreamModel || generation?.upstreamModel || ep.upstreamModel || model.name;
 
   (async () => {
     try {
@@ -441,13 +451,20 @@ export function resumeTask(id: string) {
   setImmediate(tick);
 }
 
-export function retryTask(id: string, providerId?: string | null) {
+export function retryTask(id: string, providerId?: string | null, options: { deferEvents?: boolean } = {}) {
   const r = get('SELECT * FROM tasks WHERE id = ?', id);
   if (!r) throw new Error('任务不存在');
   if (running.has(id)) throw new Error('任务仍在结束处理中，请稍后重试');
   if (!['failed', 'canceled', 'succeeded'].includes(r.status)) throw new Error('只有已结束的任务可以重试');
   if (r.status === 'succeeded') {
     // 成功的任务「再来一次」= 复制成新任务，保留原结果
+    const nextMeta = detachTaskBatchMeta(parseJson<Record<string, unknown>>(r.meta, {}));
+    if (providerId && providerId !== (r.forced_provider || r.provider_id)) {
+      const model = getModel(r.model_id);
+      const endpoint = model?.endpoints.filter(entry => entry.enabled && entry.providerId === providerId).sort((a, b) => a.priority - b.priority)[0];
+      if (!endpoint) throw new Error('该模型没有配置所选供应商的可用入口');
+      nextMeta.generation = { ...(nextMeta.generation as Record<string, unknown> || {}), endpointId: endpoint.id, upstreamModel: endpoint.upstreamModel || model?.name };
+    }
     return createTask({
       modelId: r.model_id,
       providerId: providerId === undefined ? r.forced_provider : providerId,
@@ -457,8 +474,8 @@ export function retryTask(id: string, providerId?: string | null) {
       refs: parseJson(r.refs, []),
       projectId: r.project_id,
       source: r.source,
-      meta: parseJson(r.meta, {}),
-    });
+      meta: nextMeta,
+    }, options);
   }
   const meta = parseJson<Record<string, unknown>>(r.meta, {});
   const snapshot = r.status === 'failed' ? comfySnapshot(r) : null;
@@ -475,6 +492,12 @@ export function retryTask(id: string, providerId?: string | null) {
   }
   if (resume) meta.comfyui = { ...snapshot!, request: latestRequest! };
   else delete meta.comfyui;
+  if (providerId && providerId !== (r.forced_provider || r.provider_id) && meta.generation) {
+    const model = getModel(r.model_id);
+    const endpoint = model?.endpoints.filter(entry => entry.enabled && entry.providerId === providerId).sort((a, b) => a.priority - b.priority)[0];
+    if (!endpoint) throw new Error('该模型没有配置所选供应商的可用入口');
+    meta.generation = { ...(meta.generation as Record<string, unknown>), endpointId: endpoint.id, upstreamModel: endpoint.upstreamModel || model?.name };
+  }
   update('tasks', id, {
     status: 'queued',
     error: resume ? '正在恢复原 ComfyUI 任务，仅查询已有结果，不重复提交' : '',
@@ -484,8 +507,7 @@ export function retryTask(id: string, providerId?: string | null) {
     meta,
     response: resume ? r.response : {},
   });
-  emit(id);
-  setImmediate(tick);
+  if (!options.deferEvents) { emit(id); setImmediate(tick); }
   return getTask(id);
 }
 
