@@ -378,14 +378,28 @@
                   <div v-if="channelsForNode(node).length > 1" class="pn-channel-summary">
                     <button type="button" class="pn-tpl-btn" @click="openChannelEditor(node)">{{ channelsForNode(node).length }} 个渠道 · 预计 {{ plannedChannelImages(channelsForNode(node)) }} 张 · 编辑渠道</button>
                   </div>
-                  <textarea
-                    v-model="node.prompt"
-                    class="pn-textarea"
-                    placeholder="输入提示词（Ctrl+Enter 生成），可从图片右侧圆点拖线连入参考图，右下角可拖拽调整节点大小…"
-                    @keydown.ctrl.enter.prevent="generateFromNode(node)"
-                    @keydown.meta.enter.prevent="generateFromNode(node)"
-                    @change="commitHistory()"
-                  />
+                  <div class="pn-prompt-area">
+                    <textarea
+                      v-model="node.prompt"
+                      class="pn-textarea"
+                      placeholder="输入提示词（Ctrl+Enter 生成），可从图片右侧圆点拖线连入参考图，右下角可拖拽调整节点大小…"
+                      @keydown.ctrl.enter.prevent="generateFromNode(node)"
+                      @keydown.meta.enter.prevent="generateFromNode(node)"
+                      @change="commitHistory()"
+                    />
+                    <button
+                      type="button"
+                      class="pn-inspire-btn"
+                      :class="{ 'is-busy': inspiringNodes.has(node.id) }"
+                      :disabled="inspiringNodes.has(node.id)"
+                      :title="inspiringNodes.has(node.id) ? '处理中…' : node.prompt?.trim() ? '优化当前提示词' : '随机填入模板灵感'"
+                      :aria-label="node.prompt?.trim() ? '灵感：优化当前提示词' : '灵感：随机填入模板'"
+                      @pointerdown.stop
+                      @click.stop="inspireNode(node)"
+                    >
+                      <Sparkles :size="13" />
+                    </button>
+                  </div>
                   <div v-if="node.refNodeIds?.length" class="pn-refs">
                     <div v-for="rid in node.refNodeIds" :key="rid" class="pn-ref-mini">
                       <img v-if="nodeById(rid)?.url" :src="nodeById(rid)?.thumb || nodeById(rid)?.url" />
@@ -897,6 +911,7 @@ import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
 import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
 import type { LlmImageInput } from '@/llm-types';
+import { runLlmJob } from '@/llm-direct';
 import GenerationChannels from '@/components/GenerationChannels.vue';
 import { channelFromEntry, channelEntryOptions, plannedChannelImages, newSubmissionKey, syncBatchTasks, validateGenerationChannel, type GenerationChannel, type GenerationBatch, type GenerationBatchItem } from '@/generation-channels';
 import { canvasBatchSummary, recoverCanvasBatch, reserveCanvasBatchLayout, legacyCanvasBatch } from '@/canvas-batches';
@@ -977,6 +992,7 @@ const viewport = ref({ x: 80, y: 80, zoom: 1 });
 const nodes = ref<CanvasNode[]>([]);
 const batchRecords = ref<Record<string, GenerationBatch>>({});
 const submittingNodes = ref<Set<string>>(new Set());
+const inspiringNodes = ref<Set<string>>(new Set());
 const batchActions = ref<Set<string>>(new Set());
 const retryEntries = ref<Record<string, string>>({});
 const pendingBatchRequests = new Map<string, { fingerprint: string; body: Record<string, unknown> }>();
@@ -1129,6 +1145,26 @@ function snapshot(): string {
 function resetHistory() {
   history.value = [snapshot()];
   historyIdx.value = 0;
+}
+
+async function inspireNode(node: CanvasNode) {
+  if (inspiringNodes.value.has(node.id)) return;
+  const source = (node.prompt || '').trim();
+  inspiringNodes.value.add(node.id);
+  try {
+    if (source) {
+      const job = await runLlmJob('optimize', { text: source, language: 'zh', style: '保留原意，补充合理的构图与光影', requirements: '' });
+      node.prompt = job.result;
+      msg.success('提示词已优化');
+    } else {
+      const result = await get<{ item: PromptTemplate | null }>('/api/prompts/random');
+      if (!result.item) { msg.warning('提示词库为空，请先在提示词中心添加模板'); return; }
+      node.prompt = result.item.content;
+      msg.success('已填入灵感');
+    }
+    commitHistory();
+  } catch (error: any) { msg.error(error.message || '处理失败'); }
+  finally { inspiringNodes.value.delete(node.id); }
 }
 
 function commitHistory() {
@@ -4515,21 +4551,65 @@ onUnmounted(() => {
   min-width: 0;
 }
 
+.pn-prompt-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 84px;
+  width: 100%;
+}
+
 .pn-textarea {
   flex: 1;
-  min-height: 64px;
+  min-height: 84px;
   width: 100%;
   resize: none;
   border-radius: 8px;
   border: 1px solid var(--pc-border);
   background: var(--pc-surface-2);
   color: var(--pc-text);
-  padding: 8px 10px;
+  padding: 8px 10px 34px;
   font-size: 13px;
   line-height: 1.5;
   font-family: inherit;
   outline: none;
   transition: border-color 0.15s ease;
+}
+
+.pn-inspire-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(var(--pc-primary-rgb), 0.35);
+  background: rgba(var(--pc-primary-rgb), 0.14);
+  color: var(--pc-primary);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.pn-inspire-btn:hover:not(:disabled) {
+  background: rgba(var(--pc-primary-rgb), 0.24);
+  border-color: var(--pc-primary);
+}
+
+.pn-inspire-btn:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+
+.pn-inspire-btn.is-busy svg {
+  animation: pn-inspire-spin 1.1s linear infinite;
+}
+
+@keyframes pn-inspire-spin {
+  to { transform: rotate(360deg); }
 }
 
 .pn-textarea:focus {

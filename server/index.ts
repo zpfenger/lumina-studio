@@ -473,6 +473,7 @@ const taskBatches = new TaskBatchService({
   insertTask: input => createTask(input, { deferEvents: true }),
   publishTasks: tasks => publishTaskUpdates(tasks.map(task => task.id)),
   cancelTask,
+  deleteTask,
   resumeComfyTask: (id, providerId) => {
     const task = retryTask(id, providerId, { deferEvents: true });
     if (!task) throw new HttpError(404, '任务不存在');

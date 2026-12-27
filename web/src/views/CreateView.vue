@@ -69,11 +69,6 @@
           <n-button text size="tiny" :disabled="!prompt.trim()" title="把当前提示词存成模板，下次一键套用" @click="openSaveTpl">
             <template #icon><BookmarkPlus :size="13" /></template>存为模板
           </n-button>
-          <n-button text size="tiny" :loading="ideaLoading" :disabled="ideaLoading" @click="fillIdea" title="从已保存的提示词模板中随机填入">
-            <template #icon><Dices :size="13" /></template>灵感
-          </n-button>
-          <n-button text size="tiny" :loading="optimizing" :disabled="!prompt.trim() || optimizing" title="直接优化并替换当前提示词" @click="runOptimize">{{ optimizing ? '优化中…' : '优化提示词' }}</n-button>
-          <n-button v-if="lastOptimized" text size="tiny" @click="undoOptimize">撤销优化</n-button>
           <n-button text size="tiny" :class="{ 'tool-active': assistantInlineOpen }" @click="openAssistant('generate')">AI 生成提示词</n-button>
         </div>
       </div>
@@ -93,6 +88,20 @@
         <button v-if="prompt" class="clear-prompt-btn" title="清空提示词" @click="prompt = ''">
           <X :size="14" />
         </button>
+        <div class="prompt-assistant-actions">
+          <button v-if="lastOptimized" type="button" class="prompt-undo-btn" @click="undoOptimize">撤销优化</button>
+          <button
+            type="button"
+            class="prompt-inspire-btn"
+            :class="{ 'is-busy': optimizing || ideaLoading }"
+            :disabled="optimizing || ideaLoading"
+            :title="optimizing || ideaLoading ? '处理中…' : prompt.trim() ? '优化当前提示词' : '随机填入模板灵感'"
+            :aria-label="prompt.trim() ? '灵感：优化当前提示词' : '灵感：随机填入模板'"
+            @click="handleInspire"
+          >
+            <Sparkles :size="15" />
+          </button>
+        </div>
       </div>
 
       <!-- AI 生成提示词：直接在输入区下方填写并应用 -->
@@ -313,7 +322,7 @@
           </div>
           <GenerationBatchFeed :batches="batches" :models="studio.models" :providers="studio.providers" :now="nowTick" :submitting="submitting"
             @updated="rememberBatch" @restore="restoreBatch" @repeat="repeatBatch" @detail="image => openDetail(image.id, allTaskImages)"
-            @reference="addImageAsRef" @canvas="sendOneToCanvas" @trash="trashOneImage" @pull="openPullModal" @quick-pull="quickPullTask" />
+            @reference="addImageAsRef" @canvas="sendOneToCanvas" @trash="trashOneImage" @pull="openPullModal" @quick-pull="quickPullTask" @removed="removeBatchRecord" />
           <div class="task-feed">
             <div v-for="t in standaloneTasks.slice(0, 30)" :key="t.id" class="feed-card glass-subtle">
               <div class="feed-head">
@@ -582,7 +591,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import {
-  ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, Dices, X, ChevronDown,
+  ImagePlus, Images, BookMarked, BookmarkPlus, SlidersHorizontal, X, ChevronDown,
   HardDriveDownload, Sparkles, AlertCircle, Infinity as InfinityIcon, Download, ArrowUp, Trash2,
 } from 'lucide-vue-next';
 import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToClipboard } from '@/api';
@@ -925,6 +934,7 @@ async function fillIdea() {
     const template = result.item;
     ideaRecentIds = [...ideaRecentIds.filter(id => id !== template.id), template.id].slice(-20);
     prompt.value = template.content;
+    lastOptimized.value = null;
     if (template.negative && referenceCaps.value.canUseNegative) negativePrompt.value = template.negative;
     patch(`/api/prompts/${template.id}`, { bumpUse: true }).catch(() => {});
     lastOptimized.value = null;
@@ -949,6 +959,11 @@ function undoOptimize() {
   if (!lastOptimized.value) return;
   prompt.value = lastOptimized.value.before;
   lastOptimized.value = null;
+}
+function handleInspire() {
+  if (optimizing.value || ideaLoading.value) return;
+  if (prompt.value.trim()) void runOptimize();
+  else void fillIdea();
 }
 
 async function uploadRefFiles(files: FileList | File[]) {
@@ -1098,6 +1113,12 @@ function rememberBatch(batch: GenerationBatch) {
   if (batch.input.source !== 'create') return;
   batchRecords.value = mergeCreationBatchRecords(batchRecords.value, [batch]);
   pendingSubmissions.value = resolveCreationSubmission(pendingSubmissions.value, batch);
+  savePendingSubmissions();
+}
+function removeBatchRecord(batchId: string) {
+  const batch = batchRecords.value.find(item => item.id === batchId);
+  batchRecords.value = batchRecords.value.filter(item => item.id !== batchId);
+  if (batch) pendingSubmissions.value = pendingSubmissions.value.filter(item => item.submissionKey !== batch.submissionKey);
   savePendingSubmissions();
 }
 async function loadBatches() {
@@ -1792,7 +1813,7 @@ onUnmounted(() => {
 
 .prompt-input {
   width: 100%;
-  min-height: 52px;
+  min-height: 76px;
   max-height: 62vh;
   resize: none;
   overflow-y: auto;
@@ -1804,6 +1825,65 @@ onUnmounted(() => {
   line-height: 1.6;
   font-family: inherit;
   padding-right: 24px;
+  padding-bottom: 34px;
+}
+
+.prompt-assistant-actions {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prompt-undo-btn {
+  border: none;
+  background: transparent;
+  color: var(--pc-text-3);
+  font-size: 11px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.prompt-undo-btn:hover {
+  color: var(--pc-text);
+  background: var(--pc-surface-2);
+}
+
+.prompt-inspire-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(var(--pc-primary-rgb), 0.35);
+  background: rgba(var(--pc-primary-rgb), 0.14);
+  color: var(--pc-primary);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.prompt-inspire-btn:hover:not(:disabled) {
+  background: rgba(var(--pc-primary-rgb), 0.24);
+  border-color: var(--pc-primary);
+  transform: translateY(-1px);
+}
+
+.prompt-inspire-btn:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+
+.prompt-inspire-btn.is-busy svg {
+  animation: inspire-spin 1.1s linear infinite;
+}
+
+@keyframes inspire-spin {
+  to { transform: rotate(360deg); }
 }
 
 .prompt-input::placeholder {

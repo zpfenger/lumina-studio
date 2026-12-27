@@ -61,6 +61,8 @@ export interface BatchServiceOptions {
   /** Called only after the transaction is committed. */
   publishTasks: (tasks: BatchTask[]) => void;
   cancelTask?: (id: string) => unknown;
+  /** Remove the underlying task record (after cancelling it if still active); generated images stay untouched. */
+  deleteTask?: (id: string) => unknown;
   /** Preserve the existing ComfyUI recovery rules rather than submitting an uncertain job twice. */
   resumeComfyTask?: (id: string, providerId: string) => BatchTask;
 }
@@ -265,6 +267,26 @@ export class TaskBatchService {
     for (const item of batch.items) if (item.task && ['queued', 'running', 'paused'].includes(item.task.status)) this.options.cancelTask(item.taskId);
     return this.get(batchId)!;
   }
+  delete(batchId: string) {
+    const batch = this.get(batchId);
+    if (!batch) throw new BatchInputError('批次不存在', [], 404);
+    const rows = this.options.db.prepare('SELECT task_id FROM generation_batch_items WHERE batch_id = ?').all(batchId) as { task_id: string }[];
+    const taskIds = [...new Set(rows.map(row => row.task_id))];
+    for (const taskId of taskIds) {
+      const task = this.options.getTask(taskId);
+      if (!task) continue;
+      if (this.options.deleteTask) this.options.deleteTask(taskId);
+      else {
+        if (['queued', 'running', 'paused'].includes(task.status)) this.options.cancelTask?.(taskId);
+        this.options.db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
+      }
+    }
+    this.atomic(() => {
+      this.options.db.prepare('DELETE FROM generation_batch_items WHERE batch_id = ?').run(batchId);
+      this.options.db.prepare('DELETE FROM generation_batches WHERE id = ?').run(batchId);
+    });
+    return { id: batchId, deletedTasks: taskIds.length };
+  }
   retry(batchId: string, channelId: string, override: Partial<BatchChannelInput> = {}) {
     const batch = this.get(batchId);
     const item = batch?.items.find(entry => entry.channelId === channelId);
@@ -303,6 +325,7 @@ export function registerTaskBatchRoutes(app: Express, service: TaskBatchService,
   }));
   app.get('/api/task-batches/:id', wrap((req, res) => { const item = service.get(String(req.params.id)); if (!item) throw new BatchInputError('批次不存在', [], 404); res.json({ item }); }));
   app.post('/api/task-batches/:id/cancel', wrap((req, res) => res.json({ item: service.cancel(String(req.params.id)) })));
+  app.delete('/api/task-batches/:id', wrap((req, res) => res.json({ ok: true, ...service.delete(String(req.params.id)) })));
   app.post('/api/task-batches/:id/channels/:channelId/retry', wrap((req, res) => res.json({ item: service.retry(String(req.params.id), String(req.params.channelId), req.body || {}) })));
   return service;
 }

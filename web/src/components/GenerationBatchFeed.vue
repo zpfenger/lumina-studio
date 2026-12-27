@@ -7,6 +7,12 @@
           <n-button size="tiny" text @click="emit('restore', batch)">恢复参数</n-button>
           <n-button size="tiny" text :disabled="submitting" @click="emit('repeat', batch)">再来一次</n-button>
           <n-button v-if="summary(batch).active" size="tiny" text type="error" :disabled="busy.has(batch.id)" @click="cancelBatch(batch)">取消本批</n-button>
+          <n-popconfirm @positive-click="removeBatch(batch)">
+            <template #trigger>
+              <n-button size="tiny" text type="error" :disabled="busy.has(batch.id)">删除</n-button>
+            </template>
+            删除这条记录？进行中的任务会被取消，已生成的图片仍保留在图库。
+          </n-popconfirm>
         </div>
       </div>
       <div class="batch-prompt line-clamp-2">{{ cleanPrompt(batch.input.prompt) }}</div>
@@ -55,14 +61,14 @@
 import { reactive } from 'vue';
 import { useMessage } from 'naive-ui';
 import { ImagePlus, Infinity as InfinityIcon, Download, Trash2 } from 'lucide-vue-next';
-import { get, post, cleanPrompt, copyToClipboard, fmtDuration } from '@/api';
+import { del, get, post, cleanPrompt, copyToClipboard, fmtDuration } from '@/api';
 import type { ImageItem, Model, Provider, TaskItem } from '@/types';
 import { canvasBatchSummary as summary } from '@/canvas-batches';
 import { channelEntryOptions, channelFromEntry, type GenerationBatch, type GenerationBatchItem } from '@/generation-channels';
 import { validateCreationRetryEntry } from '@/create-batches';
 
 const props = withDefaults(defineProps<{ batches: GenerationBatch[]; models: Model[]; providers: Provider[]; now: number; submitting?: boolean }>(), { submitting: false });
-const emit = defineEmits<{ updated: [batch: GenerationBatch]; repeat: [batch: GenerationBatch]; restore: [batch: GenerationBatch]; detail: [image: ImageItem]; reference: [image: ImageItem]; canvas: [image: ImageItem]; trash: [image: ImageItem]; pull: [task: TaskItem]; 'quick-pull': [task: TaskItem] }>();
+const emit = defineEmits<{ updated: [batch: GenerationBatch]; repeat: [batch: GenerationBatch]; restore: [batch: GenerationBatch]; detail: [image: ImageItem]; reference: [image: ImageItem]; canvas: [image: ImageItem]; trash: [image: ImageItem]; pull: [task: TaskItem]; 'quick-pull': [task: TaskItem]; removed: [batchId: string] }>();
 const msg = useMessage();
 const busy = reactive(new Set<string>());
 const retryEntries = reactive<Record<string, string>>({});
@@ -74,6 +80,7 @@ function progress(task: TaskItem) { return task.status === 'queued' ? 8 : Math.m
 function retryOptions(_item: GenerationBatchItem) { return channelEntryOptions(props.models, props.providers); }
 async function copyPrompt(prompt: string) { try { await copyToClipboard(prompt); msg.success('提示词已复制'); } catch { msg.error('复制失败'); } }
 async function cancelBatch(batch: GenerationBatch) { busy.add(batch.id); try { const result = await post<{ item: GenerationBatch }>(`/api/task-batches/${batch.id}/cancel`); emit('updated', result.item); } catch (error: any) { msg.error(error.message || '取消失败'); } finally { busy.delete(batch.id); } }
+async function removeBatch(batch: GenerationBatch) { busy.add(batch.id); try { await del(`/api/task-batches/${batch.id}`); emit('removed', batch.id); msg.success('已删除记录'); } catch (error: any) { msg.error(error.message || '删除失败'); } finally { busy.delete(batch.id); } }
 async function cancelChannel(batch: GenerationBatch, item: GenerationBatchItem) { busy.add(item.taskId); try { await post(`/api/tasks/${item.taskId}/cancel`); const result = await get<{ item: GenerationBatch }>(`/api/task-batches/${batch.id}`); emit('updated', result.item); } catch (error: any) { msg.error(error.message || '取消失败'); } finally { busy.delete(item.taskId); } }
 async function retryChannel(batch: GenerationBatch, item: GenerationBatchItem) {
   busy.add(item.taskId);

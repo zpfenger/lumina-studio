@@ -66,6 +66,17 @@ test('a batch pins exact endpoints and snapshots all inputs before publishing in
   assert.equal(restored.items[0].input.params.n, 1);
 });
 
+test('deleting a batch cancels/removes its tasks and clears batch records', t => {
+  const { service, input, db, canceled } = setup(t);
+  const created = service.create(input());
+  const result = service.delete(created.item.id);
+  assert.deepEqual(result, { id: created.item.id, deletedTasks: 2 });
+  assert.equal(service.get(created.item.id), null);
+  assert.deepEqual(canceled, ['task-1', 'task-2']);
+  for (const table of ['tasks', 'generation_batches', 'generation_batch_items']) assert.equal(db.prepare(`SELECT COUNT(*) n FROM ${table}`).get()!.n, 0);
+  assert.throws(() => service.delete(created.item.id), (error: unknown) => error instanceof BatchInputError && error.status === 404);
+});
+
 test('same submission key returns original batch after provider becomes unavailable; changed content conflicts', t => {
   const { service, input, providers, published, db } = setup(t);
   const first = service.create(input());

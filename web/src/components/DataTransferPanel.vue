@@ -1,28 +1,26 @@
 <template>
-  <section class="transfer-panel glass-subtle" :class="{ compact: typeSelector }" aria-labelledby="transfer-title">
+  <section class="transfer-panel" aria-labelledby="transfer-title">
     <div class="transfer-head">
       <div>
-        <div id="transfer-title" class="transfer-title"><Archive :size="17" /><span>数据导入 / 导出</span></div>
-        <p class="transfer-help muted-3">按类型导出 ZIP 数据包；导入时先校验，再选择跳过或覆盖重复数据。每次导入最大 200 MB。</p>
+        <div id="transfer-title" class="transfer-title"><Archive :size="18" /><span>数据导入 / 导出</span></div>
+        <p class="transfer-help muted-3">按类型导出或导入 ZIP 数据包，导入前先校验并确认重复处理方式。</p>
       </div>
-      <n-tag size="small" :bordered="false">分类备份</n-tag>
     </div>
 
-    <div v-if="typeSelector" class="transfer-type-selector"><span>选择数据类型</span><n-select v-model:value="displayedType" :options="typeOptions" :disabled="locked" aria-label="数据类型" /></div>
-    <div class="transfer-grid" :class="{ 'single-type': typeSelector }">
-      <article v-for="item in visibleTypes" :key="item.id" class="transfer-card">
-        <div class="type-title"><component :is="item.icon" :size="16" /><span>{{ item.label }}</span></div>
+    <div class="transfer-grid">
+      <article v-for="item in types" :key="item.id" class="transfer-card">
+        <div class="type-title"><component :is="item.icon" :size="18" /><span>{{ item.label }}</span></div>
         <p class="type-description muted-3">{{ item.description }}</p>
         <div v-if="item.id === 'config'" class="secret-option">
           <n-checkbox v-model:checked="includeSecrets" :disabled="locked">包含 API 密钥</n-checkbox>
           <span v-if="includeSecrets" class="secret-hint">数据包包含密钥，请妥善保管。</span>
         </div>
         <div class="type-actions">
-          <n-button size="small" secondary :disabled="locked" :loading="isWorking(item.id, 'export')" @click="exportData(item.id)">
-            <template #icon><Download :size="14" /></template>导出
+          <n-button secondary :disabled="locked" :loading="isWorking(item.id, 'export')" @click="exportData(item.id)">
+            <template #icon><Download :size="15" /></template>导出
           </n-button>
-          <n-button size="small" type="primary" secondary :disabled="locked" :loading="isWorking(item.id, 'preview')" @click="chooseFile(item.id)">
-            <template #icon><Upload :size="14" /></template>导入
+          <n-button type="primary" secondary :disabled="locked" :loading="isWorking(item.id, 'preview')" @click="chooseFile(item.id)">
+            <template #icon><Upload :size="15" /></template>导入
           </n-button>
         </div>
       </article>
@@ -135,7 +133,6 @@ interface ImportResult { type: TransferType; total: number; inserted: number; up
 interface ExportPart { part: number; records: number; bytes: number }
 interface ExportPlan { type: TransferType; totalParts: number; parts: ExportPart[]; warnings?: string[] }
 
-const props = withDefaults(defineProps<{ typeSelector?: boolean }>(), { typeSelector: false });
 const emit = defineEmits<{ imported: [type: TransferType]; status: [summary: string] }>();
 const msg = useMessage();
 const studio = useStudioStore();
@@ -145,9 +142,6 @@ const types = [
   { id: 'prompts' as const, label: '提示词', icon: BookMarked, description: '个人及已拉取的提示词，包含参数、收藏、版本历史和示例图片。' },
   { id: 'canvases' as const, label: '画布', icon: PanelsTopLeft, description: '保存的画布布局、节点、分组、连线及引用图片。' },
 ];
-const displayedType = ref<TransferType>('config');
-const typeOptions = types.map(type => ({ label: type.label, value: type.id }));
-const visibleTypes = computed(() => props.typeSelector ? types.filter(type => type.id === displayedType.value) : types);
 const fileInput = ref<HTMLInputElement | null>(null);
 const selectedType = ref<TransferType | null>(null);
 const operation = ref<{ type: TransferType; action: Action } | null>(null);
@@ -336,22 +330,18 @@ onUnmounted(() => { unmounted = true; controller?.abort(); });
 </script>
 
 <style scoped>
-.transfer-panel { padding: 16px; margin-bottom: 12px; }
-.transfer-panel.compact { padding: 0; margin-bottom: 0; background: transparent; border: 0; box-shadow: none; }
-.transfer-type-selector { display: flex; flex-direction: column; gap: 10px; max-width: 380px; font-size: 13px; font-weight: 500; margin: 8px 0 22px; }
-.transfer-grid.single-type { grid-template-columns: minmax(0,1fr); }
-.compact .transfer-card { padding: 0; border: 0; border-radius: 0; }
+.transfer-panel { margin-bottom: 4px; }
 .transfer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .transfer-title, .type-title { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-.transfer-title { font-size: 15px; }
-.transfer-help { margin: 8px 0 16px; font-size: 12px; line-height: 1.6; }
-.transfer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; }
-.transfer-card { min-width: 0; padding: 14px; border: 1px solid var(--pc-border); border-radius: 10px; display: flex; flex-direction: column; gap: 10px; }
-.type-title { font-size: 14px; }
-.type-description { font-size: 12px; line-height: 1.6; margin: 0; }
-.type-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
-.secret-option { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
-.secret-hint { color: var(--pc-text-2); font-size: 11px; line-height: 1.5; }
+.transfer-title { font-size: 16px; }
+.transfer-help { margin: 8px 0 20px; font-size: 13px; line-height: 1.6; }
+.transfer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.transfer-card { min-width: 0; padding: 18px 20px; border: 1px solid var(--pc-border); border-radius: 12px; background: var(--pc-surface-2); display: flex; flex-direction: column; gap: 12px; }
+.type-title { font-size: 15px; }
+.type-description { font-size: 13px; line-height: 1.7; margin: 0; }
+.type-actions { display: flex; gap: 10px; margin-top: auto; padding-top: 6px; }
+.secret-option { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.secret-hint { color: var(--pc-text-2); font-size: 12px; line-height: 1.5; }
 .operation-status { font-size: 12px; margin: 12px 0 0; }
 .transfer-result { margin-top: 12px; }
 .import-file { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
@@ -375,4 +365,5 @@ onUnmounted(() => { unmounted = true; controller?.abort(); });
 .export-part-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .export-warning { margin-bottom: 14px; }
 .export-warnings { max-height: 180px; overflow-y: auto; padding-left: 18px; margin: 8px 0 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .transfer-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
