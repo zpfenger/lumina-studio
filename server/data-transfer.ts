@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import { zipSync, unzipSync } from 'fflate';
+import { ReferenceLibrary } from './references.ts';
 
 export type TransferType = 'config' | 'images' | 'prompts' | 'canvases';
 type Row = Record<string, any>;
@@ -15,9 +16,9 @@ interface ExportPart { tables: Record<string, Row[]>; paths: Set<string>; record
 interface Operation { table: string; row: Row; existing?: Row; skipped: boolean }
 const TABLES: Record<TransferType, string[]> = {
   config: ['providers', 'models', 'model_endpoints', 'presets', 'prompt_sources', 'settings'],
-  images: ['projects', 'images'], prompts: ['prompts', 'prompt_versions'], canvases: ['projects', 'images', 'canvases'],
+  images: ['projects', 'reference_assets', 'images'], prompts: ['prompts', 'prompt_versions'], canvases: ['projects', 'reference_assets', 'images', 'canvases'],
 };
-const LABELS: Record<string, string> = { settings: '系统设置', providers: '供应商', models: '模型', model_endpoints: '模型路由', presets: '参数预设', prompt_sources: '提示词来源', projects: '图片项目', images: '图片', prompts: '提示词', prompt_versions: '提示词版本', canvases: '画布' };
+const LABELS: Record<string, string> = { settings: '系统设置', providers: '供应商', models: '模型', model_endpoints: '模型路由', presets: '参数预设', prompt_sources: '提示词来源', projects: '图片项目', reference_assets: '参考图资产', images: '图片', prompts: '提示词', prompt_versions: '提示词版本', canvases: '画布' };
 const MAX_ZIP = 200 * 1024 * 1024;
 const MAX_UNPACKED = 512 * 1024 * 1024;
 const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
@@ -62,7 +63,7 @@ function mediaValue(table: string, column: string, row: Row, fn: (value: string)
 /** Portable, typed packages. Validation and planning do not mutate SQLite or media. */
 export class DataTransfer {
   private options: Options;
-  constructor(options: Options) { this.options = options; }
+  constructor(options: Options) { this.options = options; new ReferenceLibrary({ db: options.db, refsDir: options.dirs.refs, outDir: options.dirs.out }); }
   private rows(table: string): Row[] { return this.options.db.prepare(`SELECT * FROM ${table}`).all() as Row[]; }
   private full(assetPath: string): string { const [kind, name] = assetParts(assetPath); return path.join(this.options.dirs[kind], name); }
 
@@ -118,7 +119,17 @@ export class DataTransfer {
       tables.projects = tables.projects!.filter((row) => projects.has(row.id));
     }
     const primary = type === 'config' ? '' : type;
-    const primaryRows = primary ? tables[primary]! : [null];
+    const referenceAssets = new Map<string, Row>((tables.reference_assets || []).map(row => [row.id, row]));
+    const referencesFor = (rows: Row[]) => {
+      const ids = new Set<string>(); const files = new Set<string>();
+      for (const row of rows) {
+        for (const ref of parsed(row.refs || '[]', '参考图')) { if (ref.assetId) ids.add(ref.assetId); if (ref.kind === 'ref' && ref.file) files.add(ref.file); }
+        for (const node of row.data ? parsed(row.data, '画布').nodes || [] : []) { if (node.referenceAssetId) ids.add(node.referenceAssetId); if (node.refKind === 'ref' && node.file) files.add(node.file); }
+      }
+      return [...referenceAssets.values()].filter(row => ids.has(row.id) || files.has(row.file));
+    };
+    const usedReferences = new Set(referencesFor(tables.images || []).map(row => row.id));
+    const primaryRows: (Row | null)[] = primary ? [...tables[primary]!, ...(type === 'images' ? [...referenceAssets.values()].filter(row => !usedReferences.has(row.id)).map(row => ({ __referenceAsset: row })) : [])] : [null];
     const images = new Map((tables.images ?? []).map((row) => [row.id, row]));
     const projects = new Map((tables.projects ?? []).map((row) => [row.id, row]));
     const versions = new Map<string, Row[]>();
@@ -143,6 +154,7 @@ export class DataTransfer {
       const atom = empty();
       if (type === 'config') atom.tables = tables;
       else if (type === 'prompts') { atom.tables.prompts = [primaryRow!]; atom.tables.prompt_versions = versions.get(primaryRow!.id) ?? []; }
+      else if (primaryRow!.__referenceAsset) { atom.tables.reference_assets = [primaryRow!.__referenceAsset]; }
       else {
         atom.tables[primary] = [primaryRow!];
         if (type === 'canvases') {
@@ -151,9 +163,14 @@ export class DataTransfer {
         }
         const projectIds = new Set(atom.tables.images!.map((row) => row.project_id).filter(Boolean));
         atom.tables.projects = [...projectIds].map((id) => { const row = projects.get(id); if (!row) fail('图片引用的项目不存在'); return row; });
+        atom.tables.reference_assets = referencesFor([...(atom.tables.images || []), ...(atom.tables.canvases || [])]);
       }
       for (const [table, rows] of Object.entries(atom.tables)) for (const row of rows) {
         if (table === 'images') atom.paths.add(`files/out/${filename(row.file)}`);
+        if (table === 'reference_assets' && !row.missing) {
+          const assetPath = `files/refs/${filename(row.file)}`;
+          if (resolve(assetPath)) atom.paths.add(assetPath); else { row.missing = 1; warnings.add(`参考图 ${row.name || row.file} 文件缺失，仅导出资产信息。`); }
+        }
         for (const key of JSON_COLUMNS) if (typeof row[key] === 'string') mediaValue(table, key, row, (value) => { const assetPath = localPath(value); if (assetPath) atom.paths.add(assetPath); return value; });
         if (table === 'images') for (const ref of parsed(row.refs, '参考图')) if (ref.file && ['ref', 'image'].includes(ref.kind)) atom.paths.add(`files/${ref.kind === 'ref' ? 'refs' : 'out'}/${filename(ref.file)}`);
         if (table === 'canvases') for (const node of parsed(row.data, '画布').nodes ?? []) if (node.file && ['ref', 'image'].includes(node.refKind)) atom.paths.add(`files/${node.refKind === 'ref' ? 'refs' : 'out'}/${filename(node.file)}`);
@@ -233,7 +250,8 @@ export class DataTransfer {
     if (!manifest.tables || typeof manifest.tables !== 'object' || Array.isArray(manifest.tables) || !Array.isArray(manifest.assets)) fail('数据包结构不合法');
     if (Object.keys(manifest.tables).some((table) => !TABLES[type].includes(table))) fail('数据包包含不属于此类型的数据表');
     for (const table of TABLES[type]) {
-      const rows = manifest.tables[table];
+      const rows = manifest.tables[table] ?? (table === 'reference_assets' ? [] : undefined);
+      if (table === 'reference_assets' && !manifest.tables[table]) manifest.tables[table] = rows;
       if (!Array.isArray(rows) || rows.length > 100000) fail(`${LABELS[table]} 数据列表不合法`);
       const schema = this.options.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
       if (!schema.length) fail('本地数据库版本不支持此数据包');
@@ -252,6 +270,10 @@ export class DataTransfer {
         for (const col of schema) if ((col.pk || (col.notnull && col.dflt_value === null)) && row[col.name] === undefined) fail(`${LABELS[table]} 缺少必填字段：${col.name}`);
         if (table !== 'images' && !String(table === 'settings' ? row.key : row.id).trim()) fail(`${LABELS[table]} 记录标识不能为空`);
         if (table === 'providers' && (!row.name.trim() || !/^https?:\/\//i.test(row.base_url) || row.concurrency < 1)) fail('供应商名称、地址或并发数不合法');
+        if (table === 'reference_assets') {
+          filename(row.file); if (!/^[a-f0-9]{64}$/.test(row.hash) || !['0', '1'].includes(String(row.missing)) || !['0', '1'].includes(String(row.favorite)) || !Array.isArray(parsed(row.tags, '参考图标签'))) fail('参考图资产字段不合法');
+          if (!row.missing && hash(files[`files/refs/${row.file}`] || new Uint8Array()) !== row.hash) fail('参考图内容哈希不匹配');
+        }
         for (const column of ['options', 'caps', 'params', 'config']) if (typeof row[column] === 'string') {
           const value = parsed(row[column], LABELS[table]!);
           if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${LABELS[table]} 的 ${column} 必须为 JSON 对象`);
@@ -286,6 +308,7 @@ export class DataTransfer {
     const required = (assetPath: string) => { assetParts(assetPath); if (!assets.has(assetPath)) fail(`数据包缺少引用附件：${assetPath}`); };
     for (const [table, rows] of Object.entries(manifest.tables) as [string, Row[]][]) for (const row of rows) {
       if (table === 'images') required(`files/out/${row.file}`);
+      if (table === 'reference_assets' && !row.missing) required(`files/refs/${row.file}`);
       for (const key of JSON_COLUMNS) if (typeof row[key] === 'string') mediaValue(table, key, row, (value) => { const assetPath = localPath(value); if (assetPath) required(assetPath); return value; });
       if (table === 'canvases') for (const node of parsed(row.data, '画布').nodes) if (node.file && ['ref', 'image'].includes(node.refKind)) required(`files/${node.refKind === 'ref' ? 'refs' : 'out'}/${filename(node.file)}`);
       if (table === 'images') for (const ref of parsed(row.refs, '参考图')) {
@@ -355,6 +378,7 @@ export class DataTransfer {
         if (['projects', 'presets', 'canvases'].includes(table)) matches.push(...state.filter((entry) => entry.name === row.name));
         if (table === 'model_endpoints') matches.push(...state.filter((entry) => entry.model_id === row.model_id && entry.provider_id === row.provider_id && entry.upstream_model === row.upstream_model));
         if (table === 'prompts') matches.push(...state.filter((entry) => (row.source_id && entry.source_id === row.source_id && entry.external_id === row.external_id) || (entry.content.trim() === row.content.trim() && entry.negative.trim() === row.negative.trim())));
+        if (table === 'reference_assets') matches.push(...state.filter((entry) => entry.hash === row.hash));
         let digest = '';
         if (table === 'images') { digest = hash(files[`files/out/${row.file}`]!); matches.push(...(hashes.get(digest) ?? [])); }
         matches = identityMatches.length ? identityMatches : [...new Set(matches)];
@@ -370,6 +394,7 @@ export class DataTransfer {
           if (!skipped) remaps.set(originalPath, `files/out/${row.file}`);
           row.deleted_at = null; row.trash_path = null; row.task_id = null; row.bytes = files[originalPath]!.length;
         } else if (table !== 'settings') row.id = existing?.id ?? row.id;
+        if (table === 'reference_assets' && !row.missing) row.file = assetParts(remaps.get(`files/refs/${original.file}`)!)[1];
         if (table === 'prompt_sources') {
           if (existing && parsed(existing.state, '提示词来源状态').status === 'syncing') fail('提示词来源正在拉取，请结束拉取后再导入配置');
           row.state = existing?.state ?? JSON.stringify({ status: 'idle' });
@@ -393,12 +418,14 @@ export class DataTransfer {
     }
     for (const op of operations) {
       if (op.table === 'images') op.row.refs = JSON.stringify(parsed(op.row.refs, '参考图').map((ref: Row) => {
+        if (ref.assetId) ref.assetId = maps.get('reference_assets')?.get(ref.assetId) ?? ref.assetId;
         if (ref.file && ['ref', 'image'].includes(ref.kind)) { const target = remaps.get(`files/${ref.kind === 'ref' ? 'refs' : 'out'}/${ref.file}`); if (target) ref.file = assetParts(target)[1]; }
         return ref;
       }));
       rewrite(op.table, op.row);
       if (op.table === 'canvases') {
         const data = parsed(op.row.data, '画布');
+        for (const node of data.nodes) if (node.referenceAssetId) node.referenceAssetId = maps.get('reference_assets')?.get(node.referenceAssetId) ?? node.referenceAssetId;
         for (const node of data.nodes) if (node.imageId) {
           const image = operations.find((item) => item.table === 'images' && item.row.id === node.imageId);
           const file = image?.skipped ? image.existing?.file : image?.row.file;
@@ -427,6 +454,7 @@ export class DataTransfer {
     const needed = new Set<string>(); const add = (target: string) => needed.add(target);
     for (const op of operations) if (!op.skipped) {
       if (op.table === 'images') add(`files/out/${op.row.file}`);
+      if (op.table === 'reference_assets' && !op.row.missing) add(`files/refs/${op.row.file}`);
       for (const key of JSON_COLUMNS) if (typeof op.row[key] === 'string') mediaValue(op.table, key, op.row, (value) => { const target = localPath(value); if (target) add(target); return value; });
       if (op.table === 'images') for (const ref of parsed(op.row.refs, '参考图')) if (ref.file && ['ref', 'image'].includes(ref.kind)) add(`files/${ref.kind === 'ref' ? 'refs' : 'out'}/${ref.file}`);
       if (op.table === 'canvases') for (const node of parsed(op.row.data, '画布').nodes) if (node.file && ['ref', 'image'].includes(node.refKind)) add(`files/${node.refKind === 'ref' ? 'refs' : 'out'}/${node.file}`);
@@ -436,7 +464,7 @@ export class DataTransfer {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const op of operations) if (!op.skipped) {
-        const { tags, ...row } = op.row; const key = op.table === 'settings' ? 'key' : 'id';
+        const { tags, ...imageRow } = op.row; const row = op.table === 'images' ? imageRow : op.row; const key = op.table === 'settings' ? 'key' : 'id';
         const keys = Object.keys(row);
         if (op.existing) {
           const fields = keys.filter((column) => column !== key);

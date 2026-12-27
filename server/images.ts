@@ -5,6 +5,7 @@ import { all, get, run, insert, parseJson, nowIso } from './db.ts';
 import { OUT_DIR, TRASH_DIR, THUMB_DIR, REFS_DIR, IMAGE_EXT } from './config.ts';
 import { imageDimensions, ratioLabel, ratioOfName, timeStamp, extFromMime, dataUrlToBuffer, sniffMime } from './util.ts';
 import type { GenImage, RefItem } from './providers.ts';
+import { references } from './reference-store.ts';
 
 export interface ImageRow {
   id: number;
@@ -474,14 +475,6 @@ export async function thumbnailFor(name: string, width: number): Promise<string 
 /* ------------------------------------------------------------------
  * 参考图上传（内容寻址，重复上传不占空间）
  * ------------------------------------------------------------------ */
-export function saveRef(dataUrl: string): RefItem & { url: string } {
-  const { buf } = dataUrlToBuffer(dataUrl);
-  if (!buf.length) throw new Error('图片为空');
-  const type = sniffMime(buf);
-  const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 20);
-  const file = `${hash}.${extFromMime(type)}`;
-  const full = path.join(REFS_DIR, file);
-  if (!fs.existsSync(full)) fs.writeFileSync(full, buf);
-  const ref: RefItem = { kind: 'ref', file };
-  return { ...ref, url: refUrl(ref) };
+export function saveRef(dataUrl: string, name?: string): RefItem & { url: string } {
+  return references.toRef(references.upload(dataUrl, name));
 }

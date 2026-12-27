@@ -1,0 +1,121 @@
+<template>
+  <section class="reference-library">
+    <div class="reference-toolbar">
+      <n-button v-for="tab in tabs" :key="tab.value" size="small" :type="filter === tab.value ? 'primary' : 'default'" secondary @click="setFilter(tab.value)">{{ tab.label }}</n-button>
+      <n-input v-model:value="search" size="small" clearable placeholder="搜索名称、来源或标签" class="reference-search" @update:value="debouncedLoad" />
+      <n-button size="small" secondary :loading="loading" @click="load(false)">刷新</n-button>
+      <n-button v-if="!selectable" size="small" secondary :loading="uploading" @click="fileInput?.click()">上传参考图</n-button>
+      <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden @change="upload" />
+    </div>
+    <p class="reference-help muted-3">{{ selectable ? `按选择顺序添加，最多 ${max} 张。点击查看可预览大图。` : '上传及用过的参考图统一保存在这里，设为常用后可在创作中快速选择。' }}</p>
+    <div v-if="loading && !items.length" class="reference-empty">正在加载参考图…</div>
+    <div v-else-if="!items.length" class="reference-empty muted">{{ filter === 'favorite' ? '暂无常用参考图，可在全部参考图中标记。' : filter === 'trash' ? '参考图回收站为空。' : '暂无符合条件的参考图，上传图片或从图库选取后会自动归档。' }}</div>
+    <div v-else class="reference-grid">
+      <article v-for="asset in items" :key="asset.id" class="reference-card" :class="{ selected: selected.some(ref => ref.assetId === asset.id) }">
+        <button class="reference-image" :disabled="asset.missing" :aria-label="`查看 ${asset.name}`" @click="openDetail(asset)">
+          <img v-if="!asset.missing" :src="asset.url" :alt="asset.name" loading="lazy" />
+          <span v-else>文件缺失</span>
+          <span v-if="asset.favorite" class="reference-favorite">常用</span>
+        </button>
+        <div class="reference-name" :title="asset.name">{{ asset.name }}</div>
+        <div class="reference-meta muted-3">{{ asset.width }} × {{ asset.height }} · 使用 {{ asset.useCount }} 次</div>
+        <div class="reference-actions">
+          <n-button v-if="filter !== 'trash'" size="tiny" :disabled="asset.missing" :type="selectable && selected.some(ref => ref.assetId === asset.id) ? 'primary' : 'default'" secondary @click="useAsset(asset)">{{ selectable ? selected.some(ref => ref.assetId === asset.id) ? `已选 ${selected.findIndex(ref => ref.assetId === asset.id) + 1}` : '选择' : '用作参考' }}</n-button>
+          <n-button size="tiny" text @click="openDetail(asset)">查看</n-button>
+          <n-button v-if="asset.missing && /^https?:\/\//i.test(asset.sourceUrl)" size="tiny" text type="primary" :loading="caching === asset.id" @click="cacheAsset(asset)">重新缓存</n-button>
+          <n-button v-if="filter !== 'trash'" size="tiny" text @click="change(asset, { favorite: !asset.favorite })">{{ asset.favorite ? '取消常用' : '设为常用' }}</n-button>
+          <n-button v-else size="tiny" text type="primary" @click="change(asset, { trash: false })">恢复</n-button>
+        </div>
+      </article>
+    </div>
+    <div class="reference-footer">
+      <span class="muted-3">{{ items.length }} / {{ total }} 张</span>
+      <n-button v-if="hasMore" size="small" secondary :loading="loading" @click="load(true)">加载更多</n-button>
+      <template v-if="selectable">
+        <span class="muted">已选 {{ selected.length }} 张</span>
+        <n-button size="small" type="primary" :disabled="!selected.length" @click="emit('select', selected.slice())">添加所选参考图</n-button>
+      </template>
+    </div>
+    <n-modal v-model:show="detailVisible" preset="card" :title="detail?.name || '参考图'" style="width: min(840px, 94vw)">
+      <template v-if="detail">
+        <div class="reference-preview"><img v-if="!detail.missing" :src="detail.url" :alt="detail.name" /><span v-else class="muted">文件缺失，历史记录仍保留。</span></div>
+        <div class="reference-detail-info muted">来源：{{ sourceLabel(detail.sourceType) }}{{ detail.sourceFile ? ` · ${detail.sourceFile}` : '' }}<br />最近使用：{{ detail.lastUsedAt ? new Date(detail.lastUsedAt).toLocaleString() : '尚未用于生成' }} · 使用 {{ detail.useCount }} 次</div>
+        <div v-if="!selectable" class="reference-editor"><n-input v-model:value="draftName" placeholder="参考图名称" /><n-input v-model:value="draftTags" placeholder="标签，以逗号分隔" /><n-button size="small" :loading="saving" @click="saveDetail">保存名称与标签</n-button></div>
+        <div v-if="history.length" class="reference-history"><b>最近使用记录</b><div v-for="entry in history" :key="entry.usageKey" class="muted-3">{{ new Date(entry.createdAt).toLocaleString() }} · {{ entry.taskId || entry.usageKey }}</div></div>
+      </template>
+      <template #footer><div v-if="detail" class="reference-actions">
+        <n-button v-if="!detail.deletedAt" size="small" :disabled="detail.missing" type="primary" @click="useAsset(detail); detailVisible = false">{{ selectable ? '选择参考图' : '带入创作' }}</n-button>
+        <n-button v-if="detail.missing && /^https?:\/\//i.test(detail.sourceUrl)" size="small" :loading="caching === detail.id" @click="cacheAsset(detail)">重新缓存</n-button>
+        <n-button size="small" secondary @click="change(detail, { favorite: !detail.favorite })">{{ detail.favorite ? '取消常用' : '设为常用' }}</n-button>
+        <n-button v-if="!selectable" size="small" secondary :type="detail.deletedAt ? 'primary' : 'error'" @click="change(detail, { trash: !detail.deletedAt }); detailVisible = false">{{ detail.deletedAt ? '恢复参考图' : '移入回收站' }}</n-button>
+        <n-button size="small" @click="detailVisible = false">关闭</n-button>
+      </div></template>
+    </n-modal>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { onMounted, onActivated, onUnmounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { useMessage } from 'naive-ui';
+import { get, post, patch, fileToDataUrl } from '@/api';
+import { useStudioStore } from '@/stores/studio';
+import type { ReferenceAsset, RefItem } from '@/types';
+const props = withDefaults(defineProps<{ selectable?: boolean; max?: number; initialFilter?: string; existing?: RefItem[] }>(), { selectable: false, max: 6, initialFilter: 'all', existing: () => [] });
+const emit = defineEmits<{ select: [refs: RefItem[]] }>();
+const router = useRouter(); const studio = useStudioStore(); const msg = useMessage();
+const tabs = props.selectable ? [{ value: 'favorite', label: '常用' }, { value: 'recent', label: '最近使用' }, { value: 'all', label: '全部参考图' }] : [{ value: 'all', label: '全部' }, { value: 'recent', label: '最近使用' }, { value: 'favorite', label: '常用' }, { value: 'trash', label: '回收站' }];
+const filter = ref(props.initialFilter); const search = ref(''); const items = ref<ReferenceAsset[]>([]); const total = ref(0); const hasMore = ref(false); const loading = ref(false);
+const selected = ref<RefItem[]>([]); const fileInput = ref<HTMLInputElement | null>(null); const uploading = ref(false); const saving = ref(false);
+const caching = ref<string | null>(null);
+const detailVisible = ref(false); const detail = ref<ReferenceAsset | null>(null); const draftName = ref(''); const draftTags = ref('');
+const history = ref<{ usageKey: string; taskId: string | null; createdAt: string }[]>([]); let requestSeq = 0; let timer: ReturnType<typeof setTimeout> | undefined; let initialFallback = false;
+const toRef = (asset: ReferenceAsset): RefItem => ({ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name });
+async function load(append = false) {
+  const seq = ++requestSeq; loading.value = true;
+  const qs = new URLSearchParams({ limit: '48', offset: String(append ? items.value.length : 0) });
+  if (search.value.trim()) qs.set('q', search.value.trim());
+  if (filter.value === 'favorite') qs.set('favorite', '1'); if (filter.value === 'recent') qs.set('recent', '1'); if (filter.value === 'trash') qs.set('trash', '1');
+  try { const result = await get(`/api/references?${qs}`); if (seq !== requestSeq) return; items.value = append ? [...items.value, ...result.items] : result.items; total.value = result.total; hasMore.value = result.hasMore; if (!initialFallback && props.selectable && filter.value === 'favorite' && !search.value && !result.total) { initialFallback = true; filter.value = 'recent'; await load(); } else initialFallback = true; }
+  catch (error: any) { msg.error(error.message || '加载参考图失败'); }
+  finally { if (seq === requestSeq) loading.value = false; }
+}
+function setFilter(value: string) { filter.value = value; load(); }
+function debouncedLoad() { clearTimeout(timer); timer = setTimeout(() => load(), 220); }
+async function change(asset: ReferenceAsset, body: Record<string, unknown>) {
+  try { const result = await patch(`/api/references/${asset.id}`, body); if (detail.value?.id === asset.id) detail.value = result.item; await load(); }
+  catch (error: any) { msg.error(error.message || '更新参考图失败'); }
+}
+async function openDetail(asset: ReferenceAsset) {
+  detail.value = asset; draftName.value = asset.name; draftTags.value = asset.tags.join(', '); history.value = []; detailVisible.value = true;
+  try { const result = await get(`/api/references/${asset.id}`); if (detail.value?.id === asset.id) { detail.value = result.item; history.value = result.history || []; } } catch (error: any) { msg.error(error.message); }
+}
+async function cacheAsset(asset: ReferenceAsset) {
+  if (caching.value) return; caching.value = asset.id;
+  try { const result = await post(`/api/references/${asset.id}/cache`); if (detail.value?.id === asset.id) { detail.value = result.item; history.value = result.history || []; } await load(); msg.success('参考图已重新缓存，历史使用记录已保留'); }
+  catch (error: any) { msg.error(error.message || '重新缓存参考图失败'); }
+  finally { caching.value = null; }
+}
+async function saveDetail() { if (!detail.value) return; saving.value = true; await change(detail.value, { name: draftName.value, tags: draftTags.value.split(/[,，]/).map(t => t.trim()).filter(Boolean) }); saving.value = false; }
+function useAsset(asset: ReferenceAsset) {
+  if (asset.missing || asset.deletedAt) return;
+  if (!props.selectable) { studio.sendToCreate({ refs: [toRef(asset)] }); router.push('/create'); return; }
+  const index = selected.value.findIndex(ref => ref.assetId === asset.id);
+  if (index >= 0) { selected.value.splice(index, 1); return; }
+  if (props.existing.some(ref => ref.assetId === asset.id || ref.kind === 'ref' && ref.file === asset.file)) return msg.info('该参考图已经添加');
+  if (selected.value.length >= props.max) return msg.warning(`本次最多选择 ${props.max} 张参考图`);
+  selected.value.push(toRef(asset));
+}
+async function upload(event: Event) {
+  const files = Array.from((event.target as HTMLInputElement).files || []); uploading.value = true;
+  try { for (const file of files) await post('/api/references', { data: await fileToDataUrl(file), name: file.name }); await load(); msg.success(`已归档 ${files.length} 张参考图`); }
+  catch (error: any) { msg.error(error.message || '上传参考图失败'); await load(); }
+  finally { uploading.value = false; if (fileInput.value) fileInput.value.value = ''; }
+}
+function sourceLabel(source: string) { return ({ upload: '本地上传', gallery: '作品图库', image: '作品图库', url: '图片地址' } as Record<string, string>)[source] || source; }
+onMounted(() => load()); onActivated(() => load()); onUnmounted(() => { requestSeq += 1; clearTimeout(timer); });
+</script>
+
+<style scoped>
+.reference-library{display:flex;flex-direction:column;gap:12px;min-height:0}.reference-toolbar,.reference-actions,.reference-footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.reference-search{width:240px;max-width:100%}.reference-help{font-size:12px;margin:0}.reference-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:12px}.reference-card{padding:8px;border:1px solid var(--pc-border);border-radius:10px;background:var(--pc-surface)}.reference-card.selected{border-color:var(--pc-primary)}.reference-image{display:block;position:relative;width:100%;height:150px;background:var(--pc-surface-2);border:0;border-radius:6px;overflow:hidden;color:var(--pc-text-3);cursor:pointer}.reference-image img{width:100%;height:100%;object-fit:contain}.reference-favorite{position:absolute;top:7px;right:7px;padding:2px 6px;border-radius:4px;background:var(--pc-primary);color:#fff;font-size:11px}.reference-name{font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:8px}.reference-meta{font-size:11px;margin:4px 0 8px}.reference-empty{padding:40px 15px;text-align:center}.reference-footer{justify-content:flex-end;font-size:12px}.reference-preview{display:flex;align-items:center;justify-content:center;min-height:160px;max-height:60vh;background:var(--pc-surface-2);border-radius:8px}.reference-preview img{max-width:100%;max-height:60vh;object-fit:contain}.reference-detail-info{font-size:12px;margin:14px 0;overflow-wrap:anywhere}.reference-editor{display:grid;grid-template-columns:1fr 1fr auto;gap:8px}.reference-history{font-size:12px;max-height:120px;overflow:auto;margin-top:14px}.reference-image:focus-visible{outline:2px solid var(--pc-primary);outline-offset:2px}@media(max-width:600px){.reference-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.reference-editor{grid-template-columns:1fr}.reference-image{height:120px}}
+</style>

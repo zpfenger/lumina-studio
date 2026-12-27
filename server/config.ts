@@ -9,12 +9,20 @@ export const PORT = Number(process.env.PORT) || 4173;
 export const HOST = process.env.HOST || '127.0.0.1';
 
 /** 生成的图片仍然存放在 out/（老数据原地保留，不搬动、不改名） */
-export const OUT_DIR = path.join(ROOT, 'out');
+function configuredDirectory(variable: string, fallback: string): string {
+  const override = process.env[variable]?.trim();
+  if (!override) return path.join(ROOT, fallback);
+  if (override.includes('\0')) throw new Error(`${variable} 包含无效路径`);
+  const resolved = path.resolve(ROOT, override);
+  if (resolved === path.parse(resolved).root || resolved === ROOT) throw new Error(`${variable} 须指向独立的数据目录`);
+  return resolved;
+}
+export const OUT_DIR = configuredDirectory('LUMINA_OUT_DIR', 'out');
 export const TRASH_DIR = path.join(OUT_DIR, '.trash');
 export const THUMB_DIR = path.join(OUT_DIR, '.thumbs');
 
 /** 新增的数据目录：SQLite、参考图、背景图 */
-export const DATA_DIR = path.join(ROOT, 'data');
+export const DATA_DIR = configuredDirectory('LUMINA_DATA_DIR', 'data');
 export const DB_FILE = path.join(DATA_DIR, 'studio.db');
 export const REFS_DIR = path.join(DATA_DIR, 'refs');
 export const BG_DIR = path.join(DATA_DIR, 'backgrounds');

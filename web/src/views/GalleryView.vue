@@ -5,14 +5,14 @@
       <div class="page-title">
         <Images :size="20" style="color:var(--pc-primary)" />
         <span>图片库</span>
-        <span class="pill-tag">{{ totalCount }} 张</span>
-        <span class="muted-3" style="font-size: 12px; font-weight:400">
+        <span v-if="galleryMode === 'images'" class="pill-tag">{{ totalCount }} 张</span>
+        <span v-if="galleryMode === 'images'" class="muted-3" style="font-size: 12px; font-weight:400">
           <template v-if="hasActiveFilter">筛选自 {{ facets.total }} 张 · </template>
           {{ fmtBytes(facets.totalBytes) }}
         </span>
       </div>
 
-      <div class="top-ops">
+      <div v-if="galleryMode === 'images'" class="top-ops">
         <n-button size="small" type="primary" secondary @click="showPullModal = true">
           <template #icon><Download :size="14" /></template>手动拉取
         </n-button>
@@ -35,6 +35,9 @@
       </div>
     </div>
 
+    <div class="gallery-mode-tabs"><n-button size="small" :type="galleryMode === 'images' ? 'primary' : 'default'" secondary @click="galleryMode = 'images'">作品</n-button><n-button size="small" :type="galleryMode === 'references' ? 'primary' : 'default'" secondary @click="galleryMode = 'references'">参考图</n-button></div>
+    <div v-if="galleryMode === 'references'" class="page-scroll"><ReferenceLibrary /></div>
+    <div v-show="galleryMode === 'images'" class="gallery-workspace">
     <!-- 筛选条：高频条件常驻，其余收进「筛选」弹层 -->
     <div class="filter-bar">
       <n-input
@@ -291,6 +294,7 @@
       v-model:show="showPullModal"
       @pulled="load"
     />
+    </div>
   </div>
 </template>
 
@@ -308,6 +312,7 @@ import type { ImageFacets, ImageItem } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import PullImageModal from '@/components/PullImageModal.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import ReferenceLibrary from '@/components/ReferenceLibrary.vue';
 
 defineOptions({ name: 'GalleryView' });
 
@@ -317,6 +322,7 @@ const msg = useMessage();
 const dialog = useDialog();
 
 const PAGE_SIZE = 48;
+const galleryMode = ref<'images' | 'references'>('images');
 const items = shallowRef<ImageItem[]>([]);
 const totalCount = ref(0);
 const hasMore = ref(false);
@@ -790,6 +796,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.gallery-mode-tabs{display:flex;gap:8px;margin-bottom:12px}.gallery-workspace{display:flex;flex-direction:column;flex:1;min-height:0}
 .page-wrap {
   position: relative;
 }

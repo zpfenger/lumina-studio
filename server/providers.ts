@@ -87,7 +87,7 @@ export interface Model {
   createdAt: string;
 }
 
-export interface RefItem { kind: 'image' | 'ref' | 'url'; file?: string; url?: string; name?: string }
+export interface RefItem { kind: 'image' | 'ref' | 'url'; assetId?: string; file?: string; url?: string; name?: string }
 
 export interface GenParams {
   size?: string;

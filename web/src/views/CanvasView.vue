@@ -21,6 +21,7 @@
       </div>
 
       <div class="asset-tip muted-3">单击添加到画布中心，或直接拖拽放置</div>
+      <n-button size="tiny" secondary style="margin: 0 12px 10px" @click="showReferencePicker = true">从参考图库添加</n-button>
 
       <div ref="assetScrollRef" class="asset-scroll" @scroll="onAssetScroll">
         <div class="asset-grid">
@@ -837,6 +838,7 @@
       @update:image-id="(id) => detailId = id"
       @deleted="() => loadAssets(false)"
     />
+    <ReferencePickerModal v-model:show="showReferencePicker" :max="20" @select="addReferenceNodes" />
   </div>
 </template>
 
@@ -857,6 +859,7 @@ import type {
   CanvasRecord, ImageItem, PromptTemplate, RefItem, TaskItem,
 } from '@/types';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
+import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
 import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
 
 defineOptions({ name: 'CanvasView' });
@@ -865,6 +868,7 @@ const studio = useStudioStore();
 const router = useRouter();
 const msg = useMessage();
 const dialog = useDialog();
+const showReferencePicker = ref(false);
 
 const GROUP_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9', '#8b5cf6'];
 const NOTE_COLORS = [
@@ -2978,6 +2982,12 @@ function addImageNodes(imgs: ImageItem[], basePos?: { x: number; y: number }, se
   });
   if (selectNew && addedIds.length) selectedIds.value = new Set(addedIds);
   commitHistory();
+}
+
+function addReferenceNodes(refs: RefItem[]) {
+  const c = centerWorld(); const ids: string[] = [];
+  refs.forEach((ref, i) => { const id = nid('ref_'); nodes.value.push({ id, type: 'image', x: Math.round(c.x - 115 + (i % 3) * 252), y: Math.round(c.y - 110 + Math.floor(i / 3) * 242), w: 230, h: 220, z: maxZ() + 1, file: ref.file, url: ref.url, thumb: ref.url, refKind: 'ref', referenceAssetId: ref.assetId, title: ref.name || ref.file }); ids.push(id); });
+  selectedIds.value = new Set(ids); commitHistory();
 }
 
 async function uploadLocalImages(

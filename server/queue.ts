@@ -1,5 +1,6 @@
 import { all, get, run, insert, update, parseJson, nowIso, uid } from './db.ts';
 import { queueSettings } from './settings.ts';
+import { references } from './reference-store.ts';
 import { broadcast } from './events.ts';
 import {
   getModel, getProvider, listProviders, runGeneration, GenError,
@@ -178,13 +179,14 @@ export function taskStats() {
 /* ------------------------------------------------------------------
  * 创建
  * ------------------------------------------------------------------ */
-export function createTask(input: CreateTaskInput) {
+export function createTask(input: CreateTaskInput, options: { deferEvents?: boolean } = {}) {
   const model = getModel(input.modelId);
   if (!model) throw new Error('模型不存在');
   if (!model.enabled) throw new Error('该模型已停用');
   const prompt = String(input.prompt || '').trim();
   if (!prompt) throw new Error('请先填写提示词');
-  const refs = (input.refs || []).filter((r) => r && (r.file || r.url));
+  const rawRefs = (input.refs || []).filter((r) => r && (r.assetId || r.file || r.url));
+  const refs = rawRefs.map(ref => references.normalize(ref));
   if (refs.length && !model.caps.edit) throw new Error(`${model.name} 不支持参考图`);
   if (model.caps.requireRefs && !refs.length) throw new Error(`${model.name} 至少需要一张参考图`);
   if (refs.length > (model.caps.maxRefs || 6)) throw new Error(`${model.name} 最多支持 ${model.caps.maxRefs || 6} 张参考图`);
@@ -215,8 +217,8 @@ export function createTask(input: CreateTaskInput) {
     meta,
     created_at: nowIso(),
   });
-  emit(id);
-  setImmediate(tick);
+  references.recordUsage(refs, String(meta.batchId || meta.generationBatchId || id), id);
+  if (!options.deferEvents) { emit(id); setImmediate(tick); }
   return getTask(id)!;
 }
 

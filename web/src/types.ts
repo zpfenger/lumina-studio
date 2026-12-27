@@ -112,9 +112,16 @@ export interface Project {
 
 export interface RefItem {
   kind: 'image' | 'ref' | 'url';
+  assetId?: string;
   file?: string;
   url: string;
   name?: string;
+}
+
+export interface ReferenceAsset {
+  id: string; hash: string; file: string; url: string; name: string; sourceType: string; sourceFile: string; sourceUrl: string;
+  favorite: boolean; tags: string[]; width: number; height: number; bytes: number; useCount: number;
+  lastUsedAt: string | null; createdAt: string; deletedAt: string | null; missing: boolean;
 }
 
 export interface GenParams {
@@ -287,6 +294,7 @@ export interface CanvasNode {
   groupId?: string | null;
   // image
   imageId?: number;
+  referenceAssetId?: string;
   naturalWidth?: number;
   naturalHeight?: number;
   file?: string;

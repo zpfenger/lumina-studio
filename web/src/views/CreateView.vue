@@ -50,7 +50,7 @@
             @click="showPicker = true"
           >
             <Images :size="14" />
-            <span>从图库选</span>
+            <span>选择参考图</span>
           </button>
           <button v-if="refs.length" type="button" class="ref-clear" @click="refs = []">清空</button>
           <input ref="refInput" type="file" accept="image/*" multiple hidden @change="onFileSelect" />
@@ -75,6 +75,11 @@
         </div>
       </div>
 
+      <div v-if="caps.edit && commonReferences.length" class="common-reference-strip">
+        <span class="muted-3">常用参考图</span>
+        <button v-for="asset in commonReferences.slice(0, 8)" :key="asset.id" :title="asset.name" @click="onPickRefs([{ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name }])"><img :src="asset.url" :alt="asset.name" /></button>
+        <n-button size="tiny" text @click="showPicker = true">更多</n-button>
+      </div>
       <!-- 主提示词输入区 -->
       <div class="prompt-area">
         <textarea
@@ -439,6 +444,7 @@
             第 {{ refPreviewIdx + 1 }} / {{ refs.length }} 张参考图{{ refs.length > 1 ? '（可在顶部拖拽缩略图调整顺序）' : '' }}
           </span>
           <div style="display:flex; gap:8px">
+            <n-button size="small" secondary @click="togglePreviewCommon">{{ commonReferences.some(asset => asset.id === previewRefItem?.assetId) ? '取消常用' : '设为常用' }}</n-button>
             <n-button size="small" type="error" secondary @click="removePreviewRef">移出参考图</n-button>
             <n-button size="small" @click="refPreviewShow = false">关闭</n-button>
           </div>
@@ -473,7 +479,7 @@
     </n-modal>
 
     <!-- 弹窗：从图库选参考图 -->
-    <GalleryPickerModal v-model:show="showPicker" :max="Math.max(1, (caps.maxRefs || 6) - refs.length)" @select="onPickRefs" />
+    <ReferencePickerModal v-model:show="showPicker" :max="Math.max(1, (caps.maxRefs || 6) - refs.length)" :existing="refs" @select="onPickRefs" />
 
     <!-- 弹窗：选择提示词模板 -->
     <n-modal v-model:show="showTemplates" preset="card" title="选择提示词模板" style="width: min(740px, 92vw)">
@@ -551,7 +557,8 @@ import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToC
 import { useStudioStore } from '@/stores/studio';
 import type { GenParams, ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
-import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
+import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
+import { mergeReferenceSelection } from '@/reference-selection';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import PullImageModal from '@/components/PullImageModal.vue';
 
@@ -656,6 +663,7 @@ let createActive = true;
 let recentDirtyWhileAway = false;
 
 const showPicker = ref(false);
+watch(showPicker, visible => { if (!visible) loadCommonReferences(); });
 const detailVisible = ref(false);
 const detailId = ref<number | null>(null);
 const detailItems = ref<ImageItem[]>([]);
@@ -880,7 +888,7 @@ async function uploadRefFiles(files: FileList | File[]) {
     try {
       const data = await fileToDataUrl(file);
       const r = await post('/api/refs', { data, name: file.name });
-      refs.value.push(r.item);
+      await onPickRefs([r.item]);
     } catch (err: any) {
       msg.error(err.message || '参考图上传失败');
     }
@@ -967,21 +975,31 @@ function onPaste(e: ClipboardEvent) {
   if (imgs.length) uploadRefFiles(imgs);
 }
 
-function onPickRefs(items: ImageItem[]) {
+async function onPickRefs(items: RefItem[]) {
+  if (!caps.value.edit) return msg.warning('当前模型不支持参考图');
   const limit = caps.value.maxRefs || 6;
-  if (refs.value.length + items.length > limit) msg.warning(`该模型最多支持 ${limit} 张参考图，超出部分未添加`);
-  for (const img of items) {
-    if (refs.value.length >= limit) break;
-    refs.value.push({ kind: 'image', file: img.file, url: img.url, name: img.file });
-  }
+  try {
+    const normalized = new Map<RefItem, RefItem>();
+    for (const ref of refs.value.slice()) normalized.set(ref, ref.assetId ? ref : (await post('/api/references', { ref })).ref);
+    const current = refs.value.map(ref => normalized.get(ref) || ref);
+    const result = mergeReferenceSelection(current, items, limit);
+    if (result.overflow) return msg.warning(`该模型最多支持 ${limit} 张参考图，请减少选择`);
+    refs.value = result.items;
+  } catch (error: any) { msg.error(error.message || '添加参考图失败'); }
 }
 
-function addImageAsRef(img: ImageItem) {
+const commonReferences = ref<import('@/types').ReferenceAsset[]>([]);
+async function loadCommonReferences() { try { const result = await get('/api/references?favorite=1&limit=100'); commonReferences.value = result.items.filter((asset: import('@/types').ReferenceAsset) => !asset.missing); } catch { /* selection dialog exposes load failures */ } }
+async function togglePreviewCommon() {
+  const current = previewRefItem.value; if (!current) return;
+  try { const result = await post('/api/references', { ref: current }); Object.assign(current, result.ref); const favorite = !commonReferences.value.some(asset => asset.id === result.ref.assetId); await patch(`/api/references/${result.ref.assetId}`, { favorite }); await loadCommonReferences(); msg.success(favorite ? '已设为常用参考图' : '已取消常用'); }
+  catch (error: any) { msg.error(error.message || '更新常用参考图失败'); }
+}
+
+async function addImageAsRef(img: ImageItem) {
   if (!caps.value.edit) return msg.warning('当前所选模型不支持参考图');
-  const limit = caps.value.maxRefs || 6;
-  if (refs.value.length >= limit) return msg.warning(`最多 ${limit} 张参考图`);
-  refs.value.push({ kind: 'image', file: img.file, url: img.url, name: img.file });
-  msg.success('已加入参考图');
+  try { const result = await post('/api/references', { ref: { kind: 'image', file: img.file, url: img.url, name: img.file } }); await onPickRefs([result.ref]); }
+  catch (error: any) { msg.error(error.message || '归档参考图失败'); }
 }
 
 function sendOneToCanvas(img: ImageItem) {
@@ -1361,6 +1379,7 @@ onMounted(() => {
   applyHandoff(studio.consumeDraft());
   if (studio.tasks.length) feedTab.value = 'tasks';
   loadPresets();
+  loadCommonReferences();
   loadRecent();
   if (resultsScrollRef.value) {
     resultsWidth.value = resultsScrollRef.value.clientWidth || 1080;
@@ -1382,6 +1401,7 @@ onMounted(() => {
 
 onActivated(() => {
   createActive = true;
+  loadCommonReferences();
   applyHandoff(studio.consumeDraft());
   if (recentDirtyWhileAway) {
     recentDirtyWhileAway = false;
@@ -1402,6 +1422,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.common-reference-strip{display:flex;align-items:center;gap:8px;padding:0 16px 10px;font-size:11px;flex-wrap:wrap}.common-reference-strip > button:not(.n-button){width:36px;height:36px;border:1px solid var(--pc-border);padding:0;border-radius:5px;overflow:hidden;cursor:pointer;background:var(--pc-surface)}.common-reference-strip img{width:100%;height:100%;object-fit:cover}
 .create-shell {
   height: 100%;
   width: 100%;

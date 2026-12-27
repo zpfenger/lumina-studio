@@ -28,6 +28,7 @@ import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
 import { registerPromptCenter } from './prompt-center.ts';
 import { registerDataTransfer } from './data-transfer.ts';
+import { references, registerReferenceRoutes, cacheReferences } from './reference-store.ts';
 import { listComfyLoras } from './comfyui.ts';
 import { getComfyPreset } from './comfyui-presets.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
@@ -451,10 +452,12 @@ app.delete('/api/projects/:id', wrap((req, res) => {
 /* ------------------------------------------------------------------
  * 参考图上传
  * ------------------------------------------------------------------ */
+registerReferenceRoutes(app);
 app.post('/api/refs', wrap((req, res) => {
   const data = String(req.body?.data || '');
   if (!data) throw new HttpError(400, '缺少图片数据');
-  const saved = saveRef(data);
+  const saved = saveRef(data, req.body?.name);
+  broadcast('references', {});
   res.json({ item: { ...saved, name: req.body?.name || saved.file } });
 }));
 
@@ -468,7 +471,7 @@ app.get('/api/tasks', wrap((req, res) => {
   res.json({ items: listTasks(statuses, limit), stats: taskStats() });
 }));
 
-app.post('/api/tasks', wrap((req, res) => {
+app.post('/api/tasks', wrap(async (req, res) => {
   const b = req.body || {};
   const task = createTask({
     modelId: String(b.modelId || ''),
@@ -476,7 +479,7 @@ app.post('/api/tasks', wrap((req, res) => {
     prompt: String(b.prompt || ''),
     negativePrompt: String(b.negativePrompt || ''),
     params: b.params || {},
-    refs: Array.isArray(b.refs) ? b.refs : [],
+    refs: await cacheReferences(Array.isArray(b.refs) ? b.refs : []),
     projectId: b.projectId || null,
     source: String(b.source || 'create'),
     meta: b.meta || {},
@@ -763,6 +766,7 @@ registerDataTransfer(app, {
   dirs: { out: OUT_DIR, refs: REFS_DIR, backgrounds: BG_DIR, 'prompt-images': path.join(DATA_DIR, 'prompt-images') },
   onImported: (type) => {
     if (type === 'config') { promptCenter.refreshSources(); setImmediate(tick); }
+    if (type === 'images' || type === 'canvases') references.backfill();
     broadcast('data-imported', { type });
   },
 });
@@ -911,6 +915,7 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
  * ------------------------------------------------------------------ */
 async function main() {
   await runMigration();
+  references.backfill();
   recoverOnBoot();
   setImmediate(tick);
 
