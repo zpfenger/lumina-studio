@@ -34,3 +34,9 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# 仅供本地参考的设计文档与原型
+/docs/creation-and-llm-design.md
+/docs/settings-redesign-prototype.html
+/docs/settings-redesign-desktop.png
+/docs/settings-redesign-mobile.png
