@@ -74,4 +74,3 @@ test('retry requires the explicit enabled endpoint and never falls back from a d
   assert.throws(() => validateCreationRetryEntry('text::p::removed', [m], [provider]), /入口不可用/);
   assert.equal(validateCreationRetryEntry('text::p::text-endpoint', [m], [provider]), 'text::p::text-endpoint');
 });
-
