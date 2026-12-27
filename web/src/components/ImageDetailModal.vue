@@ -127,21 +127,6 @@
             <span class="compare-badge right">生成结果</span>
           </div>
 
-          <!-- 多参考图切换胶囊 -->
-          <div v-if="compareMode && (detail.refs?.length || 0) > 1" class="compare-ref-bar glass-panel" @pointerdown.stop>
-            <button
-              v-for="(r, idx) in detail.refs"
-              :key="idx"
-              type="button"
-              class="compare-ref-btn"
-              :class="{ active: compareRefIdx === idx }"
-              @click="compareRefIdx = idx"
-            >
-              <img :src="r.url" :alt="r.name || 'ref'" />
-              <span>#{{ idx + 1 }}</span>
-            </button>
-          </div>
-
           <!-- 常规缩放看图模式 -->
           <template v-else>
             <!-- 原图加载中提示（大尺寸原图下载时避免空白） -->
@@ -162,6 +147,21 @@
               @error="imgLoading = false"
             />
           </template>
+
+          <!-- 多参考图切换胶囊（独立于对比 / 常规看图分支） -->
+          <div v-if="compareMode && (detail.refs?.length || 0) > 1" class="compare-ref-bar glass-panel" @pointerdown.stop>
+            <button
+              v-for="(r, idx) in detail.refs"
+              :key="idx"
+              type="button"
+              class="compare-ref-btn"
+              :class="{ active: compareRefIdx === idx }"
+              @click="compareRefIdx = idx"
+            >
+              <img :src="r.url" :alt="r.name || 'ref'" />
+              <span>#{{ idx + 1 }}</span>
+            </button>
+          </div>
 
           <!-- 右切换按钮 -->
           <button
