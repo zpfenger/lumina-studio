@@ -30,6 +30,8 @@ import { addClient, broadcast } from './events.ts';
 import { runMigration } from './migrate.ts';
 import { registerPromptCenter } from './prompt-center.ts';
 import { registerDataTransfer } from './data-transfer.ts';
+import { registerLlm } from './llm.ts';
+import { createLlmImageReader } from './llm-image-reader.ts';
 import { references, registerReferenceRoutes, cacheReferences } from './reference-store.ts';
 import { listComfyLoras } from './comfyui.ts';
 import { getComfyPreset } from './comfyui-presets.ts';
@@ -776,11 +778,20 @@ const promptCenter = registerPromptCenter(app, {
   fetcher: promptSourceFetcher,
 });
 
+const llm = registerLlm(app, {
+  db,
+  mediaDir: path.join(DATA_DIR, 'llm-inputs'),
+  fetcher: upstreamFetch,
+  readImage: createLlmImageReader({ db, directories: { out: OUT_DIR, refs: REFS_DIR, 'prompt-images': path.join(DATA_DIR, 'prompt-images') }, references }),
+  broadcast,
+  autoStart: false,
+});
+
 registerDataTransfer(app, {
   db,
   dirs: { out: OUT_DIR, refs: REFS_DIR, backgrounds: BG_DIR, 'prompt-images': path.join(DATA_DIR, 'prompt-images') },
   onImported: (type) => {
-    if (type === 'config') { promptCenter.refreshSources(); setImmediate(tick); }
+    if (type === 'config') { promptCenter.refreshSources(); llm.refresh(); setImmediate(tick); }
     if (type === 'images' || type === 'canvases') references.backfill();
     broadcast('data-imported', { type });
   },
@@ -932,6 +943,7 @@ async function main() {
   await runMigration();
   references.backfill();
   recoverOnBoot();
+  llm.startQueue();
   setImmediate(tick);
 
   const server = http.createServer(app);

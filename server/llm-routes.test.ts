@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import express from 'express';
+import sharp from 'sharp';
+import { registerLlm } from './llm.ts';
+
+const PNG = await sharp(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')).png().toBuffer();
+for (const hiddenDirectory of [false, true]) test(`LLM routes serve configuration, text jobs, translations and vision snapshots without leaking keys (${hiddenDirectory ? 'hidden media directory' : 'regular media directory'})`, { timeout: 10000 }, async t => {
+  const db = new DatabaseSync(':memory:'); db.exec("CREATE TABLE prompts(id TEXT PRIMARY KEY,content TEXT);INSERT INTO prompts(id,content)VALUES('prompt-1','white flower')");
+  const mediaRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-llm-routes-'));
+  const mediaDir = hiddenDirectory ? path.join(mediaRoot, '.cache', 'llm-inputs') : mediaRoot;
+  const app = express(); app.use(express.json());
+  const service = registerLlm(app, { db, mediaDir, autoStart: false, fetcher: async url => new Response(JSON.stringify(url.endsWith('/models') ? { data: [{ id: 'discovered', input_modalities: ['text','image'] }] } : { choices: [{ message: { content: '柔和光线下的白花' } }] }), { headers: { 'Content-Type': 'application/json' } }) });
+  const server = http.createServer(app); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  t.after(async () => { service.dispose(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); db.close(); fs.rmSync(mediaRoot, { recursive: true, force: true }); });
+  const send = async (route: string, body?: unknown, method = 'POST') => { const response = await fetch(base + route, { method, headers: { 'Content-Type': 'application/json' }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }); return { status: response.status, data: await response.json() as any }; };
+  const connection = (await send('/api/llm/connections', { name: '本地测试服务', protocol: 'openai-compatible', baseUrl: 'http://127.0.0.1:4191', apiPrefix: '/v1', apiKey: 'local-test-secret' })).data.item;
+  assert.equal(connection.apiKey, undefined); assert.equal(connection.api_key, undefined); assert.equal(JSON.stringify(connection).includes('local-test-secret'), false);
+  await send(`/api/llm/connections/${connection.id}/models`, { id: 'text', text: 'supported', vision: 'unsupported' });
+  await send(`/api/llm/connections/${connection.id}/models`, { id: 'vision', text: 'supported', vision: 'supported' });
+  assert.equal((await send('/api/llm/preferences', { text: { connectionId: connection.id, modelId: 'text' }, vision: { connectionId: connection.id, modelId: 'vision' }, concurrency: 2 }, 'PUT')).status, 200);
+  const textJob = (await send('/api/llm/jobs', { operation: 'translate', promptId: 'prompt-1' })).data.item;
+  assert.equal(textJob.status, 'queued'); service.startQueue();
+  async function wait(id: string) { for (let i = 0; i < 100; i += 1) { const job = (await send(`/api/llm/jobs/${id}`, undefined, 'GET')).data.item; if (!['queued','running'].includes(job.status)) return job; await new Promise(resolve => setTimeout(resolve, 10)); } throw new Error('LLM route job timeout'); }
+  assert.equal((await wait(textJob.id)).status, 'succeeded');
+  assert.equal(db.prepare("SELECT content FROM prompts WHERE id='prompt-1'").get()!.content, 'white flower');
+  const translations = (await send('/api/prompts/prompt-1/translations', undefined, 'GET')).data.items; assert.equal(translations[0].content, '柔和光线下的白花'); assert.equal(translations[0].stale, false);
+  const rejected = await send('/api/llm/jobs', { operation: 'reverse', connectionId: connection.id, modelId: 'text', image: { dataUrl: 'data:image/png;base64,' + PNG.toString('base64') } }); assert.equal(rejected.status, 400); assert.match(rejected.data.error.message, /不支持图片/);
+  const visionJob = (await send('/api/llm/jobs', { operation: 'reverse', image: { dataUrl: 'data:image/png;base64,' + PNG.toString('base64') } })).data.item;
+  assert.equal((await wait(visionJob.id)).status, 'succeeded');
+  const snapshot = await fetch(base + `/api/llm/jobs/${visionJob.id}/image`); assert.equal(snapshot.status, 200); assert.equal(snapshot.headers.get('cache-control'), 'no-store'); assert.match(snapshot.headers.get('content-type') || '', /image\/png/); assert.ok((await snapshot.arrayBuffer()).byteLength > 0);
+  const missingSnapshot = await fetch(base + '/api/llm/jobs/missing/image'); assert.equal(missingSnapshot.status, 404); assert.equal(missingSnapshot.headers.get('cache-control'), 'no-store');
+  const discovered = await send(`/api/llm/connections/${connection.id}/discover`); assert.equal(discovered.status, 200); assert.equal(discovered.data.items.find((item: any) => item.id === 'discovered').vision, 'supported');
+  await send(`/api/llm/connections/${connection.id}`, undefined, 'DELETE');
+  const remaining = (await send('/api/llm/connections', undefined, 'GET')).data; assert.equal(remaining.items.length, 0); assert.equal(remaining.preferences.text, null); assert.equal(remaining.preferences.vision, null);
+});
