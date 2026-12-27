@@ -11,7 +11,7 @@
     >
       <!-- 内嵌参考图条（仅当模型支持参考图时显示，支持点击查看大图与拖拽排序） -->
       <div class="composer-top">
-        <div v-if="caps.edit" class="ref-inline-bar">
+        <div v-if="referenceCaps.canUseRefs || refs.length" class="ref-inline-bar">
           <div
             v-for="(r, idx) in refs"
             :key="`${r.url}-${idx}`"
@@ -35,16 +35,16 @@
           </div>
 
           <button
-            v-if="refs.length < (caps.maxRefs || 6)"
+            v-if="referenceCaps.canUseRefs && refs.length < referenceCaps.maxRefs"
             type="button"
             class="ref-trigger"
             @click="refInput?.click()"
           >
             <ImagePlus :size="14" />
-            <span>{{ refs.length ? `添加参考图 (${refs.length}/${caps.maxRefs || 6})` : '添加参考图 / 拖入或粘贴' }}</span>
+            <span>{{ refs.length ? `添加参考图 (${refs.length}/${referenceCaps.maxRefs})` : '添加参考图 / 拖入或粘贴' }}</span>
           </button>
           <button
-            v-if="refs.length < (caps.maxRefs || 6)"
+            v-if="referenceCaps.canUseRefs && refs.length < referenceCaps.maxRefs"
             type="button"
             class="ref-trigger subtle"
             @click="showPicker = true"
@@ -57,7 +57,7 @@
         </div>
 
         <!-- 模板 / 预设 / 灵感：与参考图能力无关，任何模型都保留入口 -->
-        <div class="ref-right-tools" :class="{ 'no-refs': !caps.edit }">
+        <div class="ref-right-tools" :class="{ 'no-refs': !referenceCaps.canUseRefs }">
           <n-button text size="tiny" @click="openTemplatePicker">
             <template #icon><BookMarked :size="13" /></template>提示词模板
           </n-button>
@@ -72,10 +72,12 @@
           <n-button text size="tiny" @click="fillIdea" title="从已保存的提示词模板中随机寻找灵感">
             <template #icon><Dices :size="13" /></template>灵感
           </n-button>
+          <n-button text size="tiny" :disabled="!prompt.trim()" @click="openAssistant('optimize')">优化提示词</n-button>
+          <n-button text size="tiny" @click="openAssistant('generate')">AI 生成提示词</n-button>
         </div>
       </div>
 
-      <div v-if="caps.edit && commonReferences.length" class="common-reference-strip">
+      <div v-if="referenceCaps.canUseRefs && commonReferences.length" class="common-reference-strip">
         <span class="muted-3">常用参考图</span>
         <button v-for="asset in commonReferences.slice(0, 8)" :key="asset.id" :title="asset.name" @click="onPickRefs([{ kind: 'ref', assetId: asset.id, file: asset.file, url: asset.url, name: asset.name }])"><img :src="asset.url" :alt="asset.name" /></button>
         <n-button size="tiny" text @click="showPicker = true">更多</n-button>
@@ -98,7 +100,7 @@
       </div>
 
       <!-- 负面提示词（仅模型支持时出现） -->
-      <div v-if="caps.negativePrompt" class="neg-row">
+      <div v-if="referenceCaps.canUseNegative" class="neg-row">
         <span class="neg-label">负面</span>
         <input
           v-model="negativePrompt"
@@ -226,6 +228,7 @@
         </div>
 
         <div class="toolbar-submit">
+          <n-button size="small" secondary @click="openChannels">{{ secondaryChannels.length ? `${generationChannels.length} 个渠道` : '添加渠道' }}</n-button>
           <span class="save-badge" title="所有生成的图片均自动保存至本地 out/ 目录">
             <HardDriveDownload :size="13" />
             <span>自动存本地</span>
@@ -237,7 +240,7 @@
             @click="submit"
           >
             <Sparkles :size="16" />
-            <span>{{ submitting ? '提交中…' : `生成图像 (${count})` }}</span>
+            <span>{{ submitting ? '提交中…' : `生成图像 (${plannedImages})` }}</span>
           </button>
         </div>
       </div>
@@ -262,7 +265,13 @@
           <span v-else-if="loras.length" class="muted-3">仅使用适配当前底模的 LoRA，强度和触发词按模型说明设置。</span>
         </div>
       </div>
-      <div v-if="caps.requireRefs && !refs.length" class="muted">图像编辑需要至少一张参考图；多图按顶部顺序输入。</div>
+      <div v-if="referenceCaps.requiresRefs && !refs.length" class="muted">图像编辑渠道需要至少一张参考图；多图按顶部顺序输入。</div>
+      <div v-if="secondaryChannels.length" class="creation-channel-summary">
+        <span>{{ generationChannels.length }} 个渠道 · 预计 {{ plannedImages }} 张 · 各渠道独立生成</span>
+        <n-button size="tiny" text @click="showChannels = true">编辑渠道参数</n-button>
+      </div>
+      <label v-if="refs.length && !caps.requireRefs" class="creation-prompt-only"><input v-model="primaryPromptOnly" type="checkbox" />主渠道仅使用提示词</label>
+      <p v-for="error in channelErrors" :key="error" class="creation-channel-error" role="alert">{{ error }}</p>
     </section>
 
     <!-- 下方大视野：实时生成流 + 最近本地作品 -->
@@ -279,7 +288,7 @@
         </div>
         <div class="res-tabs">
           <button class="tab-chip" :class="{ active: feedTab === 'tasks' }" @click="feedTab = 'tasks'">
-            本次任务 ({{ studio.tasks.length }})
+            本次任务 ({{ batches.length + standaloneTasks.length }})
           </button>
           <button class="tab-chip" :class="{ active: feedTab === 'recent' }" @click="feedTab = 'recent'; loadRecent()">
             最近作品 ({{ studio.facets.total }})
@@ -292,9 +301,17 @@
 
       <div ref="resultsScrollRef" class="results-scroll" @scroll="onResultsScroll">
         <!-- 实时任务流 -->
-        <template v-if="feedTab === 'tasks' && studio.tasks.length">
+        <div v-if="feedTab === 'tasks' && batchesError" class="creation-channel-error" role="alert">{{ batchesError }} <n-button size="tiny" text @click="loadBatches">重试加载</n-button></div>
+        <template v-if="feedTab === 'tasks' && (batches.length || standaloneTasks.length || pendingSubmissions.length)">
+          <div v-for="pending in pendingSubmissions" :key="pending.submissionKey" class="creation-pending">
+            <span>提交待确认 · {{ pending.body.channels.length }} 个渠道 · {{ cleanPrompt(pending.body.prompt).slice(0, 60) }}</span>
+            <n-button size="tiny" :disabled="submitting" @click="recoverPending(pending)">恢复这次提交</n-button>
+          </div>
+          <GenerationBatchFeed :batches="batches" :models="studio.models" :providers="studio.providers" :now="nowTick" :submitting="submitting"
+            @updated="rememberBatch" @restore="restoreBatch" @repeat="repeatBatch" @detail="image => openDetail(image.id, allTaskImages)"
+            @reference="addImageAsRef" @canvas="sendOneToCanvas" @trash="trashOneImage" @pull="openPullModal" @quick-pull="quickPullTask" />
           <div class="task-feed">
-            <div v-for="t in studio.tasks.slice(0, 30)" :key="t.id" class="feed-card glass-subtle">
+            <div v-for="t in standaloneTasks.slice(0, 30)" :key="t.id" class="feed-card glass-subtle">
               <div class="feed-head">
                 <div class="feed-badges">
                   <n-tag size="tiny" :type="statusType(t.status)" :bordered="false">{{ statusText(t.status) }}</n-tag>
@@ -444,6 +461,7 @@
             第 {{ refPreviewIdx + 1 }} / {{ refs.length }} 张参考图{{ refs.length > 1 ? '（可在顶部拖拽缩略图调整顺序）' : '' }}
           </span>
           <div style="display:flex; gap:8px">
+            <n-button size="small" secondary @click="reversePreviewRef">反推提示词</n-button>
             <n-button size="small" secondary @click="togglePreviewCommon">{{ commonReferences.some(asset => asset.id === previewRefItem?.assetId) ? '取消常用' : '设为常用' }}</n-button>
             <n-button size="small" type="error" secondary @click="removePreviewRef">移出参考图</n-button>
             <n-button size="small" @click="refPreviewShow = false">关闭</n-button>
@@ -495,7 +513,17 @@
       <template #footer><div class="idea-footer"><n-button size="small" @click="showIdea = false">关闭</n-button><n-button size="small" secondary :loading="ideaLoading" @click="drawIdea()">换一个</n-button><n-button size="small" type="primary" :disabled="!ideaTemplate || ideaLoading" @click="applyIdea">应用模板</n-button></div></template>
     </n-modal>
     <!-- 弹窗：从图库选参考图 -->
-    <ReferencePickerModal v-model:show="showPicker" :max="Math.max(1, (caps.maxRefs || 6) - refs.length)" :existing="refs" @select="onPickRefs" />
+    <ReferencePickerModal v-model:show="showPicker" :max="Math.max(1, referenceCaps.maxRefs - refs.length)" :existing="refs" @select="onPickRefs" />
+    <n-modal v-model:show="showChannels" preset="card" title="生图渠道" style="width: min(900px, 94vw)">
+      <GenerationChannels v-model="generationChannels" :models="studio.models" :providers="studio.providers" :refs="refs" :negative-prompt="negativePrompt" />
+      <template #footer><n-button size="small" @click="showChannels = false">完成</n-button></template>
+    </n-modal>
+    <PromptAssistantModal v-model:show="showAssistant" :operation="assistantOperation" :text="prompt" :image="assistantImage" @apply="applyAssistant" />
+    <n-modal v-model:show="showAssistantConflict" preset="card" title="当前提示词已更新" style="width: min(760px, 94vw)">
+      <p class="muted">请求期间你修改了提示词，请确认要应用的内容。</p>
+      <div class="assistant-conflict"><div><b>当前提示词</b><pre>{{ prompt }}</pre></div><div><b>AI 建议</b><pre>{{ assistantCandidate }}</pre></div></div>
+      <template #footer><div class="idea-footer"><n-button @click="showAssistantConflict = false">保留当前内容</n-button><n-button type="primary" @click="confirmAssistant">应用 AI 建议</n-button></div></template>
+    </n-modal>
 
     <!-- 弹窗：选择提示词模板 -->
     <n-modal v-model:show="showTemplates" preset="card" title="选择提示词模板" style="width: min(740px, 92vw)">
@@ -577,6 +605,12 @@ import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
 import { mergeReferenceSelection } from '@/reference-selection';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import PullImageModal from '@/components/PullImageModal.vue';
+import GenerationChannels from '@/components/GenerationChannels.vue';
+import GenerationBatchFeed from '@/components/GenerationBatchFeed.vue';
+import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
+import { channelEntryOptions, channelFromEntry, newSubmissionKey, plannedChannelImages, syncBatchTasks, validateGenerationChannel, type GenerationBatch, type GenerationChannel } from '@/generation-channels';
+import { creationBatchImages, creationReferenceCapabilities, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, ungroupedCreationTasks, type PendingCreationSubmission } from '@/create-batches';
+import type { LlmImageInput, LlmOperation } from '@/llm-types';
 
 defineOptions({ name: 'CreateView' });
 
@@ -646,6 +680,21 @@ const lorasError = ref('');
 let loraRequest = 0;
 const projectId = ref<string | null>(null);
 const refs = ref<RefItem[]>([]);
+const secondaryChannels = ref<GenerationChannel[]>([]);
+const primaryPromptOnly = ref(false);
+const primaryChannelId = ref('primary');
+const showChannels = ref(false);
+const batchRecords = ref<GenerationBatch[]>([]);
+const pendingSubmissions = ref<PendingCreationSubmission[]>([]);
+const batchesError = ref('');
+let loadingBatches = false;
+let batchTimer: ReturnType<typeof setInterval> | null = null;
+const showAssistant = ref(false);
+const assistantOperation = ref<LlmOperation>('optimize');
+const assistantImage = ref<LlmImageInput>();
+const showAssistantConflict = ref(false);
+const assistantCandidate = ref('');
+const assistantCandidateImage = ref<LlmImageInput>();
 const draggingRefIdx = ref<number | null>(null);
 const dragOverRefIdx = ref<number | null>(null);
 const refPreviewShow = ref(false);
@@ -715,41 +764,18 @@ const nowTick = ref(Date.now());
 let clockTimer: any = null;
 
 /** 按供应商分组的模型选项 */
-const providerGroupedModelOptions = computed(() => {
-  const groups: any[] = [];
-  for (const p of studio.providers) {
-    if (!p.enabled) continue;
-    const children: any[] = [];
-    for (const m of studio.models) {
-      if (!m.enabled) continue;
-      const ep = m.endpoints.find((e) => e.enabled && e.providerId === p.id);
-      if (!ep) continue;
-      children.push({
-        label: `${m.name}${m.tag ? ` · ${m.tag}` : ''}`,
-        value: `${m.id}::${p.id}`,
-      });
-    }
-    if (children.length) {
-      groups.push({
-        type: 'group',
-        label: `${p.name}${p.options.type === 'comfyui' || p.hasKey ? '' : '（未配密钥）'}`,
-        key: p.id,
-        children,
-      });
-    }
-  }
-  return groups;
-});
+const providerGroupedModelOptions = computed(() => channelEntryOptions(studio.models, studio.providers));
 
 const allEntryValues = computed(() =>
   providerGroupedModelOptions.value.flatMap((g) => g.children.map((c: any) => c.value as string)),
 );
 
 const parsedEntry = computed(() => {
-  const [mid, pid] = (selectedEntry.value || '').split('::');
+  const [mid, pid, endpointId] = (selectedEntry.value || '').split('::');
   return {
     model: studio.models.find((m) => m.id === mid) || studio.models.find((m) => m.enabled) || null,
     providerId: pid || null,
+    endpointId: endpointId || null,
   };
 });
 
@@ -758,7 +784,7 @@ const currentProviderId = computed(() => parsedEntry.value.providerId);
 const caps = computed<ModelCaps>(() => currentModel.value?.caps || { sizes: [] });
 const isComfyProvider = computed(() => studio.providerMap.get(currentProviderId.value || '')?.options.type === 'comfyui');
 const comfyDefaults = computed(() => getComfyResolutionDefaults(caps.value,
-  currentModel.value?.endpoints.find((endpoint) => endpoint.providerId === currentProviderId.value)?.upstreamModel || currentModel.value?.id));
+  currentModel.value?.endpoints.filter(endpoint => endpoint.enabled && endpoint.providerId === currentProviderId.value && (!parsedEntry.value.endpointId || endpoint.id === parsedEntry.value.endpointId)).sort((a, b) => a.priority - b.priority)[0]?.upstreamModel || currentModel.value?.id));
 const loraOptions = computed(() => [...new Set([...loraFiles.value, ...loras.value.map((l) => l.name).filter(Boolean)])].map((name) => ({ label: name, value: name })));
 
 async function loadLoras() {
@@ -815,7 +841,21 @@ const resolvedSize = computed(() => {
   return size.value;
 });
 
-const allTaskImages = computed(() => studio.tasks.flatMap((t) => t.images || []));
+const primaryChannel = computed(() => primaryCreationChannel(selectedEntry.value, generationParams(), primaryPromptOnly.value, studio.models, studio.providers, primaryChannelId.value));
+const generationChannels = computed<GenerationChannel[]>({
+  get: () => [primaryChannel.value, ...secondaryChannels.value],
+  set: channels => {
+    const [first, ...rest] = channels; if (!first) return;
+    secondaryChannels.value = rest;
+    restorePrimaryChannel(first);
+  },
+});
+const referenceCaps = computed(() => creationReferenceCapabilities(generationChannels.value, studio.models));
+const plannedImages = computed(() => plannedChannelImages(generationChannels.value));
+const channelErrors = computed(() => generationChannels.value.flatMap((channel, index) => validateGenerationChannel(channel, studio.models, studio.providers, refs.value).map(error => `渠道 ${index + 1}：${error}`)));
+const batches = computed(() => batchRecords.value.map(batch => syncBatchTasks(batch, studio.tasks)));
+const standaloneTasks = computed(() => ungroupedCreationTasks(studio.tasks, batches.value));
+const allTaskImages = computed(() => creationBatchImages(batches.value, standaloneTasks.value));
 
 // 同步清理切换底模后的 LoRA，让随后恢复的预设参数可以正常保留。
 watch(() => currentModel.value?.id, () => { loras.value = []; }, { flush: 'sync' });
@@ -833,24 +873,24 @@ watch(currentModel, (m) => {
   const values = (c.sizes || []).map((s) => s.value);
   if (values.length && !values.includes(size.value)) size.value = values[0];
   if (!c.customSize) useCustomSize.value = false;
-  if (count.value > (c.maxCount || 1)) count.value = c.maxCount || 1;
   if (!c.qualities?.length) quality.value = 'auto';
   else if (!c.qualities.includes(quality.value)) quality.value = c.qualities[0];
   if (!c.formats?.length) format.value = 'auto';
   else if (!c.formats.includes(format.value)) format.value = c.formats[0];
   if (!c.backgrounds?.length) background.value = 'auto';
   else if (!c.backgrounds.includes(background.value)) background.value = c.backgrounds[0];
-  if (!c.edit) refs.value = [];
-  else if (refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请移除多余图片后提交`);
+  if (c.edit && refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请修改该渠道或参考图后提交`);
 }, { immediate: true });
 
-watch([selectedEntry, prompt, size, count, quality, format, background, projectId, seed, loras, aspectRatio, megapixels], () => {
+watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, aspectRatio, megapixels, secondaryChannels, primaryPromptOnly, primaryChannelId, refs, useCustomSize, customW, customH], () => {
   try {
     localStorage.setItem('lumina.create.v2', JSON.stringify({
       selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
       quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
       seed: seed.value, loras: loras.value,
       aspectRatio: aspectRatio.value, megapixels: megapixels.value,
+      negativePrompt: negativePrompt.value, secondaryChannels: secondaryChannels.value, primaryPromptOnly: primaryPromptOnly.value,
+      primaryChannelId: primaryChannelId.value, refs: refs.value, useCustomSize: useCustomSize.value, customW: customW.value, customH: customH.value,
     }));
   } catch { /* ignore */ }
 }, { deep: true });
@@ -901,8 +941,8 @@ async function drawIdea(reset = false) {
 function applyIdea() { if (!ideaTemplate.value || ideaLoading.value) return; const template = ideaTemplate.value; showIdea.value = false; pickTemplate(template); }
 
 async function uploadRefFiles(files: FileList | File[]) {
-  if (!caps.value.edit) return msg.warning('当前模型不支持参考图');
-  const limit = caps.value.maxRefs || 6;
+  if (!referenceCaps.value.canUseRefs) return msg.warning('当前渠道不支持参考图');
+  const limit = referenceCaps.value.maxRefs;
   for (const file of Array.from(files)) {
     if (!file.type.startsWith('image/')) continue;
     if (refs.value.length >= limit) {
@@ -993,15 +1033,15 @@ function scrollResultsTop() {
 }
 
 function onPaste(e: ClipboardEvent) {
-  if (!caps.value.edit) return;
+  if (!referenceCaps.value.canUseRefs) return;
   const items = Array.from(e.clipboardData?.items || []);
   const imgs = items.filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter(Boolean) as File[];
   if (imgs.length) uploadRefFiles(imgs);
 }
 
 async function onPickRefs(items: RefItem[]) {
-  if (!caps.value.edit) return msg.warning('当前模型不支持参考图');
-  const limit = caps.value.maxRefs || 6;
+  if (!referenceCaps.value.canUseRefs) return msg.warning('当前渠道不支持参考图');
+  const limit = referenceCaps.value.maxRefs;
   try {
     const normalized = new Map<RefItem, RefItem>();
     for (const ref of refs.value.slice()) normalized.set(ref, ref.assetId ? ref : (await post('/api/references', { ref })).ref);
@@ -1021,7 +1061,7 @@ async function togglePreviewCommon() {
 }
 
 async function addImageAsRef(img: ImageItem) {
-  if (!caps.value.edit) return msg.warning('当前所选模型不支持参考图');
+  if (!referenceCaps.value.canUseRefs) return msg.warning('当前所选渠道不支持参考图');
   try { const result = await post('/api/references', { ref: { kind: 'image', file: img.file, url: img.url, name: img.file } }); await onPickRefs([result.ref]); }
   catch (error: any) { msg.error(error.message || '归档参考图失败'); }
 }
@@ -1032,49 +1072,126 @@ function sendOneToCanvas(img: ImageItem) {
 }
 
 async function submit() {
-  if (!currentModel.value) return msg.warning('请先在 API 配置中添加并启用模型');
+  if (submitting.value) return;
   if (!prompt.value.trim()) return msg.warning('请先输入提示词');
-  const provider = currentProviderId.value ? studio.providerMap.get(currentProviderId.value) : null;
-  if (!provider?.enabled || (!provider.hasKey && provider.options.type !== 'comfyui')) return msg.warning('所选供应商不可用，请检查启用状态与配置');
-  if (caps.value.requireRefs && !refs.value.length) return msg.warning('图像编辑需要先添加至少一张参考图');
-  if (caps.value.edit && refs.value.length > (caps.value.maxRefs || 6)) return msg.warning(`该模型最多支持 ${caps.value.maxRefs || 6} 张参考图，请移除多余图片`);
-  if (caps.value.seed && seed.value !== null && (!Number.isSafeInteger(seed.value) || seed.value < 0)) return msg.warning('种子应为非负整数，留空使用随机种子');
-  if (caps.value.loras && loras.value.some((l) => !l.name || l.strength === null || !Number.isFinite(l.strength))) return msg.warning('请为每个 LoRA 选择文件并填写强度，或移除空行');
-  if (isComfyProvider.value && (megapixels.value === null || !Number.isFinite(megapixels.value) || megapixels.value < 0.1 || megapixels.value > 16)) return msg.warning('百万像素须在 0.1 到 16 MP 之间');
-  submitting.value = true;
-  try {
-    const params = generationParams();
+  if (channelErrors.value.length) { showChannels.value = true; return msg.warning(channelErrors.value[0]); }
+  const pending = prepareCreationSubmission({ prompt: prompt.value.trim(), negativePrompt: negativePrompt.value.trim(), refs: refs.value,
+    projectId: projectId.value, channels: generationChannels.value, source: 'create' }, pendingSubmissions.value, false, newSubmissionKey);
+  await sendSubmission(pending);
+}
 
-    await post('/api/tasks', {
-      modelId: currentModel.value.id,
-      providerId: currentProviderId.value,
-      prompt: prompt.value.trim(),
-      negativePrompt: caps.value.negativePrompt ? negativePrompt.value.trim() : '',
-      params,
-      refs: caps.value.edit ? refs.value : [],
-      projectId: projectId.value,
-      source: 'create',
-    });
-    feedTab.value = 'tasks';
-    msg.success('已提交生成任务');
+function savePendingSubmissions() {
+  try { localStorage.setItem('lumina.create.pending', JSON.stringify(pendingSubmissions.value)); } catch { /* Keep the in-memory submission key when storage is unavailable. */ }
+}
+function rememberBatch(batch: GenerationBatch) {
+  if (batch.input.source !== 'create') return;
+  batchRecords.value = mergeCreationBatchRecords(batchRecords.value, [batch]);
+  pendingSubmissions.value = resolveCreationSubmission(pendingSubmissions.value, batch);
+  savePendingSubmissions();
+}
+async function loadBatches() {
+  if (loadingBatches || !createActive) return;
+  loadingBatches = true;
+  try {
+    const response = await get<{ items: GenerationBatch[] }>('/api/task-batches?source=create&limit=100');
+    batchRecords.value = mergeCreationBatchRecords(batchRecords.value, response.items);
+    for (const batch of response.items) pendingSubmissions.value = resolveCreationSubmission(pendingSubmissions.value, batch);
+    savePendingSubmissions(); batchesError.value = '';
+  } catch (error: any) { batchesError.value = error.message || '批次任务加载失败'; }
+  finally { loadingBatches = false; }
+}
+async function sendSubmission(pending: PendingCreationSubmission) {
+  if (submitting.value) return;
+  if (!pendingSubmissions.value.some(item => item.submissionKey === pending.submissionKey)) pendingSubmissions.value.push(pending);
+  savePendingSubmissions();
+  submitting.value = true;
+  feedTab.value = 'tasks';
+  try {
+    const response = await post<{ item: GenerationBatch; reused: boolean }>('/api/task-batches', pending.body);
+    rememberBatch(response.item);
+    msg.success(response.reused ? '已恢复原批次，未重复创建任务' : `已提交 ${response.item.items.length} 个渠道，可继续创作`);
   } catch (err: any) {
-    msg.error(err.message || '提交任务失败');
+    msg.error(err.message || '提交未确认，可恢复这次提交');
+    void loadBatches();
   } finally {
     submitting.value = false;
   }
 }
+async function recoverPending(pending: PendingCreationSubmission) { await sendSubmission(pending); }
+async function repeatBatch(batch: GenerationBatch) {
+  if (submitting.value) return;
+  const pending = prepareCreationSubmission({ prompt: batch.input.prompt, negativePrompt: batch.input.negativePrompt || '', refs: batch.input.refs || [],
+    projectId: batch.input.projectId || null, channels: batch.input.channels, source: 'create' }, pendingSubmissions.value, true, newSubmissionKey);
+  await sendSubmission(pending);
+}
+function restorePrimaryChannel(channel: GenerationChannel) {
+  selectedEntry.value = `${channel.modelId}::${channel.providerId}::${channel.endpointId || ''}`;
+  primaryChannelId.value = channel.id;
+  primaryPromptOnly.value = channel.promptOnly;
+  const params = channel.params;
+  count.value = params.n ?? 1;
+  restoreComfyParams(params);
+  size.value = params.size || '';
+  const custom = /^(\d+)[xX×*](\d+)$/.exec(size.value);
+  useCustomSize.value = Boolean(custom && caps.value.customSize && !caps.value.sizes.some(item => item.value === size.value));
+  if (custom) { customW.value = Number(custom[1]); customH.value = Number(custom[2]); }
+  quality.value = params.quality || 'auto'; format.value = params.format || 'auto'; background.value = params.background || 'auto';
+}
+function restoreBatch(batch: GenerationBatch) {
+  prompt.value = batch.input.prompt; negativePrompt.value = batch.input.negativePrompt || '';
+  projectId.value = batch.input.projectId || null;
+  generationChannels.value = JSON.parse(JSON.stringify(batch.input.channels));
+  refs.value = JSON.parse(JSON.stringify(batch.input.refs || []));
+  msg.success('已恢复该批次参数');
+}
+function openChannels() {
+  showChannels.value = true;
+  if (secondaryChannels.value.length || generationChannels.value.length >= 16) return;
+  const choices = providerGroupedModelOptions.value.flatMap(group => group.children).filter(entry => !entry.disabled);
+  const selected = choices.find(entry => entry.value !== selectedEntry.value) || choices[0];
+  if (selected) secondaryChannels.value.push(channelFromEntry(selected.value, studio.models, studio.providers, generationParams()));
+}
+function openAssistant(operation: LlmOperation) { assistantOperation.value = operation; assistantImage.value = undefined; showAssistant.value = true; }
+function reversePreviewRef() {
+  const image = previewRefItem.value; if (!image) return;
+  assistantOperation.value = 'reverse'; assistantImage.value = { ...image };
+  refPreviewShow.value = false; showAssistant.value = true;
+}
+async function applyAssistant(value: string, original: string, image?: LlmImageInput) {
+  assistantCandidate.value = value; assistantCandidateImage.value = image;
+  if (prompt.value !== original) { showAssistantConflict.value = true; return; }
+  await confirmAssistant();
+}
+async function confirmAssistant() {
+  prompt.value = assistantCandidate.value; showAssistantConflict.value = false;
+  const image = assistantCandidateImage.value; assistantCandidateImage.value = undefined;
+  if (!image) return;
+  try {
+    if (!referenceCaps.value.canUseRefs) { msg.warning('提示词已应用，当前渠道不支持参考图'); return; }
+    if (image.dataUrl) {
+      const response = await post<{ item: RefItem }>('/api/refs', { data: image.dataUrl, name: image.name || '反推参考图' });
+      await onPickRefs([response.item]); return;
+    }
+    const selected = image.imageId ? (await get<{ item: ImageItem }>(`/api/images/${image.imageId}`)).item : null;
+    const asset = image.assetId ? (await get<{ item: import('@/types').ReferenceAsset }>(`/api/references/${image.assetId}`)).item : null;
+    const refItem = asset ? { kind: 'ref' as const, assetId: asset.id, file: asset.file, url: asset.url, name: asset.name }
+      : selected ? { kind: 'image' as const, file: selected.file, url: selected.url, name: selected.file } : image;
+    const response = await post<{ ref: RefItem }>('/api/references', { ref: refItem });
+    await onPickRefs([response.ref]);
+  } catch (error: any) { msg.error(error.message || '参考图添加失败，提示词已应用'); }
+}
 
 function generationParams(): GenParams {
-  const params: GenParams = { n: Math.min(count.value, caps.value.maxCount || 1) };
+  const params: GenParams = { n: count.value };
   if (isComfyProvider.value) {
     params.aspectRatio = aspectRatio.value;
-    params.megapixels = megapixels.value ?? comfyDefaults.value.megapixels;
+    params.megapixels = megapixels.value ?? Number.NaN;
   } else if (resolvedSize.value) params.size = resolvedSize.value;
   if (caps.value.qualities?.length && quality.value) params.quality = quality.value;
   if (caps.value.formats?.length && format.value) params.format = format.value;
   if (caps.value.backgrounds?.length && background.value) params.background = background.value;
   if (caps.value.seed && seed.value !== null) params.seed = seed.value;
-  if (caps.value.loras) params.loras = loras.value.filter((l) => l.name).map((l) => ({ name: l.name, strength: l.strength ?? 1 }));
+  if (caps.value.loras) params.loras = loras.value.map((l) => ({ name: l.name, strength: l.strength ?? Number.NaN }));
   return params;
 }
 
@@ -1119,7 +1236,7 @@ function pickTemplate(tpl: PromptTemplate) {
     showVarModal.value = true;
   } else {
     prompt.value = tpl.content;
-    if (tpl.negative && caps.value.negativePrompt) negativePrompt.value = tpl.negative;
+    if (tpl.negative && referenceCaps.value.canUseNegative) negativePrompt.value = tpl.negative;
     patch(`/api/prompts/${tpl.id}`, { bumpUse: true }).catch(() => {});
   }
 }
@@ -1127,7 +1244,7 @@ function pickTemplate(tpl: PromptTemplate) {
 function applyTemplate() {
   if (!activeTpl.value) return;
   prompt.value = renderedTemplate.value;
-  if (activeTpl.value.negative && caps.value.negativePrompt) negativePrompt.value = activeTpl.value.negative;
+  if (activeTpl.value.negative && referenceCaps.value.canUseNegative) negativePrompt.value = activeTpl.value.negative;
   patch(`/api/prompts/${activeTpl.value.id}`, { bumpUse: true }).catch(() => {});
   showVarModal.value = false;
 }
@@ -1179,13 +1296,8 @@ async function savePreset() {
 function selectModelAndProvider(mid?: string | null, pid?: string | null, mname?: string) {
   const m = (mid && studio.modelMap.get(mid)) || (mname && studio.models.find((x) => x.name === mname)) || null;
   if (!m) return;
-  const exact = pid ? `${m.id}::${pid}` : '';
-  if (exact && allEntryValues.value.includes(exact)) {
-    selectedEntry.value = exact;
-    return;
-  }
-  const first = allEntryValues.value.find((v) => v.startsWith(`${m.id}::`));
-  if (first) selectedEntry.value = first;
+  const entry = resolveCreationEntry(allEntryValues.value, m.id, pid);
+  if (entry) selectedEntry.value = entry;
 }
 
 function providerName(id: string) { return studio.providerMap.get(id)?.name || id; }
@@ -1281,6 +1393,10 @@ function onDetailDeleted({ id }: { id: number; action: 'trash' | 'restore' | 'pu
   for (const t of studio.tasks) {
     if (t.images?.length) t.images = t.images.filter((i) => i.id !== id);
   }
+  batchRecords.value = batchRecords.value.map(batch => ({ ...batch, items: batch.items.map(item => ({ ...item,
+    task: item.task ? { ...item.task, images: item.task.images?.filter(image => image.id !== id) } : null,
+    history: item.history.map(history => ({ ...history, task: history.task ? { ...history.task, images: history.task.images?.filter(image => image.id !== id) } : null })),
+  })) }));
 }
 
 async function trashOneImage(img: ImageItem) {
@@ -1353,7 +1469,10 @@ async function loadRecent() {
 
 function applyHandoff(d: ReturnType<typeof studio.consumeDraft>) {
   if (!d) return;
-  selectModelAndProvider(d.modelId, d.providerId, d.modelName);
+  if (d.modelId || d.providerId || d.modelName || d.params) {
+    secondaryChannels.value = []; primaryPromptOnly.value = false;
+    selectModelAndProvider(d.modelId, d.providerId, d.modelName);
+  }
   if (d.prompt !== undefined) prompt.value = d.prompt;
   if (d.negativePrompt !== undefined) negativePrompt.value = d.negativePrompt;
   if (d.projectId !== undefined) projectId.value = d.projectId;
@@ -1377,27 +1496,42 @@ function applyHandoff(d: ReturnType<typeof studio.consumeDraft>) {
     if (d.params.format) format.value = String(d.params.format);
     if (d.params.background) background.value = String(d.params.background);
   }
-  if (d.refs?.length && caps.value.edit) {
+  if (Array.isArray(d.refs)) {
     refs.value = d.refs.slice();
   }
 }
 
 let offImg: (() => void) | null = null;
+let offCreateDraft: (() => void) | null = null;
 
 onMounted(() => {
+  offCreateDraft = studio.onCreateDraft(() => {
+    if (createActive && router.currentRoute.value.path === '/create') applyHandoff(studio.consumeDraft());
+  });
   try {
     const saved = JSON.parse(localStorage.getItem('lumina.create.v2') || '{}');
-    if (saved.selectedEntry && allEntryValues.value.includes(saved.selectedEntry)) {
-      selectedEntry.value = saved.selectedEntry;
+    if (saved.selectedEntry) {
+      const matching = allEntryValues.value.find(value => value === saved.selectedEntry || value.startsWith(`${saved.selectedEntry}::`));
+      if (matching) selectedEntry.value = matching;
     }
     if (typeof saved.prompt === 'string') prompt.value = saved.prompt;
     if (saved.size) size.value = saved.size;
-    if (saved.count) count.value = Math.min(caps.value.maxCount || 1, Number(saved.count) || 1);
+    if (saved.count) count.value = Number(saved.count) || 1;
     if (saved.quality) quality.value = saved.quality;
     if (saved.format) format.value = saved.format;
     if (saved.background) background.value = saved.background;
     if (saved.projectId) projectId.value = saved.projectId;
+    if (typeof saved.negativePrompt === 'string') negativePrompt.value = saved.negativePrompt;
+    if (Array.isArray(saved.secondaryChannels)) secondaryChannels.value = saved.secondaryChannels;
+    primaryPromptOnly.value = Boolean(saved.primaryPromptOnly);
+    if (typeof saved.primaryChannelId === 'string') primaryChannelId.value = saved.primaryChannelId;
+    if (Array.isArray(saved.refs)) refs.value = saved.refs;
+    useCustomSize.value = Boolean(saved.useCustomSize);
+    if (saved.customW) customW.value = saved.customW;
+    if (saved.customH) customH.value = saved.customH;
     restoreComfyParams(saved);
+    const pending = JSON.parse(localStorage.getItem('lumina.create.pending') || '[]');
+    if (Array.isArray(pending)) pendingSubmissions.value = pending.filter(item => item?.submissionKey && item?.fingerprint && Array.isArray(item?.body?.channels));
   } catch { /* ignore */ }
   if (!selectedEntry.value && allEntryValues.value.length) selectedEntry.value = allEntryValues.value[0];
   applyHandoff(studio.consumeDraft());
@@ -1405,6 +1539,8 @@ onMounted(() => {
   loadPresets();
   loadCommonReferences();
   loadRecent();
+  void loadBatches();
+  batchTimer = setInterval(() => { if (createActive) void loadBatches(); }, 3000);
   if (resultsScrollRef.value) {
     resultsWidth.value = resultsScrollRef.value.clientWidth || 1080;
     resultsRO = new ResizeObserver((entries) => {
@@ -1425,6 +1561,7 @@ onMounted(() => {
 
 onActivated(() => {
   createActive = true;
+  void loadBatches();
   loadCommonReferences();
   applyHandoff(studio.consumeDraft());
   if (recentDirtyWhileAway) {
@@ -1439,13 +1576,24 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   clearInterval(clockTimer);
+  if (batchTimer) clearInterval(batchTimer);
   offImg?.();
+  offCreateDraft?.();
   resultsRO?.disconnect();
   window.removeEventListener('resize', onWinResize);
 });
 </script>
 
 <style scoped>
+.creation-channel-summary,.creation-pending { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--pc-text-3); }
+.creation-channel-summary { border-top: 1px solid var(--pc-border); padding-top: 10px; }
+.creation-pending { padding: 12px; margin-bottom: 14px; border: 1px solid var(--pc-border); border-radius: 10px; }
+.creation-prompt-only { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--pc-text-3); }
+.creation-prompt-only input { accent-color: var(--pc-primary); }
+.creation-channel-error { color: var(--pc-danger, #d64e5a); font-size: 12px; margin: 4px 0; overflow-wrap: anywhere; }
+.assistant-conflict { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.assistant-conflict pre { white-space: pre-wrap; font-family: inherit; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+@media(max-width:700px) { .assistant-conflict { grid-template-columns: 1fr; } }
 .idea-filters{display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:10px;margin-bottom:16px}.idea-title{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;font-size:13px}.idea-body{white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto;padding:14px;border:1px solid var(--pc-border);background:var(--pc-surface);border-radius:8px;font-size:13px;line-height:1.8}.idea-help{font-size:12px;margin:12px 0 0}.idea-empty{padding:32px 12px;line-height:1.8;display:flex;gap:10px;align-items:center;flex-direction:column}.idea-footer{display:flex;gap:8px;justify-content:flex-end}.idea-images{display:flex;gap:8px;margin-top:12px;overflow:auto}.idea-images img{width:120px;height:90px;object-fit:contain;border-radius:6px;background:var(--pc-surface)}@media(max-width:560px){.idea-filters{grid-template-columns:1fr}.idea-images img{width:90px;height:70px}}
 .common-reference-strip{display:flex;align-items:center;gap:8px;padding:0 16px 10px;font-size:11px;flex-wrap:wrap}.common-reference-strip > button:not(.n-button){width:36px;height:36px;border:1px solid var(--pc-border);padding:0;border-radius:5px;overflow:hidden;cursor:pointer;background:var(--pc-surface)}.common-reference-strip img{width:100%;height:100%;object-fit:cover}
 .create-shell {
