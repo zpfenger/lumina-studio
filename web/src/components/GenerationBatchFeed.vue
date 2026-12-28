@@ -49,7 +49,7 @@
         <p v-if="item.task?.warning" class="channel-warning" role="status">{{ item.task.warning }}</p>
         <p v-if="item.task?.status === 'failed'" class="channel-error" role="alert">{{ item.task.error || '此渠道生成失败' }}</p>
         <div v-if="item.task && ['failed','canceled'].includes(item.task.status)" class="channel-retry">
-          <n-select size="small" :value="retryEntries[`${batch.id}:${item.channelId}`] || `${item.input.modelId}::${item.input.providerId}::${item.input.endpointId}`" :options="retryOptions(item)" placeholder="选择重试渠道" :disabled="busy.has(item.taskId)" @update:value="(value: string) => retryEntries[`${batch.id}:${item.channelId}`] = value" />
+          <n-select size="small" :value="retryEntries[`${batch.id}:${item.channelId}`] || `${item.input.modelId}::${item.input.providerId}::${item.input.endpointId}`" :options="retryOptions" placeholder="选择重试渠道" :disabled="busy.has(item.taskId)" @update:value="(value: string) => retryEntries[`${batch.id}:${item.channelId}`] = value" />
           <n-button size="tiny" :disabled="busy.has(item.taskId)" @click="retryChannel(batch, item)">重试此渠道</n-button>
           <span v-if="item.history.length" class="batch-count">保留 {{ item.history.length }} 次历史尝试</span>
         </div>
@@ -70,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive } from 'vue';
+import { computed, reactive } from 'vue';
 import { useMessage } from 'naive-ui';
 import { ImagePlus, Infinity as InfinityIcon, Download, Trash2 } from 'lucide-vue-next';
 import { del, get, post, cleanPrompt, copyToClipboard, fmtDuration } from '@/api';
@@ -89,7 +89,8 @@ function statusText(status?: string) { return ({ queued: '排队中', running: '
 function statusType(status?: string): 'default' | 'info' | 'warning' | 'success' | 'error' { return ({ queued: 'default', running: 'info', paused: 'warning', succeeded: 'success', failed: 'error', canceled: 'default' } as const)[status as 'queued'] || 'default'; }
 function elapsed(task: TaskItem) { return task.status === 'running' && task.startedAt ? Math.max(0, props.now - new Date(task.startedAt).getTime()) : task.elapsed || 0; }
 function progress(task: TaskItem) { return task.status === 'queued' ? 8 : Math.min(95, Math.max(12, Math.round(elapsed(task) / (task.estimateMs || 45000) * 90))); }
-function retryOptions(_item: GenerationBatchItem) { return channelEntryOptions(props.models, props.providers); }
+// 引用需稳定：每次渲染新建数组会触发 n-select 重置菜单并滚回当前选中项
+const retryOptions = computed(() => channelEntryOptions(props.models, props.providers));
 async function copyPrompt(prompt: string) { try { await copyToClipboard(prompt); msg.success('提示词已复制'); } catch { msg.error('复制失败'); } }
 async function cancelBatch(batch: GenerationBatch) { busy.add(batch.id); try { const result = await post<{ item: GenerationBatch }>(`/api/task-batches/${batch.id}/cancel`); emit('updated', result.item); } catch (error: any) { msg.error(error.message || '取消失败'); } finally { busy.delete(batch.id); } }
 async function removeBatch(batch: GenerationBatch) { busy.add(batch.id); try { await del(`/api/task-batches/${batch.id}`); emit('removed', batch.id); msg.success('已删除记录'); } catch (error: any) { msg.error(error.message || '删除失败'); } finally { busy.delete(batch.id); } }

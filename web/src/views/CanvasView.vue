@@ -3467,7 +3467,21 @@ async function recoverCanvasBatches(canvasId: string) {
   } catch (error: any) { if (canvasActive && loadedCanvasId === canvasId) msg.warning(error.message || '生成任务暂未恢复，可稍后重新查看任务'); }
 }
 function markBatchAction(id: string, active: boolean) { const next = new Set(batchActions.value); if (active) next.add(id); else next.delete(id); batchActions.value = next; }
-function retryChannelOptions(item: GenerationBatchItem) { return channelEntryOptions(studio.models.filter(model => model.id === item.input.modelId), studio.providers); }
+// 按模型缓存选项引用，避免重渲染时 n-select 重建菜单把列表滚回选中项
+const retryModelOptions = computed(() => {
+  const models = studio.models;
+  const providers = studio.providers;
+  const cache = new Map<string, ReturnType<typeof channelEntryOptions>>();
+  return (modelId: string) => {
+    let options = cache.get(modelId);
+    if (!options) {
+      options = channelEntryOptions(models.filter(model => model.id === modelId), providers);
+      cache.set(modelId, options);
+    }
+    return options;
+  };
+});
+function retryChannelOptions(item: GenerationBatchItem) { return retryModelOptions.value(item.input.modelId); }
 async function cancelBatch(batch: GenerationBatch) {
   markBatchAction(batch.id, true);
   try { const result = await post<{ item: GenerationBatch }>(`/api/task-batches/${batch.id}/cancel`); await attachBatch(result.item); } catch (error: any) { msg.error(error.message || '取消失败'); } finally { markBatchAction(batch.id, false); }
