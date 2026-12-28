@@ -441,8 +441,7 @@ export interface ComfyResources {
   models: string[];
   clips: string[];
   loras: string[];
-  source: 'api' | 'local' | 'mixed' | 'none';
-  localModelsDir?: string;
+  source: 'api' | 'none';
   error?: string;
 }
 
@@ -450,15 +449,11 @@ function mergeNames(...lists: string[][]): string[] {
   return [...new Set(lists.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
-export interface ComfyLocalScan { models: string[]; clips: string[]; loras: string[]; modelsDir?: string }
-
 /**
- * 读取创作页下拉列表所需资源：
- * 优先调用 ComfyUI 的 /object_info（包含 extra_model_paths 中的全部已注册文件），
- * 并与设置页配置的本地模型目录扫描结果合并；ComfyUI 不可达时仍可用本地目录兜底。
+ * 读取创作页下拉列表所需资源：直接调用 ComfyUI 的 /object_info，
+ * 其返回值包含 extra_model_paths.yaml 注册的全部模型文件。
  */
-export async function listComfyResources(p: Provider, localScan?: ComfyLocalScan): Promise<ComfyResources> {
-  const local = { models: localScan?.models ?? [], clips: localScan?.clips ?? [], loras: localScan?.loras ?? [], modelsDir: localScan?.modelsDir || '' };
+export async function listComfyResources(p: Provider): Promise<ComfyResources> {
   const errors: string[] = [];
   const fetchChoices = async (node: string, field: string): Promise<string[]> => {
     try {
@@ -475,22 +470,12 @@ export async function listComfyResources(p: Provider, localScan?: ComfyLocalScan
     fetchChoices('LoraLoaderModelOnly', 'lora_name'),
   ]);
   const apiHas = models.length + clips.length + loras.length > 0;
-  const localHas = local.models.length + local.clips.length + local.loras.length > 0;
-  const merged = {
-    models: mergeNames(models, local.models),
-    clips: mergeNames(clips, local.clips),
-    loras: mergeNames(loras, local.loras),
-  };
-  const source: ComfyResources['source'] = apiHas && localHas ? 'mixed' : apiHas ? 'api' : localHas ? 'local' : 'none';
   const uniqueErrors = [...new Set(errors)];
   return {
-    ...merged,
-    source,
-    localModelsDir: local.modelsDir || undefined,
-    error: !apiHas && !localHas && uniqueErrors.length ? uniqueErrors[0] : undefined,
+    models: mergeNames(models),
+    clips: mergeNames(clips),
+    loras: mergeNames(loras),
+    source: apiHas ? 'api' : 'none',
+    error: !apiHas && uniqueErrors.length ? uniqueErrors[0] : undefined,
   };
-}
-
-export async function listComfyLoras(p: Provider, localScan?: ComfyLocalScan): Promise<string[]> {
-  return (await listComfyResources(p, localScan)).loras;
 }

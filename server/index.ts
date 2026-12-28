@@ -34,7 +34,7 @@ import { registerLlm } from './llm.ts';
 import { createLlmImageReader } from './llm-image-reader.ts';
 import { references, registerReferenceRoutes, cacheReferences } from './reference-store.ts';
 import { listComfyResources, probeComfyProvider } from './comfyui.ts';
-import { getComfyConfig, saveComfyConfig, comfyBaseUrl, resolveComfyModelsDir, scanLocalComfyAssets } from './comfyui-local.ts';
+import { getComfyConfig, saveComfyConfig, comfyBaseUrl } from './comfyui-local.ts';
 import { getComfyPreset } from './comfyui-presets.ts';
 import { MIME, cleanKey, dataUrlToBuffer, extFromMime, sniffMime, timeStamp } from './util.ts';
 
@@ -217,34 +217,28 @@ app.post('/api/providers/:id/discover', wrap(async (req, res) => {
   res.json(await discoverModels(p));
 }));
 
-function localComfyScan() {
-  try { return scanLocalComfyAssets(getComfyConfig()); } catch { return undefined; }
-}
 app.get('/api/providers/:id/comfyui-loras', wrap(async (req, res) => {
   const p = getProvider(String(req.params.id));
   if (!p) throw new HttpError(404, '供应商不存在');
   if (p.options.type !== 'comfyui') throw new HttpError(400, '仅 ComfyUI 供应商支持本地模型资源列表');
-  res.json(await listComfyResources(p, localComfyScan()));
+  res.json(await listComfyResources(p));
 }));
 
 app.get('/api/providers/:id/comfyui-resources', wrap(async (req, res) => {
   const p = getProvider(String(req.params.id));
   if (!p) throw new HttpError(404, '供应商不存在');
   if (p.options.type !== 'comfyui') throw new HttpError(400, '仅 ComfyUI 供应商支持本地模型资源列表');
-  res.json(await listComfyResources(p, localComfyScan()));
+  res.json(await listComfyResources(p));
 }));
 
 /* ------------------------------------------------------------------
- * 本地 ComfyUI 配置（端口 / 模型目录）
+ * 本地 ComfyUI 配置（主机 / 端口）
  * ------------------------------------------------------------------ */
 function comfyConfigPayload() {
   const config = getComfyConfig();
-  const modelsDir = resolveComfyModelsDir(config);
   return {
     config,
     baseUrl: comfyBaseUrl(config),
-    modelsDir,
-    modelsDirExists: Boolean(modelsDir && fs.existsSync(modelsDir)),
     providerId: 'comfyui-local',
     providerExists: Boolean(get('SELECT id FROM providers WHERE id = ?', 'comfyui-local')),
   };
@@ -266,9 +260,7 @@ app.post('/api/comfyui/test', wrap(async (_req, res) => {
     sort: 0, createdAt: '', updatedAt: '',
   };
   const probe = await probeComfyProvider({ ...provider, baseUrl: comfyBaseUrl(config) });
-  let local = { models: [] as string[], clips: [] as string[], loras: [] as string[], modelsDir: resolveComfyModelsDir(config) };
-  try { local = scanLocalComfyAssets(config); } catch { /* ignore unreadable directory */ }
-  res.json({ ...probe, config, modelsDir: local.modelsDir, counts: { models: local.models.length, clips: local.clips.length, loras: local.loras.length } });
+  res.json(probe);
 }));
 
 app.get('/api/providers/:id/quota', wrap(async (req, res) => {

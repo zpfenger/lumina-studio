@@ -252,27 +252,27 @@ test('four Qwen references are uploaded and mapped in order', async () => {
   } finally { await mock.close(); }
 });
 
-test('resources merge ComfyUI object_info lists with the configured local model directory', async () => {
+test('resources are read from ComfyUI object_info', async () => {
   const mock = await mockComfy();
   try {
-    const result = await listComfyResources(mock.provider, { models: ['local\\model.safetensors'], clips: ['local-clip.safetensors'], loras: [], modelsDir: 'C:\\models' });
+    const result = await listComfyResources(mock.provider);
     assert.ok(result.models.includes('custom\\unet.safetensors'));
-    assert.ok(result.models.includes('local\\model.safetensors'));
     assert.ok(result.clips.includes('custom-clip.safetensors'));
-    assert.ok(result.clips.includes('local-clip.safetensors'));
     assert.ok(result.loras.includes('moss/style.safetensors'));
-    assert.equal(result.source, 'mixed');
+    assert.equal(result.source, 'api');
     assert.equal(result.error, undefined);
   } finally { await mock.close(); }
 });
 
-test('resources fall back to local files when ComfyUI is unreachable', async () => {
+test('resources report an error when ComfyUI is unreachable', async () => {
   const mock = await mockComfy();
   await mock.close();
-  const result = await listComfyResources(mock.provider, { models: ['local\\model.safetensors'], clips: [], loras: [], modelsDir: 'C:\\models' });
-  assert.deepEqual(result.models, ['local\\model.safetensors']);
-  assert.equal(result.source, 'local');
-  assert.equal(result.error, undefined);
+  const result = await listComfyResources(mock.provider);
+  assert.deepEqual(result.models, []);
+  assert.deepEqual(result.clips, []);
+  assert.deepEqual(result.loras, []);
+  assert.equal(result.source, 'none');
+  assert.ok(result.error);
 });
 
 test('lost submit response queries the same UUID and never resubmits', async () => {

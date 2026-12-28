@@ -34,7 +34,7 @@
           <div class="settings-group"><h3>LLM 队列</h3><n-alert v-if="llmQueueLoadError" type="error" class="settings-alert">{{ llmQueueLoadError }} <n-button size="small" @click="loadLlmQueue">重试读取</n-button></n-alert><div class="setting-row" @focusout="confirmQueue($event, true)" @keydown.enter.prevent="saveLlmQueue"><div><span class="field-title">LLM 全局最大并发数</span><p class="field-help muted-3">优化、翻译和反推不占用生图并发额度。</p></div><n-input-number v-model:value="llmConcurrency" :min="1" :max="16" aria-label="LLM全局最大并发数" /></div><div class="inline-actions"><n-button size="small" secondary @click="saveLlmQueue">保存 LLM 设置</n-button><span role="status" :class="llmValidationError || llmQueueSaveState.status === 'error' ? 'failed' : 'muted-3'">{{ llmValidationError || (llmQueueDirty && llmQueueSaveState.status !== 'saving' && llmQueueSaveState.status !== 'error' ? '有未保存更改' : saveStateText(llmQueueSaveState)) }}</span></div></div>
         </section>
         <section v-show="selectedCategory === 'comfyui'" id="settings-panel-comfyui" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-comfyui">
-          <div class="settings-section-head"><div><h2>本地 ComfyUI</h2><p class="muted-3">配置本地 ComfyUI 的访问地址与本机模型目录，创作页的模型、CLIP、LoRA 下拉列表将从这里读取。</p></div>
+          <div class="settings-section-head"><div><h2>本地 ComfyUI</h2><p class="muted-3">配置本地 ComfyUI 的访问地址，创作页的模型、CLIP、LoRA 下拉列表通过 ComfyUI 接口读取。</p></div>
             <span class="settings-save-status" :class="{ failed: Boolean(comfyError) || comfyStatusFailed }" role="status">{{ comfyError || comfyStatus || (comfyDirty ? '有未保存更改' : '配置已同步') }}</span>
           </div>
           <div class="settings-group">
@@ -48,23 +48,10 @@
               <n-input-number v-model:value="comfyForm.port" :min="1" :max="65535" :precision="0" :show-button="false" aria-label="ComfyUI 端口" />
             </div>
             <p class="field-help muted-3">当前接口地址：<code class="comfy-code">{{ comfyPayload?.baseUrl || '—' }}</code></p>
-          </div>
-          <div class="settings-group">
-            <h3>本地模型路径</h3>
-            <div class="setting-field">
-              <span class="field-title">ComfyUI 主目录</span>
-              <n-input v-model:value="comfyForm.installDir" placeholder="例如 G:\ComfyUI-aki-v3.2\ComfyUI（包含 models 文件夹）" aria-label="ComfyUI 主目录" />
-              <p class="field-help muted-3">用于定位 models 目录以及 extra_model_paths.yaml；路径可留空，仅通过 ComfyUI 接口读取资源。</p>
-            </div>
-            <div class="setting-field">
-              <span class="field-title">模型目录（可选）</span>
-              <n-input v-model:value="comfyForm.modelsDir" placeholder="留空则使用 <ComfyUI 主目录>\models" aria-label="ComfyUI 模型目录" />
-              <p class="field-help muted-3">优先于主目录下的 models；当前实际读取：<code class="comfy-code">{{ comfyPayload?.modelsDir || '未配置（仅使用 ComfyUI 接口）' }}</code><span v-if="comfyPayload?.modelsDir && !comfyPayload?.modelsDirExists" class="failed">（目录不存在）</span></p>
-            </div>
             <div class="inline-actions">
               <n-button size="small" type="primary" :loading="comfySaving" @click="saveComfy(false)">保存 ComfyUI 配置</n-button>
               <n-button size="small" secondary :loading="comfySaving" @click="saveComfy(true)">保存并测试连接</n-button>
-              <span class="muted-3">会扫描该目录下的 diffusion_models / unet、text_encoders / clip、loras 文件夹。</span>
+              <span class="muted-3">模型、CLIP 与 LoRA 列表由 ComfyUI 接口读取，无需填写本地目录。</span>
             </div>
           </div>
         </section>
@@ -151,24 +138,21 @@ let proxySaveRevision = 0;
 const proxyDirty = computed(() => proxyForm.enabled !== studio.proxy.enabled || proxyForm.url.trim() !== studio.proxy.url);
 
 interface ComfyConfigPayload {
-  config: { host: string; port: number; installDir: string; modelsDir: string };
-  baseUrl: string; modelsDir: string; modelsDirExists: boolean;
+  config: { host: string; port: number };
+  baseUrl: string;
 }
 const comfyPayload = ref<ComfyConfigPayload | null>(null);
-const comfyForm = reactive<{ host: string; port: number | null; installDir: string; modelsDir: string }>({ host: '127.0.0.1', port: 8188, installDir: '', modelsDir: '' });
+const comfyForm = reactive<{ host: string; port: number | null }>({ host: '127.0.0.1', port: 8188 });
 const comfySaving = ref(false); const comfyStatus = ref(''); const comfyError = ref(''); const comfyStatusFailed = ref(false);
 const comfyDirty = computed(() => {
   const saved = comfyPayload.value?.config;
   if (!saved) return true;
-  return comfyForm.host.trim() !== saved.host || comfyForm.port !== saved.port
-    || comfyForm.installDir.trim() !== (saved.installDir || '') || comfyForm.modelsDir.trim() !== (saved.modelsDir || '');
+  return comfyForm.host.trim() !== saved.host || comfyForm.port !== saved.port;
 });
 function applyComfyPayload(payload: ComfyConfigPayload) {
   comfyPayload.value = payload;
   comfyForm.host = payload.config.host;
   comfyForm.port = payload.config.port;
-  comfyForm.installDir = payload.config.installDir || '';
-  comfyForm.modelsDir = payload.config.modelsDir || '';
 }
 async function loadComfyConfig() {
   try {
@@ -183,10 +167,7 @@ async function saveComfy(test = false) {
   if (port === null || !Number.isInteger(port) || port < 1 || port > 65535) { comfyError.value = '端口须为 1–65535 的整数'; return; }
   comfySaving.value = true; comfyError.value = ''; comfyStatusFailed.value = false; comfyStatus.value = '正在保存…';
   try {
-    const payload = await put<ComfyConfigPayload>('/api/comfyui/config', {
-      host: comfyForm.host.trim(), port,
-      installDir: comfyForm.installDir.trim(), modelsDir: comfyForm.modelsDir.trim(),
-    });
+    const payload = await put<ComfyConfigPayload>('/api/comfyui/config', { host: comfyForm.host.trim(), port });
     applyComfyPayload(payload);
     await studio.refreshProviders();
     comfyStatus.value = `已保存 · 地址 ${payload.baseUrl}`;
