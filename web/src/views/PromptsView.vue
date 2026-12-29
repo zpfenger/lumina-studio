@@ -33,19 +33,19 @@
         <n-input v-model:value="search" size="small" clearable placeholder="搜索模板名称或内容…" style="width:260px" @update:value="debouncedLoadPrompts">
           <template #prefix><Search :size="14" /></template>
         </n-input>
-        <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="loadPrompts()" />
-        <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; loadPrompts()"><Star :size="12" />我的收藏</button>
+        <n-select v-model:value="sourceFilter" size="small" :options="sourceOptions" placeholder="全部来源" style="width: 220px" @update:value="reloadPrompts" />
+        <button class="cat-pill" :class="{ active: favoritesOnly }" @click="favoritesOnly = !favoritesOnly; reloadPrompts()"><Star :size="12" />我的收藏</button>
         <span class="prompt-library-count">{{ promptTotal }} 条提示词</span>
       </div>
       <div v-if="categories.length" class="category-bar">
         <div class="cat-pills">
-          <button class="cat-pill" :class="{ active: !category }" @click="category = ''; loadPrompts()">全部</button>
+          <button class="cat-pill" :class="{ active: !category }" @click="category = ''; reloadPrompts()">全部</button>
           <button
             v-for="c in categories"
             :key="c.v"
             class="cat-pill"
             :class="{ active: category === c.v }"
-            @click="category = c.v; loadPrompts()"
+            @click="category = c.v; reloadPrompts()"
           >
             {{ c.v }} ({{ c.n }})
           </button>
@@ -77,7 +77,7 @@
         </section>
         <div v-if="promptsLoading && !prompts.length" class="loading-wrap"><n-spin size="medium" /><span>正在加载提示词…</span></div>
         <div v-else-if="promptsError && !prompts.length" class="empty-wrap">
-          <EmptyState :icon="BookMarked" title="提示词加载失败" :hint="promptsError"><n-button size="small" secondary @click="loadPrompts()">重试</n-button></EmptyState>
+          <EmptyState :icon="BookMarked" title="提示词加载失败" :hint="promptsError"><n-button size="small" secondary @click="reloadPrompts()">重试</n-button></EmptyState>
         </div>
         <div v-else-if="!prompts.length" class="empty-wrap">
           <EmptyState
@@ -140,8 +140,23 @@
           </div>
         </div>
         <div v-if="prompts.length" class="load-more">
-          <span class="muted-3">已显示 {{ prompts.length }} / {{ promptTotal }} 条</span>
-          <n-button v-if="hasMore" size="small" secondary :loading="promptsLoading" @click="loadPrompts(true)">加载更多</n-button>
+          <PagerBar
+            :mode="pagerMode"
+            :page="pagerPage"
+            :last-page="pagerLastPage"
+            :total-pages="pagerTotalPages"
+            :total="promptTotal"
+            :loaded-count="prompts.length"
+            :page-size="pagerPageSize"
+            :page-sizes="pagerPageSizes"
+            :has-more="hasMore"
+            :loading="promptsLoading"
+            :loading-more="promptsLoadingMore"
+            @update:mode="setPagerMode"
+            @update:page="goPage"
+            @update:page-size="setPageSize"
+            @more="loadMore"
+          />
           <span v-if="promptsError" class="inline-error">{{ promptsError }}</span>
         </div>
       </div>
@@ -315,7 +330,13 @@
           <n-input v-model:value="editForm.negative" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="不希望出现的元素…" />
         </div>
         <div class="editor-image-section">
-          <div class="editor-images-heading"><span>示例图片（可选）</span><n-button size="small" secondary :loading="imagesUploading" :disabled="imagesUploading" @click="imageInput?.click()"><template #icon><ImagePlus :size="14" /></template>添加图片</n-button></div>
+          <div class="editor-images-heading">
+            <span>示例图片（可选）</span>
+            <div class="editor-image-actions">
+              <n-button size="small" secondary :loading="imagesUploading" :disabled="imagesBusy" @click="imageInput?.click()"><template #icon><ImagePlus :size="14" /></template>上传图片</n-button>
+              <n-button size="small" secondary :loading="imagesPicking" :disabled="imagesBusy" @click="showImagePicker = true"><template #icon><Images :size="14" /></template>从图片库选择</n-button>
+            </div>
+          </div>
           <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="onImageSelect" />
           <div v-if="editForm.images.length" class="editor-images"><div v-for="(image, i) in editForm.images" :key="`${image}-${i}`"><img :src="image" alt="示例图片" @error="onImageError" /><button type="button" :aria-label="`移除第 ${i + 1} 张图片`" @click="editForm.images.splice(i, 1)"><X :size="13" /></button></div></div>
           <div class="image-url-row"><n-input v-model:value="imageUrl" size="small" clearable placeholder="或粘贴图片链接（https://…）" @keydown.enter="addImageUrl" /><n-button size="small" secondary @click="addImageUrl">添加</n-button></div>
@@ -325,7 +346,7 @@
       <template #footer>
         <div style="display:flex; justify-content:flex-end; gap:8px">
           <n-button @click="editorShow = false">取消</n-button>
-          <n-button type="primary" :loading="savingPrompt" :disabled="imagesUploading" @click="savePrompt">保存</n-button>
+          <n-button type="primary" :loading="savingPrompt" :disabled="imagesBusy" @click="savePrompt">保存</n-button>
         </div>
       </template>
     </n-modal>
@@ -451,18 +472,22 @@
       </div>
     </n-modal>
   </div>
-    <PromptAssistantModal v-model:show="assistantShow" :operation="assistantOperation" :text="assistantTarget?.content || ''" :prompt-id="assistantOperation === 'translate' ? assistantTarget?.id : null" :category="assistantTarget?.category || category" @apply="applyAssistant" @saved="loadPrompts()" @completed="assistantCompleted" />
+    <PromptAssistantModal v-model:show="assistantShow" :operation="assistantOperation" :text="assistantTarget?.content || ''" :prompt-id="assistantOperation === 'translate' ? assistantTarget?.id : null" :category="assistantTarget?.category || category" @apply="applyAssistant" @saved="reloadPrompts" @completed="assistantCompleted" />
+    <GalleryPickerModal v-model:show="showImagePicker" :max="6" @select="onPickImagesFromGallery" />
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
-import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, X, MoreHorizontal, Pencil } from 'lucide-vue-next';
+import { BookMarked, Plus, Search, Star, Trash2, SlidersHorizontal, History, RefreshCw, ExternalLink, ImagePlus, Images, X, MoreHorizontal, Pencil } from 'lucide-vue-next';
 import { get, post, patch, del, fmtTime, copyToClipboard, fileToDataUrl } from '@/api';
 import EmptyState from '@/components/EmptyState.vue';
 import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
 import PromptAssistantPanel from '@/components/PromptAssistantPanel.vue';
+import PagerBar from '@/components/PagerBar.vue';
+import GalleryPickerModal from '@/components/GalleryPickerModal.vue';
+import { usePagedFeed } from '@/paged-feed';
 import { useStudioStore } from '@/stores/studio';
 import type { ImageItem, ParamPreset, PromptTemplate, PromptVersion, PromptSource } from '@/types';
 import type { LlmJob, PromptLocalization } from '@/llm-types';
@@ -502,11 +527,6 @@ function restoreTabScroll(name: string) {
 }
 watch(tab, value => restoreTabScroll(value));
 onActivated(() => restoreTabScroll(tab.value));
-const prompts = ref<PromptTemplate[]>([]);
-const promptTotal = ref(0);
-const hasMore = ref(false);
-const promptsLoading = ref(false);
-const promptsError = ref('');
 const sources = ref<PromptSource[]>([]);
 const sourcesLoading = ref(false);
 const sourcesError = ref('');
@@ -524,6 +544,9 @@ const editorOptimizing = ref(false);
 const imageInput = ref<HTMLInputElement | null>(null);
 const imageUrl = ref('');
 const imagesUploading = ref(false);
+const imagesPicking = ref(false);
+const showImagePicker = ref(false);
+const imagesBusy = computed(() => imagesUploading.value || imagesPicking.value);
 const detailPrompt = ref<PromptTemplate | null>(null);
 const detailShow = ref(false);
 const detailLanguage = ref<'original' | 'zh' | 'both'>('original');
@@ -549,6 +572,52 @@ function showInlineTranslation(id: string) { cardLanguages[id] = 'both'; if (!pr
 const selectedPrompts = computed(() => prompts.value.filter(prompt => selectedPromptIds.value.has(prompt.id)).map(prompt => ({ id: prompt.id, title: prompt.title })));
 function togglePromptSelection(id: string, checked: boolean) { const next = new Set(selectedPromptIds.value); if (checked) next.add(id); else next.delete(id); selectedPromptIds.value = next; }
 function selectVisiblePrompts() { selectedPromptIds.value = prompts.value.every(prompt => selectedPromptIds.value.has(prompt.id)) ? new Set() : new Set(prompts.value.map(prompt => prompt.id)); }
+
+// 提示词库：连续加载（保留原有「加载更多」）与翻页共用同一数据源，切换时保持阅读位置
+const feed = usePagedFeed<PromptTemplate>({
+  key: 'prompts',
+  pageSize: 48,
+  pageSizes: [24, 48, 96],
+  maxLimit: 200,
+  keyOf: (item) => item.id,
+  fallbackError: '提示词加载失败',
+  fetch: async ({ offset, limit }) => {
+    const qs = new URLSearchParams();
+    if (search.value.trim()) qs.set('q', search.value.trim());
+    if (category.value) qs.set('category', category.value);
+    if (sourceFilter.value) qs.set('source', sourceFilter.value);
+    if (favoritesOnly.value) qs.set('favorite', '1');
+    qs.set('limit', String(limit));
+    qs.set('offset', String(offset));
+    return get<{ items: PromptTemplate[]; categories: { v: string; n: number }[]; total: number; hasMore: boolean }>(`/api/prompts?${qs.toString()}`);
+  },
+  onLoaded: (items, info) => {
+    if (unmounted) return;
+    const nextCategories = info.response.categories as { v: string; n: number }[] | undefined;
+    if (nextCategories) categories.value = nextCategories;
+    if (!info.append) selectedPromptIds.value = new Set([...selectedPromptIds.value].filter(id => items.some(prompt => prompt.id === id)));
+    for (const item of items) if (translationTasks[item.id]) translationTasks[item.id].title = item.title;
+    loadVisibleTranslations(items);
+    ensureTranslationTasksRestored().catch(() => {});
+  },
+});
+const {
+  items: prompts, total: promptTotal, hasMore, loading: promptsLoading, loadingMore: promptsLoadingMore, error: promptsError,
+  mode: pagerMode, page: pagerPage, lastPage: pagerLastPage, totalPages: pagerTotalPages,
+  pageSize: pagerPageSize, pageSizes: pagerPageSizes,
+} = feed;
+const { reload: reloadPrompts, refresh: refreshPrompts, loadMore, goPage, setPageSize } = feed;
+function setPagerMode(mode: 'more' | 'pages') { return feed.setMode(mode); }
+watch([pagerPage, pagerMode], () => {
+  if (pagerMode.value !== 'pages') return;
+  // 翻页后回到列表顶部，避免停留在上一页的滚动位置
+  nextTick(() => {
+    if (templatesScroll.value) {
+      templatesScroll.value.scrollTop = 0;
+      tabScrollTops.templates = 0;
+    }
+  });
+});
 
 const varShow = ref(false);
 const activeTpl = ref<PromptTemplate | null>(null);
@@ -659,7 +728,7 @@ async function saveSource() {
     }
     sourceEditorShow.value = false;
     await loadSources();
-    await loadPrompts();
+    await refreshPrompts();
   } catch (error: any) {
     if (!unmounted) msg.error(error.message || '来源保存失败');
   } finally {
@@ -686,7 +755,7 @@ async function confirmDeleteSource() {
       msg.success(result.deletedPrompts ? `已删除来源及 ${result.deletedPrompts} 条提示词` : '已删除来源，已导入的提示词保留在本地');
     }
     await loadSources();
-    await loadPrompts();
+    await refreshPrompts();
   } catch (error: any) {
     if (!unmounted) msg.error(error.message || '来源删除失败');
   } finally {
@@ -696,7 +765,7 @@ async function confirmDeleteSource() {
 
 function clearFilters() {
   search.value = ''; category.value = ''; sourceFilter.value = ''; favoritesOnly.value = false;
-  loadPrompts();
+  reloadPrompts();
 }
 
 function browseSource(id: string) {
@@ -705,7 +774,7 @@ function browseSource(id: string) {
   search.value = '';
   favoritesOnly.value = false;
   tab.value = 'templates';
-  loadPrompts();
+  reloadPrompts();
 }
 
 let unmounted = false;
@@ -727,7 +796,7 @@ async function loadSources(poll = false) {
     if (unmounted || sequence !== sourcesRequest) return;
     const wasSyncing = sources.value.some((source) => source.status === 'syncing');
     sources.value = response.items || [];
-    if (wasSyncing && !sources.value.some((source) => source.status === 'syncing')) await loadPrompts();
+    if (wasSyncing && !sources.value.some((source) => source.status === 'syncing')) await reloadPrompts();
   } catch (error: any) {
     if (unmounted || sequence !== sourcesRequest) return;
     sourcesError.value = error.message || '来源加载失败';
@@ -782,39 +851,7 @@ const previewReplaced = computed(() => {
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 function debouncedLoadPrompts() {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => { loadPrompts(); }, 200);
-}
-
-let promptsRequest = 0;
-async function loadPrompts(append = false) {
-  if (append && (promptsLoading.value || !hasMore.value)) return;
-  const sequence = ++promptsRequest;
-  promptsLoading.value = true;
-  promptsError.value = '';
-  const qs = new URLSearchParams();
-  if (search.value.trim()) qs.set('q', search.value.trim());
-  if (category.value) qs.set('category', category.value);
-  if (sourceFilter.value) qs.set('source', sourceFilter.value);
-  if (favoritesOnly.value) qs.set('favorite', '1');
-  qs.set('limit', '48');
-  qs.set('offset', String(append ? prompts.value.length : 0));
-  try {
-    const r = await get<{ items: PromptTemplate[]; categories: { v: string; n: number }[]; total: number; hasMore: boolean }>(`/api/prompts?${qs.toString()}`);
-    if (unmounted || sequence !== promptsRequest) return;
-    const items = r.items || [];
-    prompts.value = append ? [...prompts.value, ...items.filter((item) => !prompts.value.some((old) => old.id === item.id))] : items;
-    for (const item of items) if (translationTasks[item.id]) translationTasks[item.id].title = item.title;
-    if (!append) selectedPromptIds.value = new Set([...selectedPromptIds.value].filter(id => items.some(prompt => prompt.id === id)));
-    categories.value = r.categories || [];
-    promptTotal.value = r.total ?? items.length;
-    hasMore.value = Boolean(r.hasMore);
-    loadVisibleTranslations(items);
-    ensureTranslationTasksRestored().catch(() => {});
-  } catch (error: any) {
-    if (!unmounted && sequence === promptsRequest) promptsError.value = error.message || '提示词加载失败';
-  } finally {
-    if (!unmounted && sequence === promptsRequest) promptsLoading.value = false;
-  }
+  searchTimer = setTimeout(() => { reloadPrompts(); }, 200);
 }
 
 async function loadPresets() {
@@ -874,6 +911,8 @@ function openEditor(p?: PromptTemplate) {
   editorSession += 1;
   imageUrl.value = '';
   imagesUploading.value = false;
+  imagesPicking.value = false;
+  showImagePicker.value = false;
   editorAssistantOpen.value = false;
   if (p) {
     Object.assign(editForm, { id: p.id, title: p.title, category: p.category, content: p.content, negative: p.negative, versionNote: '', images: [...(p.images || [])] });
@@ -1021,6 +1060,36 @@ function addImageUrl() {
   imageUrl.value = '';
 }
 
+async function onPickImagesFromGallery(picked: ImageItem[]) {
+  if (!picked.length) return;
+  const session = editorSession;
+  imagesPicking.value = true;
+  let added = 0;
+  let failed = 0;
+  try {
+    for (const item of picked) {
+      try {
+        const response = await fetch(item.url);
+        if (!response.ok) throw new Error('读取原图失败');
+        const blob = await response.blob();
+        if (!blob.size) throw new Error('读取原图失败');
+        if (blob.size > 20 * 1024 * 1024) throw new Error('图片超过 20MB');
+        const data = await fileToDataUrl(new File([blob], item.file || 'image.png', { type: blob.type || 'image/png' }));
+        const result = await post<{ url: string }>('/api/prompt-images', { data });
+        if (session !== editorSession || !editorShow.value || unmounted) return;
+        if (!result.url) throw new Error('图片上传响应缺少地址');
+        if (!editForm.images.includes(result.url)) { editForm.images.push(result.url); added += 1; }
+      } catch (error: any) {
+        failed += 1;
+        if (session === editorSession && !unmounted) msg.error(`${item.file}：${error.message || '添加失败'}`);
+      }
+    }
+    if (session !== editorSession || !editorShow.value || unmounted) return;
+    if (added) msg.success(`已从图片库添加 ${added} 张示例图片`);
+    else if (!failed) msg.info('所选图片已在示例图片中');
+  } finally { if (session === editorSession) imagesPicking.value = false; }
+}
+
 async function onImageSelect(event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files || []);
@@ -1046,7 +1115,7 @@ async function onImageSelect(event: Event) {
 
 async function savePrompt() {
   if (!editForm.content.trim()) return msg.warning('请填写提示词内容');
-  if (savingPrompt.value || imagesUploading.value) return;
+  if (savingPrompt.value || imagesBusy.value) return;
   savingPrompt.value = true;
   try {
     const body = { title: editForm.title.trim() || '未命名提示词', category: editForm.category?.trim() || '创意综合', content: editForm.content, negative: editForm.negative, images: editForm.images };
@@ -1058,7 +1127,8 @@ async function savePrompt() {
       msg.success('提示词已添加');
     }
     editorShow.value = false;
-    await loadPrompts();
+    if (editForm.id) await refreshPrompts();
+    else await reloadPrompts();
   } catch (error: any) { msg.error(error.message || '提示词保存失败'); }
   finally { savingPrompt.value = false; }
 }
@@ -1068,14 +1138,14 @@ async function toggleFav(p: PromptTemplate) {
     await patch(`/api/prompts/${p.id}`, { favorite: !p.favorite });
     p.favorite = !p.favorite;
     if (detailPrompt.value?.id === p.id) detailPrompt.value.favorite = p.favorite;
-    await loadPrompts();
+    await refreshPrompts();
   } catch (error: any) { msg.error(error.message || '收藏失败'); }
 }
 
 async function removePrompt(id: string) {
   try {
     await del(`/api/prompts/${id}`);
-    await loadPrompts();
+    await refreshPrompts();
     msg.success('已删除');
   } catch (error: any) { msg.error(error.message || '删除失败'); }
 }
@@ -1119,7 +1189,7 @@ async function restoreVersion(v: PromptVersion) {
     versionNote: `恢复自 ${fmtTime(v.created_at)}`,
   });
   versionShow.value = false;
-  await loadPrompts();
+  await refreshPrompts();
   msg.success('已恢复该版本');
 }
 
@@ -1155,7 +1225,7 @@ async function saveHistoryAsTemplate(h: any) {
     content: h.prompt,
     negative: h.negativePrompt || '',
   });
-  await loadPrompts();
+  await reloadPrompts();
   msg.success('已保存到提示词模板库');
 }
 
@@ -1164,7 +1234,7 @@ function copy(text: string) {
 }
 
 onMounted(() => {
-  loadPrompts();
+  reloadPrompts();
   loadSources();
   loadPresets().catch((error) => msg.error(error.message || '参数预设加载失败'));
   loadHistory().catch((error) => msg.error(error.message || '历史记录加载失败'));
@@ -1174,7 +1244,6 @@ onUnmounted(() => {
   unmounted = true;
   translationRequest += 1;
   sourcesRequest += 1;
-  promptsRequest += 1;
   clearTimeout(searchTimer);
   clearTimeout(sourcesTimer);
 });
@@ -1263,7 +1332,8 @@ onUnmounted(() => {
 .field-hint { margin: 0; font-size: 11px; line-height: 1.6; color: var(--pc-text-3); }
 .delete-source p { margin: 0; font-size: 14px; }
 .editor-image-section { display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
-.editor-images-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.editor-images-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.editor-image-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .editor-images { display: flex; gap: 8px; flex-wrap: wrap; }
 .editor-images > div { width: 88px; height: 88px; position: relative; }
 .editor-images img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; background: var(--pc-surface-2); }

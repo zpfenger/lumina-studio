@@ -46,13 +46,13 @@
         clearable
         placeholder="搜索提示词、文件名、备注…"
         class="gallery-search"
-        @update:value="debouncedLoad"
+        @update:value="debouncedReload"
       >
         <template #prefix><Search :size="14" /></template>
       </n-input>
 
-      <n-select v-model:value="filters.model" clearable placeholder="模型" style="width: 176px" :options="modelFilterOpts" @update:value="load" />
-      <n-select v-model:value="filters.project" clearable placeholder="项目" style="width: 144px" :options="projectFilterOpts" @update:value="load" />
+      <n-select v-model:value="filters.model" clearable placeholder="模型" style="width: 176px" :options="modelFilterOpts" @update:value="reload" />
+      <n-select v-model:value="filters.project" clearable placeholder="项目" style="width: 144px" :options="projectFilterOpts" @update:value="reload" />
 
       <n-popover v-model:show="filterPopOpen" trigger="click" placement="bottom-start" :style="{ padding: '12px 16px' }">
         <template #trigger>
@@ -65,23 +65,23 @@
         <div class="filter-pop">
           <div class="fp-row">
             <span class="fp-label">供应商</span>
-            <n-select v-model:value="filters.provider" size="small" clearable placeholder="全部" style="width: 168px" :options="providerFilterOpts" @update:value="load" />
+            <n-select v-model:value="filters.provider" size="small" clearable placeholder="全部" style="width: 168px" :options="providerFilterOpts" @update:value="reload" />
           </div>
           <div class="fp-row">
             <span class="fp-label">画面比例</span>
-            <n-select v-model:value="filters.ratio" size="small" clearable placeholder="全部" style="width: 168px" :options="ratioFilterOpts" @update:value="load" />
+            <n-select v-model:value="filters.ratio" size="small" clearable placeholder="全部" style="width: 168px" :options="ratioFilterOpts" @update:value="reload" />
           </div>
           <div class="fp-row">
             <span class="fp-label">标签</span>
-            <n-select v-model:value="filters.tag" size="small" clearable placeholder="全部" style="width: 168px" :options="tagFilterOpts" @update:value="load" />
+            <n-select v-model:value="filters.tag" size="small" clearable placeholder="全部" style="width: 168px" :options="tagFilterOpts" @update:value="reload" />
           </div>
           <div class="fp-row">
             <span class="fp-label">时间范围</span>
-            <n-date-picker v-model:value="dateRange" type="daterange" size="small" clearable style="width: 210px" @update:value="load" />
+            <n-date-picker v-model:value="dateRange" type="daterange" size="small" clearable style="width: 210px" @update:value="reload" />
           </div>
           <div class="fp-row">
             <span class="fp-label">收藏</span>
-            <n-switch v-model:value="filters.favorite" size="small" @update:value="load" />
+            <n-switch v-model:value="filters.favorite" size="small" @update:value="reload" />
             <span class="muted-3" style="font-size: 12px">仅看收藏（{{ facets.favorites }}）</span>
           </div>
           <div class="fp-foot">
@@ -90,7 +90,7 @@
         </div>
       </n-popover>
 
-      <n-select v-model:value="filters.sort" style="width: 144px" :options="sortOptions" @update:value="load" />
+      <n-select v-model:value="filters.sort" style="width: 144px" :options="sortOptions" @update:value="reload" />
       <n-button v-if="hasActiveFilter" size="small" text type="primary" @click="resetFilters">重置</n-button>
     </div>
 
@@ -209,17 +209,27 @@
           </div>
         </div>
 
-        <!-- 无限滚动加载哨兵 -->
+        <!-- 底部分页条同时充当无限滚动哨兵：连续加载模式滚动到底自动追加，翻页模式手动翻页 -->
         <div ref="sentinelRef" class="load-more-sentinel">
-          <span v-if="loadingMore" class="muted-3" style="font-size: 12px">
-            正在加载更多 ({{ items.length }} / {{ totalCount }})…
-          </span>
-          <span v-else-if="hasMore" class="muted-3" style="font-size: 12px">
-            已加载 {{ items.length }} / {{ totalCount }} 张，向下滚动继续加载…
-          </span>
-          <span v-else class="muted-3" style="font-size: 12px">
-            已展示全部 {{ totalCount }} 张图片
-          </span>
+          <PagerBar
+            :mode="pagerMode"
+            :page="pagerPage"
+            :last-page="pagerLastPage"
+            :total-pages="pagerTotalPages"
+            :total="totalCount"
+            :loaded-count="items.length"
+            :page-size="pagerPageSize"
+            :page-sizes="pagerPageSizes"
+            :has-more="hasMore"
+            :loading="loading"
+            :loading-more="loadingMore"
+            unit="张"
+            auto-hint
+            @update:mode="setPagerMode"
+            @update:page="goPage"
+            @update:page-size="setPageSize"
+            @more="loadMore"
+          />
         </div>
       </template>
     </div>
@@ -292,14 +302,14 @@
 
     <PullImageModal
       v-model:show="showPullModal"
-      @pulled="load"
+      @pulled="reload"
     />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import {
@@ -313,6 +323,8 @@ import ImageDetailModal from '@/components/ImageDetailModal.vue';
 import PullImageModal from '@/components/PullImageModal.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import ReferenceLibrary from '@/components/ReferenceLibrary.vue';
+import PagerBar from '@/components/PagerBar.vue';
+import { usePagedFeed } from '@/paged-feed';
 
 defineOptions({ name: 'GalleryView' });
 
@@ -321,17 +333,10 @@ const router = useRouter();
 const msg = useMessage();
 const dialog = useDialog();
 
-const PAGE_SIZE = 48;
 const galleryMode = ref<'images' | 'references'>('images');
-const items = shallowRef<ImageItem[]>([]);
-const totalCount = ref(0);
-const hasMore = ref(false);
 const facets = ref<ImageFacets>(studio.facets);
-const loading = ref(false);
-const loadingMore = ref(false);
 const syncing = ref(false);
 const downloadingZip = ref(false);
-let loadSeq = 0;
 
 const filters = reactive({
   q: '',
@@ -345,6 +350,31 @@ const filters = reactive({
   sort: 'newest',
 });
 const dateRange = ref<[number, number] | null>(null);
+
+const feed = usePagedFeed<ImageItem>({
+  key: 'gallery',
+  pageSize: 48,
+  pageSizes: [24, 48, 96],
+  maxLimit: 500,
+  fallbackError: '加载图片库失败',
+  fetch: async ({ offset, limit, append }) => {
+    const qs = buildFilterParams(offset, limit, !append && offset === 0);
+    return get(`/api/images?${qs.toString()}`);
+  },
+  onLoaded: (_list, info) => {
+    const next = info.response.facets as ImageFacets | undefined;
+    if (next) { facets.value = next; studio.facets = next; }
+    nextTick(setupSentinel);
+  },
+  onError: (err: any) => msg.error(err?.message || '加载图片库失败'),
+});
+const {
+  items, total: totalCount, hasMore, loading, loadingMore,
+  mode: pagerMode, page: pagerPage, lastPage: pagerLastPage, totalPages: pagerTotalPages,
+  pageSize: pagerPageSize, pageSizes: pagerPageSizes,
+} = feed;
+const { reload, refresh, loadMore, goPage, setPageSize } = feed;
+function setPagerMode(mode: 'more' | 'pages') { return feed.setMode(mode); }
 
 const batchMode = ref(false);
 const selectedIds = ref<Set<number>>(new Set());
@@ -445,14 +475,15 @@ function setupSentinel() {
   io?.disconnect();
   if (!sentinelRef.value || !scrollRef.value) return;
   io = new IntersectionObserver((entries) => {
-    if (entries[0]?.isIntersecting && hasMore.value && !loadingMore.value && !loading.value) {
+    // 翻页模式下不自动追加，交由分页器控制；连续加载模式保持滚动到底自动加载
+    if (entries[0]?.isIntersecting && pagerMode.value === 'more' && hasMore.value && !loadingMore.value && !loading.value) {
       loadMore();
     }
   }, { root: scrollRef.value, rootMargin: '600px' });
   io.observe(sentinelRef.value);
 }
 
-function buildFilterParams(offset: number, withFacets: boolean) {
+function buildFilterParams(offset: number, limit: number, withFacets: boolean) {
   const qs = new URLSearchParams();
   if (filters.q.trim()) qs.set('q', filters.q.trim());
   if (filters.model) qs.set('model', filters.model);
@@ -467,58 +498,23 @@ function buildFilterParams(offset: number, withFacets: boolean) {
     qs.set('from', new Date(dateRange.value[0]).toISOString());
     qs.set('to', new Date(dateRange.value[1] + 86400000 - 1).toISOString());
   }
-  qs.set('limit', String(PAGE_SIZE));
+  qs.set('limit', String(limit));
   qs.set('offset', String(offset));
   if (!withFacets) qs.set('facets', '0');
   return qs;
 }
 
-async function load() {
-  const seq = ++loadSeq;
-  loading.value = true;
-  try {
-    const qs = buildFilterParams(0, true);
-    const r = await get(`/api/images?${qs.toString()}`);
-    if (seq !== loadSeq) return;
-    items.value = r.items || [];
-    totalCount.value = r.total ?? items.value.length;
-    hasMore.value = Boolean(r.hasMore);
-    if (r.facets) {
-      facets.value = r.facets;
-      studio.facets = r.facets;
-    }
-    nextTick(setupSentinel);
-  } catch (err: any) {
-    if (seq === loadSeq) msg.error(err.message || '加载图片库失败');
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-}
-
-async function loadMore() {
-  if (!hasMore.value || loadingMore.value || loading.value) return;
-  const seq = loadSeq;
-  loadingMore.value = true;
-  try {
-    const qs = buildFilterParams(items.value.length, false);
-    const r = await get(`/api/images?${qs.toString()}`);
-    if (seq !== loadSeq) return;
-    const more: ImageItem[] = r.items || [];
-    if (more.length) {
-      items.value = [...items.value, ...more];
-    }
-    totalCount.value = r.total ?? items.value.length;
-    hasMore.value = Boolean(r.hasMore) && more.length > 0;
-  } catch { /* ignore */ } finally {
-    loadingMore.value = false;
-  }
-}
-
 let searchTimer: any = null;
-function debouncedLoad() {
+function debouncedReload() {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(load, 220);
+  searchTimer = setTimeout(reload, 220);
 }
+
+// 翻页模式下切换页码后回到列表顶部；连续加载追加下一页时保持滚动位置
+watch([pagerPage, pagerMode], () => {
+  if (pagerMode.value !== 'pages') return;
+  scrollRef.value?.scrollTo({ top: 0 });
+});
 
 function resetFilters() {
   filters.q = '';
@@ -529,7 +525,7 @@ function resetFilters() {
   filters.tag = null;
   filters.favorite = false;
   dateRange.value = null;
-  load();
+  reload();
 }
 
 function toggleBatch() {
@@ -540,7 +536,7 @@ function toggleBatch() {
 function toggleTrash() {
   filters.trash = !filters.trash;
   selectedIds.value = new Set();
-  load();
+  reload();
 }
 
 function selectAll() {
@@ -649,7 +645,7 @@ async function batchAction(action: string, extra: Record<string, unknown> = {}) 
   const r = await post('/api/images/batch', { ids, action, ...extra });
   msg.success(`操作成功（影响 ${r.affected} 张）`);
   selectedIds.value = new Set();
-  await load();
+  await refresh();
   await studio.refreshProjects();
 }
 
@@ -706,7 +702,7 @@ async function syncOut() {
   try {
     const r = await post('/api/images/sync');
     msg.success(`扫描完成：共 ${r.scanned} 张，新收录 ${r.added} 张`);
-    await load();
+    await reload();
   } finally {
     syncing.value = false;
   }
@@ -728,7 +724,7 @@ async function addProject() {
 async function removeProject(id: string) {
   await del(`/api/projects/${id}`);
   await studio.refreshProjects();
-  if (filters.project === id) { filters.project = null; load(); }
+  if (filters.project === id) { filters.project = null; reload(); }
 }
 
 let offImg: (() => void) | null = null;
@@ -738,7 +734,7 @@ onMounted(async () => {
   offDataImport = studio.onDataImported((type) => {
     if (type !== 'images' && type !== 'canvases') return;
     selectedIds.value = new Set();
-    if (isActiveView) load();
+    if (isActiveView) reload();
     else dirtyWhileAway = true;
   });
   if (scrollRef.value) {
@@ -751,11 +747,11 @@ onMounted(async () => {
     ro.observe(scrollRef.value);
   }
   await studio.refreshProjects();
-  await load();
+  await reload();
   nextTick(setupSentinel);
   offImg = studio.onImagesCreated(() => {
     if (filters.trash) return;
-    if (isActiveView) load();
+    if (isActiveView) reload();
     else dirtyWhileAway = true;
   });
 });
@@ -768,7 +764,7 @@ onActivated(() => {
   isActiveView = true;
   if (dirtyWhileAway) {
     dirtyWhileAway = false;
-    load().then(() => {
+    reload().then(() => {
       nextTick(() => {
         if (scrollRef.value) scrollRef.value.scrollTop = savedScrollTop;
         setupSentinel();

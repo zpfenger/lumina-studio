@@ -24,20 +24,37 @@
       </button>
       <div v-if="loading && !items.length" class="picker-empty">正在加载作品…</div>
       <div v-else-if="!items.length && !error" class="picker-empty muted">{{ q.trim() || onlyFav ? '没有符合条件的作品，可调整搜索或取消仅收藏。' : '暂无作品，可先在创作页生成图片。' }}</div>
-      <div v-if="hasMore" class="picker-more">
-        <n-button size="tiny" secondary :loading="loading" @click="loadMore">
-          加载更多（{{ items.length }} / {{ total }}）
-        </n-button>
-      </div>
+    </div>
+    <div v-if="items.length" class="picker-pager">
+      <PagerBar
+        :mode="pagerMode"
+        :page="pagerPage"
+        :last-page="pagerLastPage"
+        :total-pages="pagerTotalPages"
+        :total="total"
+        :loaded-count="items.length"
+        :page-size="pagerPageSize"
+        :page-sizes="pagerPageSizes"
+        :has-more="hasMore"
+        :loading="loading"
+        :loading-more="loadingMore"
+        unit="张"
+        @update:mode="setPagerMode"
+        @update:page="goPage"
+        @update:page-size="setPageSize"
+        @more="loadMore"
+      />
     </div>
   </n-modal>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, onUnmounted } from 'vue';
+import { computed, ref, watch, onUnmounted } from 'vue';
 import { useMessage } from 'naive-ui';
 import { get } from '@/api';
 import type { ImageItem } from '@/types';
+import PagerBar from './PagerBar.vue';
+import { usePagedFeed } from '@/paged-feed';
 
 const props = withDefaults(defineProps<{ show: boolean; max?: number }>(), { max: 6 });
 const emit = defineEmits<{
@@ -50,55 +67,48 @@ const visible = computed({
   set: (v) => emit('update:show', v),
 });
 
-const PAGE_SIZE = 60;
-const items = shallowRef<ImageItem[]>([]);
 const selectedMap = new Map<number, ImageItem>();
-const total = ref(0);
-const hasMore = ref(false);
-const loading = ref(false);
-const error = ref(''); const msg = useMessage();
+const msg = useMessage();
 const q = ref('');
 const onlyFav = ref(false);
 const selectedIds = ref<number[]>([]);
 const selectedSet = computed(() => new Set(selectedIds.value));
-let seq = 0;
 let searchTimer: any = null;
+
+// 跨页保留已选图片：翻页/加载更多只替换或追加展示列表，selectedMap 不受影响
+const feed = usePagedFeed<ImageItem>({
+  key: 'gallery-picker',
+  pageSize: 60,
+  pageSizes: [30, 60, 120],
+  maxLimit: 500,
+  keyOf: (item) => item.id,
+  fallbackError: '加载作品失败',
+  fetch: async ({ offset, limit }) => {
+    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), facets: '0' });
+    if (q.value.trim()) qs.set('q', q.value.trim());
+    if (onlyFav.value) qs.set('favorite', '1');
+    return get(`/api/images?${qs.toString()}`);
+  },
+});
+const {
+  items, total, hasMore, loading, loadingMore, error,
+  mode: pagerMode, page: pagerPage, lastPage: pagerLastPage, totalPages: pagerTotalPages,
+  pageSize: pagerPageSize, pageSizes: pagerPageSizes,
+} = feed;
+const { reload, loadMore, goPage, setPageSize } = feed;
+function setPagerMode(mode: 'more' | 'pages') { return feed.setMode(mode); }
 
 function debouncedLoad() {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(loadFirst, 200);
 }
 
-async function fetchPage(offset: number, append: boolean) {
-  const mySeq = ++seq;
-  loading.value = true;
-  error.value = '';
-  try {
-    const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset), facets: '0' });
-    if (q.value.trim()) qs.set('q', q.value.trim());
-    if (onlyFav.value) qs.set('favorite', '1');
-    const r = await get(`/api/images?${qs.toString()}`);
-    if (mySeq !== seq) return;
-    const list: ImageItem[] = r.items || [];
-    items.value = append ? [...items.value, ...list] : list;
-    total.value = r.total ?? items.value.length;
-    hasMore.value = Boolean(r.hasMore) && list.length > 0;
-  } catch (failure: any) { if (mySeq === seq) error.value = failure.message || '加载作品失败'; } finally {
-    if (mySeq === seq) loading.value = false;
-  }
-}
-
 function loadFirst() {
-  fetchPage(0, false);
-}
-
-function loadMore() {
-  if (!hasMore.value || loading.value) return;
-  fetchPage(items.value.length, true);
+  reload();
 }
 
 watch(visible, (v) => {
-  if (!v) { seq += 1; clearTimeout(searchTimer); return; }
+  if (!v) { clearTimeout(searchTimer); return; }
   selectedIds.value = [];
   selectedMap.clear();
   loadFirst();
@@ -119,7 +129,7 @@ function confirm() {
   emit('select', selectedIds.value.map((id) => selectedMap.get(id)!).filter(Boolean));
   visible.value = false;
 }
-onUnmounted(() => { seq += 1; clearTimeout(searchTimer); });
+onUnmounted(() => { clearTimeout(searchTimer); });
 </script>
 
 <style scoped>
@@ -144,12 +154,14 @@ onUnmounted(() => { seq += 1; clearTimeout(searchTimer); });
   overflow-y: auto;
   padding-right: 4px;
 }
-.picker-more {
-  grid-column: 1 / -1;
+.picker-pager {
   display: flex;
   justify-content: center;
-  padding: 8px 0 4px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--pc-border);
 }
+.picker-pager :deep(.pager-bar) { padding: 2px 0 0; }
 .pick-card {
   position: relative;
   aspect-ratio: 1;

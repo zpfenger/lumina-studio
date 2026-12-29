@@ -38,10 +38,24 @@
             <span class="asset-add-tag">+</span>
           </div>
         </div>
-        <div v-if="assetHasMore" class="asset-more">
-          <n-button size="tiny" quaternary :loading="assetLoadingMore" @click="loadMoreAssets">
-            {{ assetLoadingMore ? '加载中…' : `加载更多 (${assetImages.length}/${assetTotal})` }}
-          </n-button>
+        <div v-if="assetImages.length" class="asset-pager">
+          <PagerBar
+            compact
+            :mode="assetPagerMode"
+            :page="assetPagerPage"
+            :last-page="assetPagerLastPage"
+            :total-pages="assetPagerTotalPages"
+            :total="assetTotal"
+            :loaded-count="assetImages.length"
+            :page-size="assetPagerSize"
+            :has-more="assetHasMore"
+            :loading="assetLoading"
+            :loading-more="assetLoadingMore"
+            unit="张"
+            @update:mode="setAssetPagerMode"
+            @update:page="goAssetPage"
+            @more="loadMoreAssets"
+          />
         </div>
       </div>
     </aside>
@@ -856,7 +870,7 @@
       :image-ids="canvasImageIds"
       :items="canvasImageItems"
       @update:image-id="(id) => detailId = id"
-      @deleted="() => loadAssets(false)"
+      @deleted="reloadAssets"
     />
     <n-modal v-model:show="showChannelEditor" preset="card" title="生图渠道" style="width:min(780px,94vw)">
       <GenerationChannels v-if="channelEditorTarget" v-model="channelEditorValue" :models="studio.models" :providers="studio.providers" :refs="refsForNode(channelEditorTarget)" :negative-prompt="channelEditorTarget.negativePrompt || ''" :disabled="submittingNodes.has(channelEditorTarget.id)" />
@@ -913,6 +927,8 @@ import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
 import type { LlmImageInput } from '@/llm-types';
 import { runLlmJob } from '@/llm-direct';
 import GenerationChannels from '@/components/GenerationChannels.vue';
+import PagerBar from '@/components/PagerBar.vue';
+import { usePagedFeed } from '@/paged-feed';
 import { channelFromEntry, channelEntryOptions, plannedChannelImages, newSubmissionKey, syncBatchTasks, validateGenerationChannel, type GenerationChannel, type GenerationBatch, type GenerationBatchItem } from '@/generation-channels';
 import { canvasBatchSummary, recoverCanvasBatch, reserveCanvasBatchLayout, legacyCanvasBatch } from '@/canvas-batches';
 import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
@@ -961,18 +977,33 @@ const NOTE_COLORS = [
   { id: 'rose', dot: '#f43f5e', bg: 'linear-gradient(rgba(244, 63, 94, 0.20), rgba(244, 63, 94, 0.20)), var(--pc-bg-elevated)' },
 ];
 
-// 左侧本地素材栏（后端分页加载，避免全量拉取和 DOM 膨胀）
-const ASSET_PAGE_SIZE = 48;
+// 左侧本地素材栏（后端分页加载，避免全量拉取和 DOM 膨胀；连续加载与翻页共用同一状态）
 const showAssets = ref(true);
-const assetImages = shallowRef<ImageItem[]>([]);
-const assetTotal = ref(0);
-const assetHasMore = ref(false);
-const assetLoadingMore = ref(false);
 const assetSearch = ref('');
 const assetFavOnly = ref(false);
 const assetScrollRef = ref<HTMLElement | null>(null);
-let assetLoadSeq = 0;
 let assetSearchTimer: any = null;
+const assetFeed = usePagedFeed<ImageItem>({
+  key: 'canvas-assets',
+  pageSize: 48,
+  pageSizes: [24, 48, 96],
+  maxLimit: 500,
+  keyOf: (item) => item.id,
+  fallbackError: '加载素材失败',
+  fetch: async ({ offset, limit }) => {
+    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset), facets: '0' });
+    if (assetSearch.value.trim()) qs.set('q', assetSearch.value.trim());
+    if (assetFavOnly.value) qs.set('favorite', '1');
+    return get(`/api/images?${qs.toString()}`);
+  },
+});
+const {
+  items: assetImages, total: assetTotal, hasMore: assetHasMore, loading: assetLoading, loadingMore: assetLoadingMore,
+  mode: assetPagerMode, page: assetPagerPage, lastPage: assetPagerLastPage, totalPages: assetPagerTotalPages,
+  pageSize: assetPagerSize,
+} = assetFeed;
+const { reload: reloadAssets, loadMore: loadMoreAssets, goPage: goAssetPage } = assetFeed;
+function setAssetPagerMode(mode: 'more' | 'pages') { return assetFeed.setMode(mode); }
 let canvasActive = true;
 let assetsDirtyWhileAway = false;
 let canvasDirtyWhileAway = false;
@@ -3661,49 +3692,27 @@ function scheduleSave() {
 
 function debouncedLoadAssets() {
   clearTimeout(assetSearchTimer);
-  assetSearchTimer = setTimeout(() => loadAssets(false), 200);
+  assetSearchTimer = setTimeout(() => reloadAssets(), 200);
 }
 
 function toggleAssetFav() {
   assetFavOnly.value = !assetFavOnly.value;
-  loadAssets(false);
+  reloadAssets();
 }
 
 function onAssetScroll() {
   const el = assetScrollRef.value;
-  if (!el || !assetHasMore.value || assetLoadingMore.value) return;
+  // 翻页模式下不随滚动自动追加，交给底部分页器控制
+  if (!el || assetPagerMode.value !== 'more' || !assetHasMore.value || assetLoadingMore.value) return;
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
     loadMoreAssets();
   }
 }
 
-async function loadAssets(append = false) {
-  const mySeq = ++assetLoadSeq;
-  if (append) assetLoadingMore.value = true;
-  try {
-    const offset = append ? assetImages.value.length : 0;
-    const qs = new URLSearchParams({
-      limit: String(ASSET_PAGE_SIZE),
-      offset: String(offset),
-      facets: '0',
-    });
-    if (assetSearch.value.trim()) qs.set('q', assetSearch.value.trim());
-    if (assetFavOnly.value) qs.set('favorite', '1');
-    const r = await get(`/api/images?${qs.toString()}`);
-    if (mySeq !== assetLoadSeq) return;
-    const list: ImageItem[] = r.items || [];
-    assetImages.value = append ? [...assetImages.value, ...list] : list;
-    assetTotal.value = r.total ?? assetImages.value.length;
-    assetHasMore.value = Boolean(r.hasMore) && list.length > 0;
-  } catch { /* ignore */ } finally {
-    if (append) assetLoadingMore.value = false;
-  }
-}
-
-function loadMoreAssets() {
-  if (!assetHasMore.value || assetLoadingMore.value) return;
-  loadAssets(true);
-}
+watch([assetPagerPage, assetPagerMode], () => {
+  if (assetPagerMode.value !== 'pages') return;
+  assetScrollRef.value?.scrollTo({ top: 0 });
+});
 
 async function loadCanvasList() {
   const r = await get('/api/canvases');
@@ -3845,15 +3854,15 @@ onMounted(async () => {
     assetsDirtyWhileAway = true;
     if (canvasActive) {
       reloadImportedCanvas();
-      loadAssets(false);
+      reloadAssets();
       assetsDirtyWhileAway = false;
     }
   });
-  await loadAssets();
+  await reloadAssets();
   await loadCanvasList();
   absorbPendingImages();
   offImg = studio.onImagesCreated(async ({ taskId, meta }) => {
-    if (canvasActive) loadAssets(false);
+    if (canvasActive) reloadAssets();
     else assetsDirtyWhileAway = true;
     if (!canvasActive || !meta?.promptNodeId || meta.canvasId !== loadedCanvasId) return;
     if (meta.batchId) { await fetchBatch(String(meta.batchId)); return; }
@@ -3870,7 +3879,7 @@ onActivated(async () => {
   await recoverCanvasBatches(loadedCanvasId);
   if (assetsDirtyWhileAway) {
     assetsDirtyWhileAway = false;
-    loadAssets(false);
+    reloadAssets();
   }
 });
 
@@ -3982,10 +3991,12 @@ onUnmounted(() => {
   transition: transform 0.14s ease, border-color 0.14s ease;
 }
 
-.asset-more {
+.asset-pager {
   display: flex;
   justify-content: center;
   padding: 8px 0 4px;
+  border-top: 1px solid var(--pc-border);
+  margin-top: 8px;
 }
 
 .asset-tile:hover {

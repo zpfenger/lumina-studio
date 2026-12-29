@@ -453,10 +453,24 @@
           </div>
 
           <div v-if="recentImages.length" class="recent-more">
-            <span class="muted-3">已显示 {{ recentImages.length }} / {{ recentTotal || studio.facets.total }} 张</span>
-            <n-button v-if="recentHasMore" size="tiny" secondary :loading="loadingMoreRecent" @click="loadMoreRecent">
-              再看 {{ Math.min(RECENT_PAGE_SIZE, Math.max(1, (recentTotal || studio.facets.total) - recentImages.length)) }} 张
-            </n-button>
+            <PagerBar
+              :mode="recentMode"
+              :page="recentPage"
+              :last-page="recentLastPage"
+              :total-pages="recentTotalPages"
+              :total="recentTotal || studio.facets.total"
+              :loaded-count="recentImages.length"
+              :page-size="recentPageSize"
+              :page-sizes="recentPageSizes"
+              :has-more="recentHasMore"
+              :loading="recentLoading"
+              :loading-more="loadingMoreRecent"
+              unit="张"
+              @update:mode="setRecentMode"
+              @update:page="goRecentPage"
+              @update:page-size="setRecentPageSize"
+              @more="loadMoreRecent"
+            />
             <router-link to="/gallery" class="recent-more-link">去图库查看全部</router-link>
           </div>
           <div v-else class="empty-stage">
@@ -622,6 +636,8 @@ import GenerationChannels from '@/components/GenerationChannels.vue';
 import GenerationBatchFeed from '@/components/GenerationBatchFeed.vue';
 import PromptAssistantModal from '@/components/PromptAssistantModal.vue';
 import PromptAssistantPanel from '@/components/PromptAssistantPanel.vue';
+import PagerBar from '@/components/PagerBar.vue';
+import { usePagedFeed } from '@/paged-feed';
 import { channelEntryOptions, newSubmissionKey, plannedChannelImages, syncBatchTasks, validateGenerationChannel, type GenerationBatch, type GenerationChannel } from '@/generation-channels';
 import { completeCreationPromptEdit, creationBatchImages, creationReferenceCapabilities, mergeCreationBatchRecords, prepareCreationSubmission, primaryCreationChannel, resolveCreationEntry, resolveCreationSubmission, undoCreationPromptEdit, ungroupedCreationTasks, type CreationPromptUndo, type PendingCreationSubmission } from '@/create-batches';
 import type { LlmImageInput, LlmOperation } from '@/llm-types';
@@ -736,12 +752,23 @@ const submitting = ref(false);
 const dragging = ref(false);
 const refInput = ref<HTMLInputElement | null>(null);
 
-const RECENT_PAGE_SIZE = 36;
 const feedTab = ref<'tasks' | 'recent'>('recent');
-const recentImages = shallowRef<ImageItem[]>([]);
-const recentTotal = ref(0);
-const recentHasMore = ref(false);
-const loadingMoreRecent = ref(false);
+// 最近作品：与图库同源分页，连续加载（保留「加载更多」）与翻页共用，切页后可继续追加
+const recentFeed = usePagedFeed<ImageItem>({
+  key: 'create-recent',
+  pageSize: 36,
+  pageSizes: [18, 36, 72],
+  maxLimit: 500,
+  keyOf: (item) => item.id,
+  fetch: async ({ offset, limit }) => get(`/api/images?limit=${limit}&offset=${offset}&facets=0`),
+});
+const {
+  items: recentImages, total: recentTotal, hasMore: recentHasMore, loading: recentLoading, loadingMore: loadingMoreRecent,
+  mode: recentMode, page: recentPage, lastPage: recentLastPage, totalPages: recentTotalPages,
+  pageSize: recentPageSize, pageSizes: recentPageSizes,
+} = recentFeed;
+const { reload: loadRecent, loadMore: loadMoreRecent, goPage: goRecentPage, setPageSize: setRecentPageSize } = recentFeed;
+function setRecentMode(mode: 'more' | 'pages') { return recentFeed.setMode(mode); }
 const showSaveTpl = ref(false);
 const tplTitle = ref('');
 const tplCategory = ref('');
@@ -1561,20 +1588,6 @@ async function trashOneImage(img: ImageItem) {
   }
 }
 
-async function loadMoreRecent() {
-  if (!recentHasMore.value || loadingMoreRecent.value) return;
-  loadingMoreRecent.value = true;
-  try {
-    const r = await get(`/api/images?limit=${RECENT_PAGE_SIZE}&offset=${recentImages.value.length}&facets=0`);
-    const more: ImageItem[] = r.items || [];
-    if (more.length) recentImages.value = [...recentImages.value, ...more];
-    recentTotal.value = r.total ?? recentImages.value.length;
-    recentHasMore.value = Boolean(r.hasMore) && more.length > 0;
-  } catch { /* ignore */ } finally {
-    loadingMoreRecent.value = false;
-  }
-}
-
 async function removeTask(id: string) {
   await del(`/api/tasks/${id}`);
   await studio.refreshTasks();
@@ -1609,14 +1622,10 @@ async function saveAsTemplate() {
   }
 }
 
-async function loadRecent() {
-  try {
-    const r = await get(`/api/images?limit=${RECENT_PAGE_SIZE}&offset=0&facets=0`);
-    recentImages.value = r.items || [];
-    recentTotal.value = r.total ?? recentImages.value.length;
-    recentHasMore.value = Boolean(r.hasMore);
-  } catch { /* ignore */ }
-}
+watch([recentPage, recentMode], () => {
+  if (recentMode.value !== 'pages') return;
+  resultsScrollRef.value?.scrollTo({ top: 0 });
+});
 
 function applyHandoff(d: ReturnType<typeof studio.consumeDraft>) {
   if (!d) return;
