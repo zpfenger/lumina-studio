@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { zipSync, unzipSync } from 'fflate';
 import { DataTransfer, TransferError } from './data-transfer.ts';
 import { PromptCenter } from './prompt-center.ts';
+import { acquireExportSlot } from './stream-export.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VioAAAAASUVORK5CYII=', 'base64');
 const stamp = '2026-12-25T00:00:00.000Z';
@@ -216,6 +217,66 @@ test('image export plans without reading binary files and each part imports imag
   assert.equal(target.db.prepare('SELECT COUNT(*) AS n FROM image_tags').get()!.n, 2);
   assert.equal(target.db.prepare('SELECT COUNT(*) AS n FROM projects').get()!.n, 1);
   assert.ok(fs.existsSync(path.join(target.dirs.refs, 'ref.png')));
+});
+
+test('image export can be limited to a created_at range and rejects invalid or empty ranges', (t) => {
+  const source = setup(t);
+  const entries = [['old.png', 1, '2026-12-01T00:00:00.000Z'], ['mid.png', 2, '2026-12-15T12:00:00.000Z'], ['new.png', 3, '2026-12-31T23:59:59.999Z']] as const;
+  for (const [file, id, created] of entries) {
+    fs.writeFileSync(path.join(source.dirs.out, file), PNG);
+    image(source.db, file, id);
+    source.db.prepare('UPDATE images SET created_at=? WHERE id=?').run(created, id);
+  }
+  const filesOf = (range: { from?: string; to?: string }) => unzipSync(source.transfer.export('images', false, undefined, range));
+  const manifestOf = (files: Record<string, Uint8Array>) => JSON.parse(Buffer.from(files['manifest.json']!).toString());
+  const range = { from: '2026-12-10T00:00:00.000Z', to: '2026-12-15T12:00:00.000Z' };
+  const plan = source.transfer.exportPlan('images', false, range);
+  assert.equal(plan.totalParts, 1); assert.equal(plan.parts[0]!.records, 1);
+  const files = filesOf(range); const manifest = manifestOf(files);
+  assert.deepEqual(manifest.tables.images.map((row: any) => row.file), ['mid.png']);
+  assert.deepEqual(Object.keys(files).filter((name) => name.startsWith('files/')), ['files/out/mid.png']);
+  assert.deepEqual(manifestOf(filesOf({ to: '2026-12-01T00:00:00.000Z' })).tables.images.map((row: any) => row.file), ['old.png']);
+  assert.deepEqual(manifestOf(filesOf({ from: '2026-12-15T12:00:00.000Z' })).tables.images.map((row: any) => row.file), ['mid.png', 'new.png']);
+  assert.throws(() => source.transfer.exportPlan('images', false, { from: 'not-a-date' }), /开始时间格式/);
+  assert.throws(() => source.transfer.exportPlan('images', false, { to: 'not-a-date' }), /结束时间格式/);
+  assert.throws(() => source.transfer.exportPlan('images', false, { from: range.to, to: range.from }), /开始时间不能晚于结束时间/);
+  assert.throws(() => source.transfer.exportPlan('images', false, { from: '2027-01-01T00:00:00.000Z' }), /所选时间范围内没有图片/);
+});
+
+function fakeResponse() {
+  const chunks: Buffer[] = [];
+  const headers: Record<string, string> = {};
+  const res: any = {
+    destroyed: false, writableEnded: false,
+    status() { return this; },
+    setHeader(name: string, value: string) { headers[name.toLowerCase()] = value; },
+    write(data: Uint8Array) { chunks.push(Buffer.from(data)); return true; },
+    end() { this.writableEnded = true; },
+    destroy() { this.destroyed = true; },
+    on() { return this; }, once() { return this; }, off() { return this; },
+  };
+  return { res, chunks, headers };
+}
+test('streaming export writes an importable zip and only one export runs at a time', async (t) => {
+  const source = setup(t); const target = setup(t);
+  fs.writeFileSync(path.join(source.dirs.out, 'one.png'), Buffer.concat([PNG, Buffer.alloc(300_000, 1)])); image(source.db, 'one.png');
+  fs.writeFileSync(path.join(source.dirs.out, 'two.png'), Buffer.concat([PNG, Buffer.alloc(300_000, 2)])); image(source.db, 'two.png', 2);
+  const { res, chunks, headers } = fakeResponse();
+  await source.transfer.streamExport('images', false, 1, undefined, res, 'images.zip');
+  assert.equal(headers['content-type'], 'application/zip');
+  assert.ok(res.writableEnded);
+  const zip = new Uint8Array(Buffer.concat(chunks));
+  const files = unzipSync(zip); const manifest = JSON.parse(Buffer.from(files['manifest.json']!).toString());
+  assert.equal(manifest.tables.images.length, 2); assert.equal(manifest.assets.length, 2);
+  assert.ok(chunks.length > 4);
+  assert.equal(target.transfer.import('images', zip, 'skip').inserted, 2);
+  const failed = fakeResponse();
+  await assert.rejects(() => source.transfer.streamExport('images', false, 2, undefined, failed.res, 'bad.zip'), /编号/);
+  assert.equal(failed.res.destroyed, false);
+  const release = acquireExportSlot();
+  assert.throws(() => acquireExportSlot(), /已有导出任务/);
+  release(); release();
+  acquireExportSlot()();
 });
 
 test('prompt parts contain all history and example images for their own records', async (t) => {

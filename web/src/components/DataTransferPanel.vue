@@ -15,6 +15,11 @@
           <n-checkbox v-model:checked="includeSecrets" :disabled="locked">包含 API 密钥</n-checkbox>
           <span v-if="includeSecrets" class="secret-hint">数据包包含密钥，请妥善保管。</span>
         </div>
+        <div v-if="item.id === 'images'" class="secret-option">
+          <span class="range-label">按创建时间范围导出</span>
+          <n-date-picker v-model:value="imageDateRange" type="daterange" size="small" clearable :disabled="locked" style="width: 100%" />
+          <span class="secret-hint">{{ rangeHint }}</span>
+        </div>
         <div class="type-actions">
           <n-button secondary :disabled="locked" :loading="isWorking(item.id, 'export')" @click="exportData(item.id)">
             <template #icon><Download :size="15" /></template>导出
@@ -46,6 +51,7 @@
       @update:show="(show: boolean) => { if (!show) clearExportPlan(); }"
     >
       <template v-if="exportPlan">
+        <p v-if="exportPlan.rangeLabel" class="transfer-help muted-3">导出范围：{{ exportPlan.rangeLabel }} 创建的图片。</p>
         <p v-if="exportPlan.totalParts > 1" class="transfer-help muted-3">内容已拆分为 {{ exportPlan.totalParts }} 个独立数据包，请逐包下载并逐包导入。关联数据重复时可选择跳过。</p>
         <p v-else class="transfer-help muted-3">请检查导出内容后下载数据包。</p>
         <n-alert v-if="exportPlan.warnings?.length" type="warning" :show-icon="true" class="export-warning" role="status">
@@ -149,10 +155,12 @@ const pending = ref<{ type: TransferType; file: File } | null>(null);
 const preview = ref<Preview | null>(null);
 const strategy = ref<Strategy>('skip');
 const includeSecrets = ref(false);
+const imageDateRange = ref<[number, number] | null>(null);
 const errorMessage = ref('');
 const importError = ref('');
 const lastResult = ref<ImportResult | null>(null);
-const exportPlan = ref<(ExportPlan & { includeSecrets: boolean }) | null>(null);
+type ExportRange = { from?: string; to?: string };
+const exportPlan = ref<(ExportPlan & { includeSecrets: boolean; range: ExportRange; rangeLabel: string }) | null>(null);
 const downloadedParts = ref<Set<number>>(new Set());
 const downloadingPart = ref<number | null>(null);
 const exportError = ref('');
@@ -162,6 +170,13 @@ let controller: AbortController | null = null;
 let unmounted = false;
 
 const labelFor = (type: TransferType) => types.find((item) => item.id === type)?.label || type;
+const formatDay = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const rangeLabel = computed(() => imageDateRange.value ? `${formatDay(imageDateRange.value[0])} 至 ${formatDay(imageDateRange.value[1])}` : '');
+const rangeHint = computed(() => rangeLabel.value ? `仅导出该时间段内创建的图片。` : '留空导出全部图片。');
+function currentRange(type: TransferType): ExportRange {
+  if (type !== 'images' || !imageDateRange.value) return {};
+  return { from: new Date(imageDateRange.value[0]).toISOString(), to: new Date(imageDateRange.value[1] + 86400000 - 1).toISOString() };
+}
 const operationSummary = computed(() => operation.value ? `${labelFor(operation.value.type)}：${operation.value.action === 'export' ? '正在导出' : operation.value.action === 'preview' ? '正在校验数据包' : '正在导入'}` : exportPlan.value ? `${labelFor(exportPlan.value.type)}：${exportPlan.value.totalParts} 个分包待下载` : pending.value ? `${labelFor(pending.value.type)}：等待确认导入` : errorMessage.value || importError.value || exportError.value ? '数据操作失败，可返回数据管理查看' : lastResult.value ? `${labelFor(lastResult.value.type)}导入完成` : '');
 watch(operationSummary, summary => emit('status', summary), { immediate: true });
 const isWorking = (type: TransferType, action: Action) => operation.value?.type === type && operation.value.action === action;
@@ -191,13 +206,18 @@ async function exportData(type: TransferType) {
   controller = new AbortController();
   try {
     const secrets = type === 'config' && includeSecrets.value;
-    const query = secrets ? '?includeSecrets=1' : '';
-    const plan = await api<ExportPlan>(`/api/data-transfer/${type}/export-plan${query}`, { signal: controller.signal });
+    const range = currentRange(type);
+    const params = new URLSearchParams();
+    if (secrets) params.set('includeSecrets', '1');
+    if (range.from) params.set('from', range.from);
+    if (range.to) params.set('to', range.to);
+    const query = params.toString();
+    const plan = await api<ExportPlan>(`/api/data-transfer/${type}/export-plan${query ? `?${query}` : ''}`, { signal: controller.signal });
     if (unmounted) return;
     if (plan.type !== type || !Number.isInteger(plan.totalParts) || plan.totalParts < 1 || !Array.isArray(plan.parts) || plan.parts.length !== plan.totalParts) throw new Error('导出分包信息无效');
-    if (plan.totalParts === 1 && !plan.warnings?.length) await downloadPart(type, 1, secrets, controller.signal);
+    if (plan.totalParts === 1 && !plan.warnings?.length) await downloadPart(type, 1, secrets, controller.signal, range);
     else {
-      exportPlan.value = { ...plan, includeSecrets: secrets };
+      exportPlan.value = { ...plan, includeSecrets: secrets, range, rangeLabel: type === 'images' ? rangeLabel.value : '' };
       downloadedParts.value = new Set();
       exportError.value = '';
     }
@@ -216,9 +236,11 @@ function clearExportPlan() {
   exportError.value = '';
 }
 
-async function downloadPart(type: TransferType, part: number, secrets: boolean, signal: AbortSignal) {
+async function downloadPart(type: TransferType, part: number, secrets: boolean, signal: AbortSignal, range: ExportRange = {}) {
   const query = new URLSearchParams({ part: String(part) });
   if (secrets) query.set('includeSecrets', '1');
+  if (range.from) query.set('from', range.from);
+  if (range.to) query.set('to', range.to);
   const response = await fetch(`/api/data-transfer/${type}/export?${query}`, { signal });
   if (!response.ok) {
     const body = await response.text();
@@ -242,13 +264,13 @@ async function downloadPart(type: TransferType, part: number, secrets: boolean, 
 
 async function exportPart(part: number) {
   if (!exportPlan.value || operation.value) return;
-  const { type, includeSecrets: secrets } = exportPlan.value;
+  const { type, includeSecrets: secrets, range } = exportPlan.value;
   operation.value = { type, action: 'export' };
   downloadingPart.value = part;
   exportError.value = '';
   controller = new AbortController();
   try {
-    await downloadPart(type, part, secrets, controller.signal);
+    await downloadPart(type, part, secrets, controller.signal, range);
     if (!unmounted) downloadedParts.value = new Set([...downloadedParts.value, part]);
   } catch (error) {
     if (!unmounted) exportError.value = errorText(error);
@@ -341,6 +363,7 @@ onUnmounted(() => { unmounted = true; controller?.abort(); });
 .type-description { font-size: 13px; line-height: 1.7; margin: 0; }
 .type-actions { display: flex; gap: 10px; margin-top: auto; padding-top: 6px; }
 .secret-option { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.range-label { font-size: 13px; color: var(--pc-text-2); }
 .secret-hint { color: var(--pc-text-2); font-size: 12px; line-height: 1.5; }
 .operation-status { font-size: 12px; margin: 12px 0 0; }
 .transfer-result { margin-top: 12px; }

@@ -103,7 +103,7 @@
       </div>
       <div class="batch-right">
         <template v-if="!filters.trash">
-          <n-button size="tiny" type="primary" :disabled="!selectedIds.size" :loading="downloadingZip" @click="downloadZip">
+          <n-button size="tiny" type="primary" :disabled="!selectedIds.size" :loading="downloadingZip" title="流式打包，单次最多 2000 张且总大小不超过 500 MB" @click="downloadZip">
             <template #icon><Download :size="13" /></template>打包 ZIP 下载
           </n-button>
           <n-button size="tiny" secondary :disabled="!selectedIds.size" @click="batchToCanvas">发送到画布</n-button>
@@ -681,7 +681,12 @@ async function downloadZip() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids }),
     });
-    if (!resp.ok) throw new Error('打包失败');
+    if (!resp.ok) {
+      const body = await resp.text();
+      let message = `打包失败（HTTP ${resp.status}）`;
+      try { const data = JSON.parse(body); message = data?.error?.message || data?.message || message; } catch { /* use status */ }
+      throw new Error(message);
+    }
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

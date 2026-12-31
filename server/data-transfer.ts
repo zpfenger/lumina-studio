@@ -6,6 +6,7 @@ import express, { type Express, type Request, type Response, type NextFunction }
 import { zipSync, unzipSync } from 'fflate';
 import { ReferenceLibrary } from './references.ts';
 import { initializeLlmSchema, isLocalLlmAddress } from './llm-schema.ts';
+import { ZipStream, acquireExportSlot } from './stream-export.ts';
 
 export type TransferType = 'config' | 'images' | 'prompts' | 'canvases';
 type Row = Record<string, any>;
@@ -13,6 +14,7 @@ type Kind = 'out' | 'refs' | 'backgrounds' | 'prompt-images';
 interface Asset { path: string; sha256: string }
 interface Manifest { format: string; version: number; type: TransferType; tables: Record<string, Row[]>; assets: Asset[]; warnings?: string[] }
 interface Options { db: DatabaseSync; dirs: Record<Kind, string>; thumbDir?: string; onImported?: (type: TransferType) => void; partBudget?: number }
+export interface ExportRange { from?: string; to?: string }
 interface ExportPart { tables: Record<string, Row[]>; paths: Set<string>; records: number; bytes: number; sources: Map<string, string>; warnings: string[] }
 interface Operation { table: string; row: Row; existing?: Row; skipped: boolean }
 const TABLES: Record<TransferType, string[]> = {
@@ -76,7 +78,19 @@ export class DataTransfer {
   private rows(table: string): Row[] { return this.options.db.prepare(`SELECT * FROM ${table}`).all() as Row[]; }
   private full(assetPath: string): string { const [kind, name] = assetParts(assetPath); return path.join(this.options.dirs[kind], name); }
 
-  private exportParts(type: TransferType, includeSecrets: boolean): ExportPart[] {
+  private timeRange(filter?: ExportRange): { from?: number; to?: number } {
+    const parse = (value: string | undefined, label: string) => {
+      if (value === undefined || value === '') return undefined;
+      const time = Date.parse(value);
+      if (!Number.isFinite(time)) fail(`${label}格式不合法`);
+      return time;
+    };
+    const from = parse(filter?.from, '开始时间'); const to = parse(filter?.to, '结束时间');
+    if (from !== undefined && to !== undefined && from > to) fail('开始时间不能晚于结束时间');
+    return { from, to };
+  }
+
+  private exportParts(type: TransferType, includeSecrets: boolean, filter?: ExportRange): ExportPart[] {
     this.type(type);
     const tables: Record<string, Row[]> = Object.fromEntries(TABLES[type].map((table) => [table, this.rows(table)]));
     const warnings = new Set<string>(); const sources = new Map<string, string>();
@@ -103,6 +117,17 @@ export class DataTransfer {
     }
     if (type === 'images' || type === 'canvases') {
       tables.images = tables.images!.filter((row) => !row.deleted_at);
+      if (type === 'images') {
+        const { from, to } = this.timeRange(filter);
+        if (from !== undefined || to !== undefined) {
+          const total = tables.images.length;
+          tables.images = tables.images.filter((row) => {
+            const time = Date.parse(row.created_at);
+            return Number.isFinite(time) && (from === undefined || time >= from) && (to === undefined || time <= to);
+          });
+          if (!tables.images.length) fail(total ? '所选时间范围内没有图片' : '图库中没有可导出的图片');
+        }
+      }
       if (type === 'images') tables.images = tables.images.filter((row) => {
         if (!resolve(`files/out/${filename(row.file)}`)) { warnings.add(`图片 ${row.file} 的原图缺失，已跳过该图片。`); return false; }
         row.refs = JSON.stringify(parsed(row.refs, '参考图').filter((ref: Row) => {
@@ -212,29 +237,82 @@ export class DataTransfer {
     return parts;
   }
 
-  exportPlan(type: TransferType, includeSecrets = false) {
-    const parts = this.exportParts(type, includeSecrets);
+  exportPlan(type: TransferType, includeSecrets = false, filter?: ExportRange) {
+    const parts = this.exportParts(type, includeSecrets, filter);
     return { type, parts: parts.map((part, index) => ({ part: index + 1, records: part.records, bytes: part.bytes })), totalParts: parts.length, warnings: parts[0]?.warnings ?? [] };
   }
 
-  export(type: TransferType, includeSecrets = false, part?: number): Uint8Array {
-    const parts = this.exportParts(type, includeSecrets);
+  private prepareExport(type: TransferType, includeSecrets: boolean, part?: number, filter?: ExportRange) {
+    const parts = this.exportParts(type, includeSecrets, filter);
     if (part === undefined && parts.length > 1) fail(`内容较多，已拆分为 ${parts.length} 个数据包，请选择分包下载`);
     if (part !== undefined && (!Number.isSafeInteger(part) || part < 1 || part > parts.length)) fail('导出分包编号不合法');
     const selected = parts[(part ?? 1) - 1]!;
-    const tables = selected.tables;
-    const files: Record<string, Uint8Array> = Object.create(null);
+    const entries: { assetPath: string; full: string; size: number }[] = [];
     let bytes = 0;
     for (const assetPath of selected.paths) {
-      const full = selected.sources.get(assetPath) ?? this.full(assetPath); const stat = fs.statSync(full);
-      bytes += stat.size;
-      if (!stat.isFile() || bytes > MAX_ZIP) fail('附件在导出期间发生变化，请重新生成导出计划');
-      files[assetPath] = fs.readFileSync(full);
+      const full = selected.sources.get(assetPath) ?? this.full(assetPath);
+      let stat: fs.Stats;
+      try { stat = fs.statSync(full); } catch { fail(`无法导出：本地附件缺失（${path.basename(full)}）`); }
+      if (!stat!.isFile()) fail('附件在导出期间发生变化，请重新生成导出计划');
+      bytes += stat!.size;
+      if (bytes > MAX_ZIP) fail('附件在导出期间发生变化，请重新生成导出计划');
+      entries.push({ assetPath, full, size: stat!.size });
     }
-    const assets = Object.entries(files).map(([assetPath, data]) => ({ path: assetPath, sha256: hash(data) }));
-    const manifest: Manifest = { format: 'lumina-studio', version: 1, type, tables, assets, warnings: selected.warnings };
-    files['manifest.json'] = Buffer.from(JSON.stringify(manifest));
-    if (files['manifest.json'].length > 32 * 1024 * 1024) fail('数据清单超过 32 MB，请减少数据后重试');
+    if (bytes > MAX_UNPACKED) fail('导出内容超过 512 MB，请减少数据后重试');
+    const estimate = Buffer.byteLength(JSON.stringify({
+      format: 'lumina-studio', version: 1, type, tables: selected.tables,
+      assets: entries.map((entry) => ({ path: entry.assetPath, sha256: '0'.repeat(64) })), warnings: selected.warnings,
+    }));
+    if (estimate > 32 * 1024 * 1024) fail('数据清单超过 32 MB，请减少数据后重试');
+    return { selected, entries };
+  }
+
+  private manifest(type: TransferType, tables: Record<string, Row[]>, warnings: string[], assets: Asset[]): Buffer {
+    const manifest: Manifest = { format: 'lumina-studio', version: 1, type, tables, assets, warnings };
+    const data = Buffer.from(JSON.stringify(manifest));
+    if (data.length > 32 * 1024 * 1024) fail('数据清单超过 32 MB，请减少数据后重试');
+    return data;
+  }
+
+  /** 流式导出：逐块读取附件并直接写入 HTTP 响应，避免整包和全部原图同时驻留内存。 */
+  async streamExport(type: TransferType, includeSecrets: boolean, part: number | undefined, filter: ExportRange | undefined, res: Response, filename: string) {
+    const { selected, entries } = this.prepareExport(type, includeSecrets, part, filter);
+    res.status(200);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    const zip = new ZipStream(res);
+    const assets: Asset[] = [];
+    try {
+      for (const entry of entries) {
+        const hasher = createHash('sha256');
+        const size = await zip.addFile(entry.assetPath, entry.full, (chunk) => hasher.update(chunk));
+        if (size !== entry.size) throw new TransferError('附件在导出期间发生变化，请重新生成导出计划');
+        assets.push({ path: entry.assetPath, sha256: hasher.digest('hex') });
+      }
+      await zip.addData('manifest.json', this.manifest(type, selected.tables, selected.warnings, assets));
+      await zip.end();
+    } catch (error) {
+      if (!res.destroyed) res.destroy();
+      throw error;
+    }
+  }
+
+  /** 同步内存打包，保留给小数据与测试；HTTP 下载路径使用 streamExport。 */
+  export(type: TransferType, includeSecrets = false, part?: number, filter?: ExportRange): Uint8Array {
+    const { selected, entries } = this.prepareExport(type, includeSecrets, part, filter);
+    const files: Record<string, Uint8Array> = Object.create(null);
+    const assets: Asset[] = [];
+    let bytes = 0;
+    for (const entry of entries) {
+      let data: Buffer;
+      try { data = fs.readFileSync(entry.full); } catch { fail('附件在导出期间发生变化，请重新生成导出计划'); }
+      bytes += data!.length;
+      if (bytes > MAX_ZIP) fail('附件在导出期间发生变化，请重新生成导出计划');
+      files[entry.assetPath] = data!;
+      assets.push({ path: entry.assetPath, sha256: hash(data!) });
+    }
+    files['manifest.json'] = this.manifest(type, selected.tables, selected.warnings, assets);
     if (Object.values(files).reduce((total, file) => total + file.length, 0) > MAX_UNPACKED) fail('导出内容超过 512 MB，请减少数据后重试');
     const zip = zipSync(files, { level: 0 });
     if (zip.length > MAX_ZIP) fail('导出包超过 200 MB，请减少数据后重试');
@@ -543,25 +621,40 @@ export class DataTransfer {
 
 export function registerDataTransfer(app: Express, options: Options) {
   const transfer = new DataTransfer(options);
+  const sendError = (res: Response, next: NextFunction, error: any) => {
+    if (res.destroyed || res.headersSent) { if (!res.destroyed) res.destroy(); return; }
+    const status = Number(error?.status);
+    if (error instanceof TransferError || (Number.isInteger(status) && status >= 400 && status < 500)) {
+      res.status(status || 400).json({ error: { message: error.message || '导出失败' } });
+    } else next(error);
+  };
   const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
-    try { fn(req, res); } catch (error) { if (error instanceof TransferError) res.status(error.status).json({ error: { message: error.message } }); else next(error); }
+    try { fn(req, res); } catch (error) { sendError(res, next, error); }
   };
   const parser = express.raw({ type: 'application/octet-stream', limit: '200mb' });
   const raw = (req: Request, res: Response, next: NextFunction) => parser(req, res, (error?: any) => {
     if (error) { res.status(error.status === 413 ? 413 : 400).json({ error: { message: error.status === 413 ? '数据包超过 200 MB 限制' : '无法读取上传的数据包' } }); return; }
     next();
   });
+  const range = (req: Request): ExportRange | undefined => {
+    const from = typeof req.query.from === 'string' && req.query.from ? req.query.from : undefined;
+    const to = typeof req.query.to === 'string' && req.query.to ? req.query.to : undefined;
+    return from || to ? { from, to } : undefined;
+  };
   app.get('/api/data-transfer/:type/export-plan', wrap((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(transfer.exportPlan(String(req.params.type) as TransferType, req.query.includeSecrets === '1'));
+    res.json(transfer.exportPlan(String(req.params.type) as TransferType, req.query.includeSecrets === '1', range(req)));
   }));
-  app.get('/api/data-transfer/:type/export', wrap((req, res) => {
+  app.get('/api/data-transfer/:type/export', (req, res, next) => {
+    let release: (() => void) | undefined;
+    try { release = acquireExportSlot(); } catch (error) { sendError(res, next, error); return; }
     const type = String(req.params.type) as TransferType;
     const part = req.query.part === undefined ? undefined : Number(req.query.part);
-    const zip = transfer.export(type, req.query.includeSecrets === '1', part);
-    res.setHeader('Content-Type', 'application/zip'); res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Disposition', `attachment; filename="lumina-${type}-${new Date().toISOString().slice(0, 10)}${part === undefined ? '' : `-part-${part}`}.zip"`); res.end(Buffer.from(zip));
-  }));
+    const filename = `lumina-${type}-${new Date().toISOString().slice(0, 10)}${part === undefined ? '' : `-part-${part}`}.zip`;
+    transfer.streamExport(type, req.query.includeSecrets === '1', part, range(req), res, filename)
+      .catch((error) => sendError(res, next, error))
+      .finally(() => release?.());
+  });
   app.post('/api/data-transfer/:type/preview', raw, wrap((req, res) => res.json(transfer.preview(String(req.params.type) as TransferType, req.body))));
   app.post('/api/data-transfer/:type/import', raw, wrap((req, res) => res.json(transfer.import(String(req.params.type) as TransferType, req.body, String(req.query.strategy) as 'skip' | 'overwrite'))));
   return transfer;

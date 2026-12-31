@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { exec } from 'node:child_process';
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { zipSync } from 'fflate';
+import { ZipStream, acquireExportSlot } from './stream-export.ts';
 
 import { PORT, HOST, OUT_DIR, TRASH_DIR, REFS_DIR, BG_DIR, DATA_DIR, WEB_DIST, MAX_BODY, IMAGE_EXT } from './config.ts';
 import { db, all, get, run, insert, update, tx, parseJson, nowIso, uid } from './db.ts';
@@ -782,22 +782,46 @@ app.post('/api/images/batch', wrap((req, res) => {
   res.json({ ok: true, affected, facets: facets() });
 }));
 
-/** 批量打包 ZIP 下载 */
-app.post('/api/images/download-zip', wrap((req, res) => {
-  const ids: number[] = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isFinite);
-  if (!ids.length) throw new HttpError(400, '请先选择图片');
-  const rows = all<{ file: string }>(`SELECT file FROM images WHERE id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS NULL`, ...ids);
-  const files: Record<string, Uint8Array> = {};
-  for (const r of rows) {
-    const full = path.join(OUT_DIR, r.file);
-    if (fs.existsSync(full)) files[r.file] = new Uint8Array(fs.readFileSync(full));
+/** 批量打包 ZIP 下载（流式写入响应，限制单次数量与总体积，避免大内存分配） */
+const MAX_ZIP_PACK_FILES = 2000;
+const MAX_ZIP_PACK_BYTES = 500 * 1024 * 1024;
+app.post('/api/images/download-zip', (req, res, next) => {
+  let release: (() => void) | undefined;
+  try {
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isFinite))];
+    if (!ids.length) throw new HttpError(400, '请先选择图片');
+    if (ids.length > MAX_ZIP_PACK_FILES) throw new HttpError(400, `单次最多打包 ${MAX_ZIP_PACK_FILES} 张图片，请分批下载`);
+    const rows = all<{ file: string }>(`SELECT file FROM images WHERE id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS NULL`, ...ids);
+    const seen = new Set<string>();
+    const files: { name: string; full: string }[] = [];
+    let total = 0;
+    for (const row of rows) {
+      if (seen.has(row.file)) continue;
+      seen.add(row.file);
+      const full = path.join(OUT_DIR, row.file);
+      let stat: fs.Stats;
+      try { stat = fs.statSync(full); } catch { continue; }
+      if (!stat.isFile()) continue;
+      total += stat.size;
+      if (total > MAX_ZIP_PACK_BYTES) throw new HttpError(400, `所选图片总大小超过 ${MAX_ZIP_PACK_BYTES / 1024 / 1024} MB，请减少数量后分批下载`);
+      files.push({ name: row.file, full });
+    }
+    if (!files.length) throw new HttpError(400, '所选图片文件不存在');
+    release = acquireExportSlot();
+    res.status(200);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="lumina-${timeStamp()}.zip"`);
+    const zip = new ZipStream(res);
+    (async () => {
+      for (const file of files) await zip.addFile(file.name, file.full);
+      await zip.end();
+    })().catch(() => { if (!res.destroyed) res.destroy(); }).finally(() => release?.());
+  } catch (error) {
+    release?.();
+    next(error);
   }
-  const zipped = zipSync(files, { level: 0 }); // 图片本身已压缩，0 级打包瞬间完成
-  const filename = `lumina-${timeStamp()}.zip`;
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  res.end(Buffer.from(zipped));
-}));
+});
 
 /* ------------------------------------------------------------------
  * 提示词管理 & 版本历史 & 常用参数预设
