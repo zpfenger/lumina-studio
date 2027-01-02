@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Express, Request, Response, NextFunction } from 'express';
 import type { GenParams, RefItem, Model, Provider, ModelCaps } from './providers.ts';
+import { COMFY_SAMPLING_FIELDS, parseComfySamplingParams } from './comfy-sampling.ts';
 
 export type BatchTaskStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceled' | 'missing';
 export interface BatchTask {
@@ -129,8 +130,10 @@ export function validateChannel(input: BatchChannelInput, shared: Pick<CreateBat
     if (params.size) throw new Error('本地 ComfyUI 请使用宽高比与百万像素设置');
     if (typeof params.aspectRatio !== 'string' || !['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'].includes(params.aspectRatio)) throw new Error('请选择受支持的 ComfyUI 宽高比');
     if (typeof params.megapixels !== 'number' || !Number.isFinite(params.megapixels) || params.megapixels < 0.1 || params.megapixels > 16) throw new Error('百万像素须在 0.1 至 16 MP 之间');
+    parseComfySamplingParams(params as Record<string, unknown>);
   } else {
     if (params.aspectRatio !== undefined || params.megapixels !== undefined) throw new Error('该渠道不支持 ComfyUI 分辨率参数');
+    if (COMFY_SAMPLING_FIELDS.some(field => params[field] !== undefined)) throw new Error('该渠道不支持 ComfyUI 采样参数');
     if (params.size && !model.caps.sizes.some(size => size.value === params.size) && !(model.caps.customSize && /^\d+[xX×*]\d+$/.test(params.size))) throw new Error('该模型不支持所选尺寸');
   }
   const meta = clone(asRecord(shared.meta));

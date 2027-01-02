@@ -16,7 +16,7 @@ function input(id = 'moss-image', refs = 0): GenInput {
   };
 }
 
-type MockOptions = { unknownSubmit?: boolean; malformedSubmit?: boolean; missingNode?: string; failed?: boolean; pending?: boolean; cancelFailure?: string };
+type MockOptions = { unknownSubmit?: boolean; malformedSubmit?: boolean; missingNode?: string; failed?: boolean; pending?: boolean; cancelFailure?: string; outputCount?: number };
 async function mockComfy(options: MockOptions = {}) {
   const submissions: { prompt_id: string; prompt: ComfyWorkflow }[] = [];
   const uploads: string[] = [];
@@ -29,9 +29,10 @@ async function mockComfy(options: MockOptions = {}) {
     if (route.startsWith('/object_info/')) {
       const type = route.slice('/object_info/'.length);
       const info = options.missingNode === type ? undefined : ({
-        UNETLoader: { input: { required: { unet_name: [['moss\\Moody-Moss-Mix-V6_00001-fp8.safetensors', 'qwen2.1\\redcraftHybridH3Krea2t_redcraft30Fixqw21t_fp8.safetensors', 'custom\\unet.safetensors']] } } },
+        UNETLoader: { input: { required: { unet_name: [['moss\\Moody-Moss-Mix-V7.2_00001__clean-fp8.safetensors', 'qwen2.1\\redcraftHybridH3Krea2t_redcraft30Fixqw21t_fp8.safetensors', 'custom\\unet.safetensors']] } } },
         CLIPLoader: { input: { required: { clip_name: [['qwen3.5_9b_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'custom-clip.safetensors']], type: [['moss_image', 'qwen_image']] } } },
         LoraLoaderModelOnly: { input: { required: { lora_name: [['moss/style.safetensors']] } } },
+        KSampler: { input: { required: { sampler_name: [['euler', 'er_sde', 'dpmpp_2m']], scheduler: [['simple', 'karras']] } } },
       } as Record<string, unknown>)[type] ?? { input: { required: { lora_name: [['moss/style.safetensors']] } } };
       json(info ? { [type]: info } : {});
       return;
@@ -40,9 +41,12 @@ async function mockComfy(options: MockOptions = {}) {
       historyReads += 1;
       const id = route.slice('/history/'.length);
       if (options.pending) { json({}); return; }
+      const outputImages = (name: string, subfolder: string) => Array.from({ length: options.outputCount ?? 1 }, (_value, index) => ({
+        filename: options.outputCount && options.outputCount > 1 ? name.replace('.png', `-${index + 1}.png`) : name, subfolder, type: 'output',
+      }));
       const outputs = {
-        '16': { images: [{ filename: 'moss image.png', subfolder: 'nested/作品', type: 'output' }] },
-        '461': { images: [{ filename: 'qwen.png', subfolder: 'image2.1', type: 'output' }] },
+        '16': { images: outputImages('moss image.png', 'nested/作品') },
+        '461': { images: outputImages('qwen.png', 'image2.1') },
         '999': { images: [{ filename: 'unrelated.png', subfolder: '', type: 'output' }] },
       };
       json({ [id]: { status: options.failed ? { completed: false, status_str: 'error', messages: [['execution_error', { exception_message: 'CUDA out of memory' }]] } : { completed: true, status_str: 'success' }, outputs } });
@@ -78,7 +82,7 @@ async function mockComfy(options: MockOptions = {}) {
 
 test('MOSS uses the supplied weights, optimizers, sampler, seed and designated saver', () => {
   const graph = buildComfyWorkflow('moss-image', input());
-  assert.equal(graph['1']!.inputs.unet_name, 'moss\\Moody-Moss-Mix-V6_00001-fp8.safetensors');
+  assert.equal(graph['1']!.inputs.unet_name, 'moss\\Moody-Moss-Mix-V7.2_00001__clean-fp8.safetensors');
   assert.equal(graph['3']!.inputs.text, '一只坐在窗边的猫');
   assert.equal(graph['5']!.inputs.text, '模糊');
   assert.equal(graph['7']!.inputs.seed, 42);
@@ -88,6 +92,58 @@ test('MOSS uses the supplied weights, optimizers, sampler, seed and designated s
   assert.equal(graph['8']!.class_type, 'SpectrumMOSSImageAdaptive');
   assert.equal(graph['16']!.class_type, 'JosiaMediaSave');
   assert.deepEqual(graph['10']!.inputs.width, ['6', 0]);
+});
+
+test('sampling overrides replace KSampler inputs for both presets and undefined fields keep workflow defaults', () => {
+  const moss = input(); moss.params = { ...moss.params, steps: 40, cfg: 3.25, sampler: 'dpmpp_2m', scheduler: 'karras', denoise: 0.75 };
+  const mossGraph = buildComfyWorkflow('moss-image', moss);
+  assert.equal(mossGraph['14']!.inputs.steps, 40);
+  assert.equal(mossGraph['14']!.inputs.cfg, 3.25);
+  assert.equal(mossGraph['14']!.inputs.sampler_name, 'dpmpp_2m');
+  assert.equal(mossGraph['14']!.inputs.scheduler, 'karras');
+  assert.equal(mossGraph['14']!.inputs.denoise, 0.75);
+  const defaultGraph = buildComfyWorkflow('moss-image', input());
+  assert.equal(defaultGraph['14']!.inputs.steps, 25);
+  assert.equal(defaultGraph['14']!.inputs.cfg, 2.5);
+  assert.equal(defaultGraph['14']!.inputs.sampler_name, 'er_sde');
+  assert.equal(defaultGraph['14']!.inputs.scheduler, 'simple');
+  assert.equal(defaultGraph['14']!.inputs.denoise, 1);
+  const qwen = input('qwen-image-2.1-edit'); qwen.params = { ...qwen.params, steps: 20, cfg: 2.5, sampler: 'er_sde', scheduler: 'karras', denoise: 0.9 };
+  const qwenGraph = buildComfyWorkflow('qwen-image-2.1-edit', qwen);
+  assert.equal(qwenGraph['482']!.inputs.steps, 20);
+  assert.equal(qwenGraph['482']!.inputs.cfg, 2.5);
+  assert.equal(qwenGraph['482']!.inputs.sampler_name, 'er_sde');
+  assert.equal(qwenGraph['482']!.inputs.scheduler, 'karras');
+  assert.equal(qwenGraph['482']!.inputs.denoise, 0.9);
+});
+
+test('sampling overrides reject out-of-range or malformed values before submission', () => {
+  for (const [field, value, pattern] of [
+    ['steps', 0, /生成步数/], ['steps', 101, /生成步数/], ['steps', 2.5, /生成步数/], ['steps', '20', /生成步数/],
+    ['cfg', -0.1, /CFG/], ['cfg', 31, /CFG/], ['cfg', Number.NaN, /CFG/],
+    ['sampler', '', /采样器/], ['sampler', '   ', /采样器/], ['sampler', 'x'.repeat(65), /采样器/],
+    ['scheduler', '', /调度器/], ['scheduler', 'x'.repeat(65), /调度器/],
+    ['denoise', 0, /降噪/], ['denoise', 1.1, /降噪/], ['denoise', Number.POSITIVE_INFINITY, /降噪/],
+  ] as const) {
+    assert.throws(() => buildComfyWorkflow('moss-image', { ...input(), params: { ...input().params, [field]: value } }), pattern);
+  }
+});
+
+test('multiple images are dispatched through latent batch_size and every returned artifact is downloaded', async () => {
+  const moss = input(); moss.caps = { sizes: [], maxCount: 4 }; moss.params = { ...moss.params, n: 3 };
+  assert.equal(buildComfyWorkflow('moss-image', moss)['10']!.inputs.batch_size, 3);
+  const qwen = input('qwen-image-2.1-edit'); qwen.caps = { sizes: [], maxCount: 4 }; qwen.params = { ...qwen.params, n: 2 };
+  assert.equal(buildComfyWorkflow('qwen-image-2.1-edit', qwen)['480']!.inputs.batch_size, 2);
+  const mock = await mockComfy({ outputCount: 3 });
+  try {
+    const result = await runComfyGeneration(mock.provider, moss);
+    assert.equal(mock.submissions[0]!.prompt['10']!.inputs.batch_size, 3);
+    assert.equal(result.images.length, 3);
+    assert.equal(result.request.n, 3);
+    assert.equal(result.request.steps, 25);
+    assert.equal(result.request.sampler, 'er_sde');
+    await assert.rejects(runComfyGeneration(mock.provider, { ...moss, params: { ...moss.params, n: 5 } }), /生成数量超出/);
+  } finally { await mock.close(); }
 });
 
 test('Qwen one-reference edits discard old loaders/comparison and preserve custom latent branch', () => {
@@ -166,6 +222,23 @@ test('model and CLIP overrides are validated against ComfyUI object_info before 
     assert.ok(result.images[0]!.sourceUrl!.includes('qwen.png'));
     const missing = input('qwen-image-2.1-edit'); missing.params.unet = 'missing\\model.safetensors';
     await assert.rejects(runComfyGeneration(mock.provider, missing), /ComfyUI 找不到工作流文件：missing\\model\.safetensors/);
+  } finally { await mock.close(); }
+});
+
+test('sampler and scheduler overrides are validated against ComfyUI object_info before submission', async () => {
+  const mock = await mockComfy();
+  try {
+    const valid = input(); valid.params = { ...valid.params, sampler: 'dpmpp_2m', scheduler: 'karras', steps: 30, cfg: 3, denoise: 0.8 };
+    const result = await runComfyGeneration(mock.provider, valid);
+    assert.equal(mock.submissions[0]!.prompt['14']!.inputs.sampler_name, 'dpmpp_2m');
+    assert.equal(result.request.steps, 30);
+    assert.equal(result.request.cfg, 3);
+    assert.equal(result.request.scheduler, 'karras');
+    assert.equal(result.request.denoise, 0.8);
+    const badSampler = input(); badSampler.params = { ...badSampler.params, sampler: 'unknown_sampler' };
+    await assert.rejects(runComfyGeneration(mock.provider, badSampler), /ComfyUI 不支持该采样器：unknown_sampler/);
+    const badScheduler = input(); badScheduler.params = { ...badScheduler.params, scheduler: 'unknown_scheduler' };
+    await assert.rejects(runComfyGeneration(mock.provider, badScheduler), /ComfyUI 不支持该调度器：unknown_scheduler/);
   } finally { await mock.close(); }
 });
 
@@ -259,6 +332,10 @@ test('resources are read from ComfyUI object_info', async () => {
     assert.ok(result.models.includes('custom\\unet.safetensors'));
     assert.ok(result.clips.includes('custom-clip.safetensors'));
     assert.ok(result.loras.includes('moss/style.safetensors'));
+    assert.deepEqual(result.samplers, ['dpmpp_2m', 'er_sde', 'euler']);
+    assert.deepEqual(result.schedulers, ['karras', 'simple']);
+    assert.deepEqual(result.samplingDefaults['moss-image'], { steps: 25, cfg: 2.5, sampler: 'er_sde', scheduler: 'simple', denoise: 1 });
+    assert.deepEqual(result.samplingDefaults['qwen-image-2.1-edit'], { steps: 10, cfg: 1, sampler: 'euler', scheduler: 'simple', denoise: 1 });
     assert.equal(result.source, 'api');
     assert.equal(result.error, undefined);
   } finally { await mock.close(); }
@@ -271,6 +348,8 @@ test('resources report an error when ComfyUI is unreachable', async () => {
   assert.deepEqual(result.models, []);
   assert.deepEqual(result.clips, []);
   assert.deepEqual(result.loras, []);
+  assert.deepEqual(result.samplers, []);
+  assert.deepEqual(result.schedulers, []);
   assert.equal(result.source, 'none');
   assert.ok(result.error);
 });

@@ -1,7 +1,7 @@
 {
   "1": {
     "inputs": {
-      "unet_name": "moss\\Moody-Moss-Mix-V6_00001-fp8.safetensors",
+      "unet_name": "moss\\Moody-Moss-Mix-V7.2_00001__clean-fp8.safetensors",
       "weight_dtype": "default"
     },
     "class_type": "UNETLoader",

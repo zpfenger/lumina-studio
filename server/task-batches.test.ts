@@ -211,3 +211,27 @@ test('HTTP routes cache references before atomic insertion and retry raw request
   assert.equal((await fetch(`${base}/api/task-batches/${first.item.id}`)).status, 404);
   assert.equal((await (await fetch(`${base}/api/task-batches?canvasId=canvas-1`)).json() as any).items.length, 0);
 });
+
+test('ComfyUI channels validate batch count and sampling parameters', () => {
+  const comfyProvider: Provider = { ...provider('c'), apiKey: '', options: { type: 'comfyui' } };
+  const comfyModel: Model = {
+    ...model(), caps: { sizes: [], comfyResolution: { defaultAspectRatio: '9:16', defaultMegapixels: 2 }, maxCount: 4, edit: true, maxRefs: 4, negativePrompt: true, seed: true, loras: true },
+    endpoints: [{ id: 'ep-c', modelId: 'model', providerId: 'c', upstreamModel: 'moss-image', priority: 1, enabled: true }],
+  };
+  const shared = { prompt: 'A quiet garden', negativePrompt: '', refs: [], projectId: null, source: 'create', meta: {} };
+  const params = { n: 4, aspectRatio: '9:16', megapixels: 2, seed: 42, steps: 30, cfg: 3.5, sampler: 'er_sde', scheduler: 'karras', denoise: 0.85 };
+  const snapshot = validateChannel({ id: 'channel-c', modelId: 'model', providerId: 'c', params }, shared, comfyModel, comfyProvider);
+  assert.equal(snapshot.params.n, 4);
+  assert.equal(snapshot.params.steps, 30);
+  assert.equal(snapshot.params.cfg, 3.5);
+  assert.equal(snapshot.params.sampler, 'er_sde');
+  assert.equal(snapshot.params.scheduler, 'karras');
+  assert.equal(snapshot.params.denoise, 0.85);
+  for (const [field, value, pattern] of [
+    ['n', 5, /张数/], ['steps', 0, /生成步数/], ['steps', 2.5, /生成步数/], ['cfg', 31, /CFG/],
+    ['sampler', '', /采样器/], ['scheduler', 'x'.repeat(65), /调度器/], ['denoise', 0, /降噪/], ['denoise', 1.2, /降噪/],
+  ] as const) {
+    assert.throws(() => validateChannel({ id: 'channel-c', modelId: 'model', providerId: 'c', params: { ...params, [field]: value } }, shared, comfyModel, comfyProvider), pattern);
+  }
+  assert.throws(() => validateChannel({ id: 'channel-a', modelId: 'model', providerId: 'a', params: { n: 1, size: '1024x1024', steps: 30 } }, shared, model(), provider('a')), /不支持 ComfyUI 采样参数/);
+});

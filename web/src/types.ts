@@ -140,6 +140,16 @@ export interface GenParams {
   loras?: { name: string; strength: number }[];
   unet?: string;
   clip?: string;
+  /** ComfyUI：采样步数（留空使用工作流默认） */
+  steps?: number;
+  /** ComfyUI：提示词引导强度 CFG */
+  cfg?: number;
+  /** ComfyUI：采样器名称 */
+  sampler?: string;
+  /** ComfyUI：调度器名称 */
+  scheduler?: string;
+  /** ComfyUI：降噪强度（0–1） */
+  denoise?: number;
   [k: string]: unknown;
 }
 

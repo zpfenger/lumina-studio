@@ -5,6 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { OUT_DIR, REFS_DIR } from './config.ts';
 import { cleanKey, dataUrlToBuffer, extFromMime, sniffMime } from './util.ts';
 import type { GenInput, GenResult, Provider } from './providers.ts';
+import { parseComfySamplingParams, type ComfySamplingDefaults, type ComfySamplingParams } from './comfy-sampling.ts';
+export type { ComfySamplingDefaults, ComfySamplingParams };
+
 
 export interface ComfyNode {
   class_type: string;
@@ -22,13 +25,15 @@ const ASPECT_RATIOS: Record<string, string> = {
 export const COMFY_PRESETS = [
   {
     id: 'moss-image', name: 'MOSS-Image', description: '使用指定 MOSS 生图工作流生图；添加参考图时启用 MOSS-Image Edit 参考图编辑',
-    file: 'moss-image.json', outputNode: '16', maxRefs: 4, negativePrompt: true,
+    file: 'moss-image.json', outputNode: '16', samplerNode: '14', maxRefs: 4, negativePrompt: true,
+    sampling: { steps: 25, cfg: 2.5, sampler: 'er_sde', scheduler: 'simple', denoise: 1 } satisfies ComfySamplingDefaults,
     defaultSize: '工作流默认（2MP · 9:16）',
     defaultAspectRatio: '9:16', defaultMegapixels: 2,
   },
   {
     id: 'qwen-image-2.1-edit', name: 'Qwen-Image 2.1 编辑', description: '使用指定 Qwen-Image 2.1 工作流编辑图片',
-    file: 'qwen-image-2.1-edit.json', outputNode: '461', maxRefs: 4, negativePrompt: false,
+    file: 'qwen-image-2.1-edit.json', outputNode: '461', samplerNode: '482', maxRefs: 4, negativePrompt: false,
+    sampling: { steps: 10, cfg: 1, sampler: 'euler', scheduler: 'simple', denoise: 1 } satisfies ComfySamplingDefaults,
     defaultSize: '工作流默认（4MP · 16:9）',
     defaultAspectRatio: '16:9', defaultMegapixels: 4,
   },
@@ -62,6 +67,11 @@ function resolveSeed(value?: number): number {
   if (value === undefined || value === -1) return randomBytes(6).readUIntBE(0, 6);
   if (!Number.isSafeInteger(value) || value < 0) throw new ComfyError('seed 必须为非负安全整数，或 -1（随机）');
   return value;
+}
+
+function parseSamplingParams(params: Record<string, unknown>): ComfySamplingParams {
+  try { return parseComfySamplingParams(params); }
+  catch (error) { throw new ComfyError(error instanceof Error ? error.message : '采样参数无效'); }
 }
 
 /** Only keep dependencies of the selected output, excluding unused reference loaders and UI comparison nodes. */
@@ -189,6 +199,15 @@ export function buildComfyWorkflow(id: string, input: GenInput, uploadedNames: s
     link = [nodeId, 0];
   }
   if (loras.length) graph[id === 'moss-image' ? '9' : '484']!.inputs.model = link;
+
+  // KSampler 采样参数覆盖：步数、CFG、采样器、调度器与降噪。
+  const sampling = parseSamplingParams(input.params as Record<string, unknown>);
+  const sampler = graph[preset.samplerNode]!;
+  if (sampling.steps !== undefined) sampler.inputs.steps = sampling.steps;
+  if (sampling.cfg !== undefined) sampler.inputs.cfg = sampling.cfg;
+  if (sampling.sampler !== undefined) sampler.inputs.sampler_name = sampling.sampler;
+  if (sampling.scheduler !== undefined) sampler.inputs.scheduler = sampling.scheduler;
+  if (sampling.denoise !== undefined) sampler.inputs.denoise = sampling.denoise;
   return outputGraph(graph, preset.outputNode);
 }
 
@@ -252,6 +271,13 @@ async function validateNodes(p: Provider, graph: ComfyWorkflow, signal?: AbortSi
       if (typeof value !== 'string') continue;
       const available = choices(information.get(node.class_type), field);
       if (available && !available.includes(value)) throw new ComfyError(`ComfyUI 找不到工作流文件：${value}（${node.class_type}.${field}）`);
+    }
+    if (node.class_type === 'KSampler') {
+      for (const [field, label] of [['sampler_name', '采样器'], ['scheduler', '调度器']] as const) {
+        const value = node.inputs[field];
+        const available = choices(information.get(node.class_type), field);
+        if (available && typeof value === 'string' && !available.includes(value)) throw new ComfyError(`ComfyUI 不支持该${label}：${value}`);
+      }
     }
   }
 }
@@ -327,9 +353,17 @@ export async function runComfyGeneration(p: Provider, input: GenInput): Promise<
         aspectRatio: String(selector.inputs.aspect_ratio).split(' ')[0],
         megapixels: selector.inputs.megapixels,
       } : {};
+      const sampler = graph[preset.samplerNode];
+      const sampling = sampler ? {
+        steps: sampler.inputs.steps,
+        cfg: sampler.inputs.cfg,
+        sampler: sampler.inputs.sampler_name,
+        scheduler: sampler.inputs.scheduler,
+        denoise: sampler.inputs.denoise,
+      } : {};
       promptId = randomUUID();
       requestLog = { ...requestLog, prompt_id: promptId, seed,
-        size: selector ? 'workflow' : input.params.size || 'workflow', ...resolution,
+        size: selector ? 'workflow' : input.params.size || 'workflow', ...resolution, ...sampling,
         n: input.params.n || 1, loras: input.params.loras ?? [], prompt: graph, submissionState: 'submitting' };
       input.onSubmitted?.(promptId, requestLog);
       submitted = true;
@@ -441,6 +475,9 @@ export interface ComfyResources {
   models: string[];
   clips: string[];
   loras: string[];
+  samplers: string[];
+  schedulers: string[];
+  samplingDefaults: Record<string, ComfySamplingDefaults>;
   source: 'api' | 'none';
   error?: string;
 }
@@ -464,17 +501,23 @@ export async function listComfyResources(p: Provider): Promise<ComfyResources> {
       return [];
     }
   };
-  const [models, clips, loras] = await Promise.all([
+  const [models, clips, loras, samplers, schedulers] = await Promise.all([
     fetchChoices('UNETLoader', 'unet_name'),
     fetchChoices('CLIPLoader', 'clip_name'),
     fetchChoices('LoraLoaderModelOnly', 'lora_name'),
+    fetchChoices('KSampler', 'sampler_name'),
+    fetchChoices('KSampler', 'scheduler'),
   ]);
   const apiHas = models.length + clips.length + loras.length > 0;
   const uniqueErrors = [...new Set(errors)];
+  const samplingDefaults = Object.fromEntries(COMFY_PRESETS.map((preset) => [preset.id, preset.sampling]));
   return {
     models: mergeNames(models),
     clips: mergeNames(clips),
     loras: mergeNames(loras),
+    samplers: mergeNames(samplers),
+    schedulers: mergeNames(schedulers),
+    samplingDefaults,
     source: apiHas ? 'api' : 'none',
     error: !apiHas && uniqueErrors.length ? uniqueErrors[0] : undefined,
   };

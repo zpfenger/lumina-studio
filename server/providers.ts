@@ -103,6 +103,16 @@ export interface GenParams {
   unet?: string;
   /** ComfyUI：覆盖工作流默认的文本编码器（CLIPLoader.clip_name） */
   clip?: string;
+  /** ComfyUI：采样步数（KSampler.steps） */
+  steps?: number;
+  /** ComfyUI：提示词引导强度（KSampler.cfg） */
+  cfg?: number;
+  /** ComfyUI：采样器名称（KSampler.sampler_name） */
+  sampler?: string;
+  /** ComfyUI：调度器名称（KSampler.scheduler） */
+  scheduler?: string;
+  /** ComfyUI：降噪强度（KSampler.denoise） */
+  denoise?: number;
 }
 
 export interface GenInput {
@@ -608,7 +618,6 @@ export class GenError extends Error {
 /** 统一入口：按通道配置把参数翻译成上游请求 */
 export async function runGeneration(p: Provider, input: GenInput): Promise<GenResult> {
   if (p.options.type === 'comfyui') {
-    if (Number(input.params.n ?? 1) !== 1) throw new GenError('本地 ComfyUI 工作流每次生成一张图片');
     try {
       return await runComfyGeneration(p, input);
     } catch (err: any) {

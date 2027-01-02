@@ -266,7 +266,7 @@
           </button>
         </div>
       </div>
-      <div v-if="caps.seed || caps.loras || isComfyProvider" class="comfy-controls">
+      <div v-if="caps.seed || caps.loras || isComfyProvider" class="comfy-controls" :class="{ 'comfy-controls-comfy': isComfyProvider }">
         <div v-if="isComfyProvider" class="comfy-assets">
           <label class="comfy-asset-field">
             <span>模型</span>
@@ -276,6 +276,34 @@
             <span>CLIP</span>
             <n-select v-model:value="clipName" :options="clipOptions" :loading="lorasLoading" filterable clearable size="small" placeholder="工作流默认 CLIP" :consistent-menu-width="false" />
           </label>
+        </div>
+        <div v-if="isComfyProvider" class="comfy-sampling">
+          <div class="comfy-sampling-heading">
+            <span>采样参数</span>
+            <n-button size="tiny" text :disabled="!hasSamplingOverrides" @click="resetSamplingParams">恢复默认</n-button>
+          </div>
+          <div class="comfy-sampling-row">
+            <label class="comfy-sampling-field">
+              <span>步数</span>
+              <n-input-number v-model:value="steps" :min="1" :max="100" :precision="0" size="small" :show-button="false" :placeholder="samplingPlaceholder('steps')" />
+            </label>
+            <label class="comfy-sampling-field">
+              <span>CFG</span>
+              <n-input-number v-model:value="cfg" :min="0" :max="30" :step="0.1" size="small" :show-button="false" :placeholder="samplingPlaceholder('cfg')" />
+            </label>
+            <label class="comfy-sampling-field comfy-sampling-select">
+              <span>采样器</span>
+              <n-select v-model:value="sampler" :options="samplerOptions" filterable tag clearable size="small" :placeholder="samplingPlaceholder('sampler')" :consistent-menu-width="false" />
+            </label>
+            <label class="comfy-sampling-field comfy-sampling-select">
+              <span>调度器</span>
+              <n-select v-model:value="scheduler" :options="schedulerOptions" filterable tag clearable size="small" :placeholder="samplingPlaceholder('scheduler')" :consistent-menu-width="false" />
+            </label>
+            <label class="comfy-sampling-field">
+              <span>降噪</span>
+              <n-input-number v-model:value="denoise" :min="0.01" :max="1" :step="0.05" :precision="2" size="small" :show-button="false" :placeholder="samplingPlaceholder('denoise')" />
+            </label>
+          </div>
         </div>
         <label v-if="caps.seed" class="comfy-seed">
           <span>种子</span>
@@ -628,6 +656,7 @@ import { get, post, patch, del, fileToDataUrl, fmtDuration, cleanPrompt, copyToC
 import { useStudioStore } from '@/stores/studio';
 import type { GenParams, ImageItem, ModelCaps, ParamPreset, PromptTemplate, RefItem, SizeOption, TaskItem } from '@/types';
 import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
+import { COMFY_SAMPLING_FIELDS, restoreComfySampling, type ComfySamplingDefaults } from '@/comfy-sampling';
 import ReferencePickerModal from '@/components/ReferencePickerModal.vue';
 import { mergeReferenceSelection } from '@/reference-selection';
 import ImageDetailModal from '@/components/ImageDetailModal.vue';
@@ -711,6 +740,14 @@ const comfyModels = ref<string[]>([]);
 const comfyClips = ref<string[]>([]);
 const unetName = ref<string | null>(null);
 const clipName = ref<string | null>(null);
+const steps = ref<number | null>(null);
+const cfg = ref<number | null>(null);
+const sampler = ref<string | null>(null);
+const scheduler = ref<string | null>(null);
+const denoise = ref<number | null>(null);
+const comfySamplers = ref<string[]>([]);
+const comfySchedulers = ref<string[]>([]);
+const samplingDefaults = ref<Record<string, ComfySamplingDefaults>>({});
 const lorasLoading = ref(false);
 const lorasError = ref('');
 let loraRequest = 0;
@@ -841,8 +878,19 @@ const currentModel = computed(() => parsedEntry.value.model);
 const currentProviderId = computed(() => parsedEntry.value.providerId);
 const caps = computed<ModelCaps>(() => currentModel.value?.caps || { sizes: [] });
 const isComfyProvider = computed(() => studio.providerMap.get(currentProviderId.value || '')?.options.type === 'comfyui');
-const comfyDefaults = computed(() => getComfyResolutionDefaults(caps.value,
-  currentModel.value?.endpoints.filter(endpoint => endpoint.enabled && endpoint.providerId === currentProviderId.value && (!parsedEntry.value.endpointId || endpoint.id === parsedEntry.value.endpointId)).sort((a, b) => a.priority - b.priority)[0]?.upstreamModel || currentModel.value?.id));
+const comfyUpstreamModel = computed(() => currentModel.value?.endpoints.filter(endpoint => endpoint.enabled && endpoint.providerId === currentProviderId.value && (!parsedEntry.value.endpointId || endpoint.id === parsedEntry.value.endpointId)).sort((a, b) => a.priority - b.priority)[0]?.upstreamModel || currentModel.value?.id || '');
+const comfyDefaults = computed(() => getComfyResolutionDefaults(caps.value, comfyUpstreamModel.value));
+const samplingDefault = computed(() => samplingDefaults.value[comfyUpstreamModel.value]);
+const hasSamplingOverrides = computed(() => COMFY_SAMPLING_FIELDS.some(field => ({ steps: steps.value, cfg: cfg.value, sampler: sampler.value, scheduler: scheduler.value, denoise: denoise.value })[field] !== null));
+const samplerOptions = computed(() => [...new Set([...(samplingDefault.value ? [samplingDefault.value.sampler] : []), ...comfySamplers.value, ...(sampler.value ? [sampler.value] : [])])].map(value => ({ label: value, value })));
+const schedulerOptions = computed(() => [...new Set([...(samplingDefault.value ? [samplingDefault.value.scheduler] : []), ...comfySchedulers.value, ...(scheduler.value ? [scheduler.value] : [])])].map(value => ({ label: value, value })));
+function samplingPlaceholder(field: keyof ComfySamplingDefaults) {
+  const defaults = samplingDefault.value;
+  return defaults ? `默认 ${defaults[field]}` : '默认';
+}
+function resetSamplingParams() {
+  steps.value = null; cfg.value = null; sampler.value = null; scheduler.value = null; denoise.value = null;
+}
 const loraOptions = computed(() => [...new Set([...loraFiles.value, ...loras.value.map((l) => l.name).filter(Boolean)])].map((name) => ({ label: name, value: name })));
 const unetOptions = computed(() => [...new Set([...comfyModels.value, ...(unetName.value ? [unetName.value] : [])])].map((name) => ({ label: name, value: name })));
 const clipOptions = computed(() => [...new Set([...comfyClips.value, ...(clipName.value ? [clipName.value] : [])])].map((name) => ({ label: name, value: name })));
@@ -853,6 +901,9 @@ async function loadLoras() {
   loraFiles.value = [];
   comfyModels.value = [];
   comfyClips.value = [];
+  comfySamplers.value = [];
+  comfySchedulers.value = [];
+  samplingDefaults.value = {};
   lorasError.value = '';
   if (!pid || studio.providerMap.get(pid)?.options.type !== 'comfyui') {
     lorasLoading.value = false;
@@ -860,11 +911,14 @@ async function loadLoras() {
   }
   lorasLoading.value = true;
   try {
-    const result = await get<{ loras: string[]; models?: string[]; clips?: string[]; error?: string }>(`/api/providers/${encodeURIComponent(pid)}/comfyui-resources`);
+    const result = await get<{ loras: string[]; models?: string[]; clips?: string[]; samplers?: string[]; schedulers?: string[]; samplingDefaults?: Record<string, ComfySamplingDefaults>; error?: string }>(`/api/providers/${encodeURIComponent(pid)}/comfyui-resources`);
     if (request === loraRequest) {
       loraFiles.value = result.loras || [];
       comfyModels.value = result.models || [];
       comfyClips.value = result.clips || [];
+      comfySamplers.value = result.samplers || [];
+      comfySchedulers.value = result.schedulers || [];
+      samplingDefaults.value = result.samplingDefaults || {};
       lorasError.value = result.error || '';
     }
   } catch (err: any) {
@@ -928,6 +982,7 @@ const allTaskImages = computed(() => creationBatchImages(batches.value, standalo
 watch(() => currentModel.value?.id, () => { loras.value = []; unetName.value = null; clipName.value = null; }, { flush: 'sync' });
 // Update defaults synchronously so restored task/preset values are applied afterwards.
 watch(selectedEntry, () => {
+  resetSamplingParams();
   if (!isComfyProvider.value) return;
   aspectRatio.value = comfyDefaults.value.aspectRatio;
   megapixels.value = comfyDefaults.value.megapixels;
@@ -949,12 +1004,13 @@ watch(currentModel, (m) => {
   if (c.edit && refs.value.length > (c.maxRefs || 6)) msg.warning(`该模型最多支持 ${c.maxRefs || 6} 张参考图，请修改该渠道或参考图后提交`);
 }, { immediate: true });
 
-watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, unetName, clipName, aspectRatio, megapixels, secondaryChannels, primaryChannelId, refs, useCustomSize, customW, customH], () => {
+watch([selectedEntry, prompt, negativePrompt, size, count, quality, format, background, projectId, seed, loras, unetName, clipName, steps, cfg, sampler, scheduler, denoise, aspectRatio, megapixels, secondaryChannels, primaryChannelId, refs, useCustomSize, customW, customH], () => {
   try {
     localStorage.setItem('lumina.create.v2', JSON.stringify({
       selectedEntry: selectedEntry.value, prompt: prompt.value, size: size.value, count: count.value,
       quality: quality.value, format: format.value, background: background.value, projectId: projectId.value,
       seed: seed.value, loras: loras.value, unet: unetName.value, clip: clipName.value,
+      steps: steps.value, cfg: cfg.value, sampler: sampler.value, scheduler: scheduler.value, denoise: denoise.value,
       aspectRatio: aspectRatio.value, megapixels: megapixels.value,
       negativePrompt: negativePrompt.value, secondaryChannels: secondaryChannels.value,
       primaryChannelId: primaryChannelId.value, refs: refs.value, useCustomSize: useCustomSize.value, customW: customW.value, customH: customH.value,
@@ -1366,6 +1422,11 @@ function generationParams(): GenParams {
   if (isComfyProvider.value) {
     if (unetName.value) params.unet = unetName.value;
     if (clipName.value) params.clip = clipName.value;
+    const sampling = { steps: steps.value, cfg: cfg.value, sampler: sampler.value, scheduler: scheduler.value, denoise: denoise.value };
+    for (const field of COMFY_SAMPLING_FIELDS) {
+      const value = sampling[field];
+      if (value !== null && value !== '') (params as Record<string, unknown>)[field] = value;
+    }
   }
   if (caps.value.loras) params.loras = loras.value.map((l) => ({ name: l.name, strength: l.strength ?? Number.NaN }));
   return params;
@@ -1378,6 +1439,8 @@ function restoreComfyParams(params: Record<string, unknown>) {
   seed.value = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) && params.seed >= 0 ? params.seed : null;
   unetName.value = typeof params.unet === 'string' && params.unet ? params.unet : null;
   clipName.value = typeof params.clip === 'string' && params.clip ? params.clip : null;
+  const sampling = restoreComfySampling(params);
+  steps.value = sampling.steps; cfg.value = sampling.cfg; sampler.value = sampling.sampler; scheduler.value = sampling.scheduler; denoise.value = sampling.denoise;
   loras.value = Array.isArray(params.loras) ? params.loras.filter((l: any) => typeof l?.name === 'string' && typeof l.strength === 'number').map((l: any) => ({ name: l.name, strength: l.strength })) : [];
 }
 
@@ -2176,6 +2239,12 @@ onUnmounted(() => {
 .comfy-asset-field { display: flex; align-items: center; gap: 6px; color: var(--pc-text-2); min-width: 0; }
 .comfy-asset-field > span { white-space: nowrap; }
 .comfy-asset-field .n-select { width: 220px; max-width: 46vw; }
+.comfy-sampling { flex: 1 1 320px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.comfy-sampling-heading { display: flex; align-items: center; gap: 8px; color: var(--pc-text-2); }
+.comfy-sampling-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.comfy-sampling-field { display: inline-flex; align-items: center; gap: 6px; color: var(--pc-text-2); white-space: nowrap; }
+.comfy-sampling-field .n-input-number { width: 92px; }
+.comfy-sampling-select .n-select { width: 136px; }
 .comfy-seed {
   display: flex;
   align-items: center;
@@ -2184,6 +2253,34 @@ onUnmounted(() => {
 
 .comfy-seed .n-input-number { width: 170px; }
 .comfy-loras { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 6px; }
+
+/* ComfyUI 参数较多：模型/种子独占一行，采样参数整行展开，LoRA 放在末尾，避免挤在窄列里折行 */
+.comfy-controls-comfy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "assets seed"
+    "sampling sampling"
+    "loras loras";
+  align-items: center;
+  gap: 10px 16px;
+}
+.comfy-controls-comfy .comfy-assets { grid-area: assets; flex-wrap: nowrap; gap: 14px; }
+.comfy-controls-comfy .comfy-asset-field { flex: 1 1 0; }
+.comfy-controls-comfy .comfy-asset-field .n-select { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+.comfy-controls-comfy .comfy-sampling { grid-area: sampling; flex: none; width: 100%; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.comfy-controls-comfy .comfy-sampling-heading { flex-shrink: 0; }
+.comfy-controls-comfy .comfy-sampling-row { flex: 1 1 420px; gap: 8px 14px; }
+.comfy-controls-comfy .comfy-seed { grid-area: seed; justify-self: end; }
+.comfy-controls-comfy .comfy-loras { grid-area: loras; min-width: 0; }
+@media (max-width: 760px) {
+  .comfy-controls-comfy {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "assets" "seed" "sampling" "loras";
+  }
+  .comfy-controls-comfy .comfy-assets { flex-wrap: wrap; }
+  .comfy-controls-comfy .comfy-seed { justify-self: start; }
+}
 .comfy-lora-heading, .comfy-lora-row { display: flex; align-items: center; gap: 8px; }
 .comfy-lora-row .n-select { flex: 1; min-width: 0; }
 .comfy-lora-row .n-input-number { width: 96px; flex-shrink: 0; }

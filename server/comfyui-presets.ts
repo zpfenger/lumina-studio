@@ -8,22 +8,22 @@ export const COMFY_PRESETS = [
     id: 'moss-image',
     modelId: 'm_comfyui_moss_image',
     name: 'MOSS-Image',
-    description: '使用指定 MOSS-Image 工作流生图；添加参考图时自动切换为 MOSS-Image Edit 参考图编辑。',
+    description: '使用指定 MOSS-Image 工作流生图；添加参考图时自动切换为 MOSS-Image Edit 参考图编辑。支持 1–4 张批量生成与自定义采样参数。',
     caps: {
       sizes: [], customSize: false,
       comfyResolution: { defaultAspectRatio: '9:16', defaultMegapixels: 2 },
-      maxCount: 1, edit: true, maxRefs: 4, negativePrompt: true, seed: true, loras: true,
+      maxCount: 4, edit: true, maxRefs: 4, negativePrompt: true, seed: true, loras: true,
     } satisfies ModelCaps,
   },
   {
     id: 'qwen-image-2.1-edit',
     modelId: 'm_comfyui_qwen_image_2_1_edit',
     name: 'Qwen-Image 2.1 编辑',
-    description: '使用指定 Qwen-Image 2.1 工作流，保留 Redcraft 混合模型、Texture Fix VAE 和 10 步采样。可添加 0–4 张参考图，第一张是编辑主体。',
+    description: '使用指定 Qwen-Image 2.1 工作流，保留 Redcraft 混合模型、Texture Fix VAE 和默认 10 步采样。可添加 0–4 张参考图，第一张是编辑主体；支持 1–4 张批量生成与自定义采样参数。',
     caps: {
       sizes: [], customSize: false,
       comfyResolution: { defaultAspectRatio: '16:9', defaultMegapixels: 4 },
-      maxCount: 1, edit: true, maxRefs: 4,
+      maxCount: 4, edit: true, maxRefs: 4,
       negativePrompt: false, seed: true, loras: true,
     } satisfies ModelCaps,
   },
@@ -67,28 +67,42 @@ export function initializeComfyPresets() {
   syncComfyPresetCapabilities();
 }
 
-/** 把内置 ComfyUI 预设的能力（参考图范围、编辑开关）同步到已有数据库，保留用户对模型的其他修改。 */
+/** 把内置 ComfyUI 预设的能力（参考图范围、编辑开关、批量张数）同步到已有数据库，保留用户对模型的其他修改。 */
 export function syncComfyPresetCapabilities() {
-  if (getSetting<boolean>('comfyui_presets_v2', false)) return;
-  tx(() => {
-    for (const preset of COMFY_PRESETS) {
-      const row = get<{ caps: string }>('SELECT caps FROM models WHERE id = ?', preset.modelId);
-      if (!row) continue;
-      let current: Record<string, unknown> = {};
-      try { current = JSON.parse(row.caps || '{}') || {}; } catch { current = {}; }
-      // 保留用户自定义的尺寸列表等字段，仅同步内置预设能力（参考图范围、编辑开关）。
-      const caps: Record<string, unknown> = {
-        ...current,
-        edit: preset.caps.edit,
-        maxRefs: preset.caps.maxRefs,
-        negativePrompt: preset.caps.negativePrompt,
-        seed: preset.caps.seed,
-        loras: preset.caps.loras,
-      };
-      delete caps.requireRefs;
-      if ('comfyResolution' in preset.caps) caps.comfyResolution = preset.caps.comfyResolution;
-      run('UPDATE models SET caps = ?, description = ? WHERE id = ?', JSON.stringify(caps), preset.description, preset.modelId);
-    }
-    setSetting('comfyui_presets_v2', true);
-  });
+  if (!getSetting<boolean>('comfyui_presets_v2', false)) {
+    tx(() => {
+      for (const preset of COMFY_PRESETS) {
+        const row = get<{ caps: string }>('SELECT caps FROM models WHERE id = ?', preset.modelId);
+        if (!row) continue;
+        let current: Record<string, unknown> = {};
+        try { current = JSON.parse(row.caps || '{}') || {}; } catch { current = {}; }
+        // 保留用户自定义的尺寸列表等字段，仅同步内置预设能力（参考图范围、编辑开关）。
+        const caps: Record<string, unknown> = {
+          ...current,
+          edit: preset.caps.edit,
+          maxRefs: preset.caps.maxRefs,
+          negativePrompt: preset.caps.negativePrompt,
+          seed: preset.caps.seed,
+          loras: preset.caps.loras,
+        };
+        delete caps.requireRefs;
+        if ('comfyResolution' in preset.caps) caps.comfyResolution = preset.caps.comfyResolution;
+        run('UPDATE models SET caps = ?, description = ? WHERE id = ?', JSON.stringify(caps), preset.description, preset.modelId);
+      }
+      setSetting('comfyui_presets_v2', true);
+    });
+  }
+  if (!getSetting<boolean>('comfyui_presets_v3', false)) {
+    tx(() => {
+      for (const preset of COMFY_PRESETS) {
+        const row = get<{ caps: string }>('SELECT caps FROM models WHERE id = ?', preset.modelId);
+        if (!row) continue;
+        let current: Record<string, unknown> = {};
+        try { current = JSON.parse(row.caps || '{}') || {}; } catch { current = {}; }
+        // 放开批量生成张数上限（1–4 张），让已有数据库也能一次生成多张。
+        run('UPDATE models SET caps = ?, description = ? WHERE id = ?', JSON.stringify({ ...current, maxCount: preset.caps.maxCount }), preset.description, preset.modelId);
+      }
+      setSetting('comfyui_presets_v3', true);
+    });
+  }
 }

@@ -1,4 +1,5 @@
 import type { GenParams, Model, Provider, RefItem, TaskItem } from './types.ts';
+import { COMFY_SAMPLING_FIELDS, comfySamplingErrors, restoreComfySampling } from './comfy-sampling.ts';
 
 export interface GenerationChannel {
   id: string;
@@ -101,6 +102,10 @@ export function channelDefaults(model: Model, provider: Provider, original: GenP
   if (provider.options.type === 'comfyui') {
     if (typeof original.unet === 'string' && original.unet) params.unet = original.unet;
     if (typeof original.clip === 'string' && original.clip) params.clip = original.clip;
+    const sampling = restoreComfySampling(original as Record<string, unknown>);
+    for (const field of COMFY_SAMPLING_FIELDS) {
+      if (sampling[field] !== null) (params as Record<string, unknown>)[field] = sampling[field];
+    }
   }
   return params;
 }
@@ -128,7 +133,10 @@ export function validateGenerationChannel(channel: GenerationChannel, models: Mo
   if (provider.options.type === 'comfyui') {
     if (!params.aspectRatio || !['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'].includes(params.aspectRatio)) errors.push('请选择受支持的宽高比');
     if (typeof params.megapixels !== 'number' || !Number.isFinite(params.megapixels) || params.megapixels < 0.1 || params.megapixels > 16) errors.push('百万像素须为 0.1 至 16 MP');
-  } else if (params.size && !model.caps.sizes.some(size => size.value === params.size) && !(model.caps.customSize && /^\d+[xX×*]\d+$/.test(params.size))) errors.push('该模型不支持所选尺寸');
+  } else {
+    if (params.size && !model.caps.sizes.some(size => size.value === params.size) && !(model.caps.customSize && /^\d+[xX×*]\d+$/.test(params.size))) errors.push('该模型不支持所选尺寸');
+    if (COMFY_SAMPLING_FIELDS.some(field => params[field] !== undefined)) errors.push('该模型不支持 ComfyUI 采样参数');
+  }
   for (const [field, values] of [['quality', model.caps.qualities], ['format', model.caps.formats], ['background', model.caps.backgrounds]] as const) {
     if (params[field] && !values?.includes(params[field]!)) errors.push(`请检查${{ quality: '质量', format: '格式', background: '背景' }[field]}设置`);
   }
@@ -137,6 +145,7 @@ export function validateGenerationChannel(channel: GenerationChannel, models: Mo
   if (provider.options.type === 'comfyui') {
     if (params.unet !== undefined && (typeof params.unet !== 'string' || !params.unet.trim())) errors.push('请检查模型选择');
     if (params.clip !== undefined && (typeof params.clip !== 'string' || !params.clip.trim())) errors.push('请检查 CLIP 选择');
+    errors.push(...comfySamplingErrors(params));
   }
   return errors;
 }

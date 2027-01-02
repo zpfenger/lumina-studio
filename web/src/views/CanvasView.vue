@@ -932,6 +932,7 @@ import { usePagedFeed } from '@/paged-feed';
 import { channelFromEntry, channelEntryOptions, plannedChannelImages, newSubmissionKey, syncBatchTasks, validateGenerationChannel, type GenerationChannel, type GenerationBatch, type GenerationBatchItem } from '@/generation-channels';
 import { canvasBatchSummary, recoverCanvasBatch, reserveCanvasBatchLayout, legacyCanvasBatch } from '@/canvas-batches';
 import { COMFY_ASPECT_RATIO_OPTIONS, getComfyResolutionDefaults, restoreComfyResolution } from '@/comfy-resolution';
+import { COMFY_SAMPLING_FIELDS } from '@/comfy-sampling';
 
 defineOptions({ name: 'CanvasView' });
 
@@ -1726,12 +1727,16 @@ function onPromptNodeModelChange(node: CanvasNode) {
   if (node.params) delete node.params.loras;
   if (isComfyEntry(node.modelId)) {
     node.params = { ...node.params, ...comfyDefaultsFor(node.modelId) };
+    for (const field of COMFY_SAMPLING_FIELDS) delete node.params[field];
     delete node.params.size;
     node.size = '';
   } else {
     if (node.params) {
       delete node.params.aspectRatio;
       delete node.params.megapixels;
+      for (const field of COMFY_SAMPLING_FIELDS) delete node.params[field];
+      delete node.params.unet;
+      delete node.params.clip;
     }
     const sizes = m?.caps.sizes || [];
     if (sizes.length && !sizes.some((s) => s.value === node.size)) node.size = sizes[0].value;
@@ -3426,6 +3431,9 @@ function channelsForNode(node: CanvasNode): GenerationChannel[] {
     params.size = node.size || node.params?.size || undefined;
     delete params.aspectRatio;
     delete params.megapixels;
+    for (const field of COMFY_SAMPLING_FIELDS) delete params[field];
+    delete params.unet;
+    delete params.clip;
   }
   const primary = channelFromEntry(node.modelId || '', studio.models, studio.providers, params, node.channels?.[0]?.id || `${node.id}_primary`);
   primary.promptOnly = Boolean(node.channels?.[0]?.promptOnly);

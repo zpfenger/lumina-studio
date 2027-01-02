@@ -42,6 +42,29 @@ test('Comfy channels use capability defaults and normal channels exclude local-o
   const normal = channelFromEntry('m::p::e1', [model], [provider], channel.params);
   assert.equal(normal.params.aspectRatio, undefined); assert.equal(normal.params.megapixels, undefined);
 });
+test('Comfy channels keep sampling overrides, default to workflow values and validate ranges', () => {
+  const local = { ...provider, hasKey: false, options: { type: 'comfyui' as const } };
+  const m = { ...model, caps: { ...model.caps, comfyResolution: { defaultAspectRatio: '9:16', defaultMegapixels: 2 }, maxCount: 4 } };
+  const channel = channelFromEntry('m::p::e1', [m], [local], { n: 4, steps: 30, cfg: 3.5, sampler: 'er_sde', scheduler: 'karras', denoise: 0.85 });
+  assert.equal(channel.params.n, 4);
+  assert.equal(channel.params.steps, 30); assert.equal(channel.params.cfg, 3.5);
+  assert.equal(channel.params.sampler, 'er_sde'); assert.equal(channel.params.scheduler, 'karras'); assert.equal(channel.params.denoise, 0.85);
+  assert.equal(validateGenerationChannel(channel, [m], [local]).length, 0);
+  const defaults = channelFromEntry('m::p::e1', [m], [local], { n: 1 });
+  assert.equal(defaults.params.steps, undefined); assert.equal(defaults.params.denoise, undefined);
+  for (const [field, value, pattern] of [
+    ['steps', 0, /生成步数/], ['steps', 101, /生成步数/], ['steps', 2.5, /生成步数/],
+    ['cfg', -1, /CFG/], ['cfg', 31, /CFG/],
+    ['sampler', '   ', /采样器/], ['scheduler', 'x'.repeat(65), /调度器/],
+    ['denoise', 0, /降噪/], ['denoise', 1.5, /降噪/],
+  ] as const) {
+    const invalid = { ...channel, params: { ...channel.params, [field]: value } };
+    assert.ok(validateGenerationChannel(invalid, [m], [local]).some(error => pattern.test(error)));
+  }
+  const normal = channelFromEntry('m::p::e1', [model], [provider], { n: 1, steps: 30 });
+  assert.equal(normal.params.steps, undefined);
+  assert.ok(validateGenerationChannel({ ...normal, params: { ...normal.params, steps: 30 } }, [model], [provider]).some(error => /采样参数/.test(error)));
+});
 test('result slots do not depend on order of arrival and total count sums channels', () => {
   assert.deepEqual(canvasBatchSlot({ x: 400, y: 100 }, 2, 1), { x: 980, y: 540 });
   const a = channelFromEntry('m::p::e1', [model], [provider], { n: 1 });

@@ -35,12 +35,25 @@
         <span v-if="negativePrompt && !modelFor(channel)?.caps.negativePrompt">此渠道不接收负面提示词</span>
       </div>
       <details v-if="isComfy(channel) || modelFor(channel)?.caps.seed || modelFor(channel)?.caps.loras" class="gc-advanced">
-        <summary>模型、种子与 LoRA</summary>
+        <summary>模型、采样、种子与 LoRA</summary>
         <div class="gc-parameters">
           <label v-if="isComfy(channel)" class="gc-field gc-asset"><span>模型（空为工作流默认）</span><n-select :value="channel.params.unet || null" :options="assetOptions(channel.providerId, 'models', channel.params.unet)" filterable clearable size="small" :disabled="disabled" placeholder="工作流默认模型" :consistent-menu-width="false" @update:value="(value: string | null) => setParam(channel.id, 'unet', value || undefined)" /></label>
           <label v-if="isComfy(channel)" class="gc-field gc-asset"><span>CLIP（空为工作流默认）</span><n-select :value="channel.params.clip || null" :options="assetOptions(channel.providerId, 'clips', channel.params.clip)" filterable clearable size="small" :disabled="disabled" placeholder="工作流默认 CLIP" :consistent-menu-width="false" @update:value="(value: string | null) => setParam(channel.id, 'clip', value || undefined)" /></label>
           <label v-if="modelFor(channel)?.caps.seed" class="gc-field"><span>种子（空为随机）</span><n-input-number :value="channel.params.seed ?? null" :min="0" :precision="0" size="small" :disabled="disabled" @update:value="(value: number | null) => setParam(channel.id, 'seed', value ?? undefined)" /></label>
         </div>
+        <template v-if="isComfy(channel)">
+          <div class="gc-sampling-heading">
+            <span>采样参数（留空使用工作流默认）</span>
+            <n-button size="tiny" text :disabled="disabled || !hasSamplingOverrides(channel)" @click="resetSampling(channel)">恢复默认</n-button>
+          </div>
+          <div class="gc-parameters">
+            <label class="gc-field"><span>步数</span><n-input-number :value="channel.params.steps ?? null" :min="1" :max="100" :precision="0" size="small" :disabled="disabled" :placeholder="samplingPlaceholder(channel, 'steps')" @update:value="(value: number | null) => setParam(channel.id, 'steps', value ?? undefined)" /></label>
+            <label class="gc-field"><span>CFG</span><n-input-number :value="channel.params.cfg ?? null" :min="0" :max="30" :step="0.1" size="small" :disabled="disabled" :placeholder="samplingPlaceholder(channel, 'cfg')" @update:value="(value: number | null) => setParam(channel.id, 'cfg', value ?? undefined)" /></label>
+            <label class="gc-field"><span>采样器</span><n-select :value="channel.params.sampler || null" :options="comfySelectOptions(channel, 'samplers', channel.params.sampler)" filterable tag clearable size="small" :disabled="disabled" :placeholder="samplingPlaceholder(channel, 'sampler')" :consistent-menu-width="false" @update:value="(value: string | null) => setParam(channel.id, 'sampler', value || undefined)" /></label>
+            <label class="gc-field"><span>调度器</span><n-select :value="channel.params.scheduler || null" :options="comfySelectOptions(channel, 'schedulers', channel.params.scheduler)" filterable tag clearable size="small" :disabled="disabled" :placeholder="samplingPlaceholder(channel, 'scheduler')" :consistent-menu-width="false" @update:value="(value: string | null) => setParam(channel.id, 'scheduler', value || undefined)" /></label>
+            <label class="gc-field"><span>降噪</span><n-input-number :value="channel.params.denoise ?? null" :min="0.01" :max="1" :step="0.05" :precision="2" size="small" :disabled="disabled" :placeholder="samplingPlaceholder(channel, 'denoise')" @update:value="(value: number | null) => setParam(channel.id, 'denoise', value ?? undefined)" /></label>
+          </div>
+        </template>
         <template v-if="modelFor(channel)?.caps.loras">
           <div v-for="(lora, loraIndex) in channel.params.loras || []" :key="loraIndex" class="gc-lora">
             <n-select :value="lora.name || null" :options="loraOptions(channel)" tag filterable size="small" placeholder="选择或输入 LoRA 文件" :disabled="disabled" @update:value="(value: string) => updateLora(channel, loraIndex, { name: value })" />
@@ -61,6 +74,7 @@ import { computed, reactive, watch } from 'vue';
 import { get } from '@/api';
 import type { Model, Provider, RefItem, GenParams } from '@/types';
 import { channelEntry, channelEntryOptions, channelFromEntry, plannedChannelImages, validateGenerationChannel, type GenerationChannel } from '@/generation-channels';
+import { COMFY_SAMPLING_FIELDS, type ComfySamplingDefaults } from '@/comfy-sampling';
 
 const props = withDefaults(defineProps<{ modelValue: GenerationChannel[]; models: Model[]; providers: Provider[]; refs?: RefItem[]; negativePrompt?: string; disabled?: boolean }>(), { refs: () => [], negativePrompt: '', disabled: false });
 const emit = defineEmits<{ 'update:modelValue': [channels: GenerationChannel[]]; validity: [valid: boolean] }>();
@@ -70,6 +84,9 @@ const ratioOptions = ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9']
 const loraFiles = reactive<Record<string, string[]>>({});
 const comfyModels = reactive<Record<string, string[]>>({});
 const comfyClips = reactive<Record<string, string[]>>({});
+const comfySamplers = reactive<Record<string, string[]>>({});
+const comfySchedulers = reactive<Record<string, string[]>>({});
+const comfySamplingDefaults = reactive<Record<string, Record<string, ComfySamplingDefaults>>>({});
 const loraErrors = reactive<Record<string, string>>({});
 const loraLoading = new Set<string>();
 function assetOptions(providerId: string, kind: 'models' | 'clips', current?: unknown) {
@@ -101,6 +118,32 @@ function addChannel() {
 }
 function removeChannel(id: string) { if (props.modelValue.length > 1) emit('update:modelValue', props.modelValue.filter(channel => channel.id !== id)); }
 function loraOptions(channel: GenerationChannel) { return stringOptions([...new Set([...(loraFiles[channel.providerId] || []), ...(channel.params.loras || []).map(lora => lora.name).filter(Boolean)])]); }
+function upstreamFor(channel: GenerationChannel) {
+  const model = modelFor(channel);
+  const endpoint = model?.endpoints.find(item => item.id === channel.endpointId) || model?.endpoints.find(item => item.enabled && item.providerId === channel.providerId);
+  return endpoint?.upstreamModel || '';
+}
+function samplingDefaultFor(channel: GenerationChannel) {
+  return comfySamplingDefaults[channel.providerId]?.[upstreamFor(channel)];
+}
+function samplingPlaceholder(channel: GenerationChannel, field: keyof ComfySamplingDefaults) {
+  const defaults = samplingDefaultFor(channel);
+  return defaults ? `默认 ${defaults[field]}` : '默认';
+}
+function comfySelectOptions(channel: GenerationChannel, kind: 'samplers' | 'schedulers', current?: string) {
+  const defaults = samplingDefaultFor(channel);
+  const values = (kind === 'samplers' ? comfySamplers[channel.providerId] : comfySchedulers[channel.providerId]) || [];
+  const field = kind === 'samplers' ? 'sampler' : 'scheduler';
+  return stringOptions([...new Set([...(defaults ? [defaults[field]] : []), ...values, ...(current ? [current] : [])])]);
+}
+function hasSamplingOverrides(channel: GenerationChannel) {
+  return COMFY_SAMPLING_FIELDS.some(field => channel.params[field] !== undefined && channel.params[field] !== null && channel.params[field] !== '');
+}
+function resetSampling(channel: GenerationChannel) {
+  const params = { ...channel.params };
+  for (const field of COMFY_SAMPLING_FIELDS) delete params[field];
+  updateChannel(channel.id, { params });
+}
 function updateLora(channel: GenerationChannel, index: number, patch: Partial<{ name: string; strength: number }>) { setParam(channel.id, 'loras', (channel.params.loras || []).map((lora, i) => i === index ? { ...lora, ...patch } : lora)); }
 function addLora(channel: GenerationChannel) { setParam(channel.id, 'loras', [...(channel.params.loras || []), { name: '', strength: 1 }]); }
 function removeLora(channel: GenerationChannel, index: number) { setParam(channel.id, 'loras', (channel.params.loras || []).filter((_lora, i) => i !== index)); }
@@ -108,14 +151,17 @@ watch(() => props.modelValue.map(channel => ({ providerId: channel.providerId, i
   for (const channel of channels) {
     if (!channel.isComfy || loraFiles[channel.providerId] || loraLoading.has(channel.providerId)) continue;
     loraLoading.add(channel.providerId);
-    get<{ loras: string[]; models?: string[]; clips?: string[]; error?: string }>(`/api/providers/${encodeURIComponent(channel.providerId)}/comfyui-resources`)
+    get<{ loras: string[]; models?: string[]; clips?: string[]; samplers?: string[]; schedulers?: string[]; samplingDefaults?: Record<string, ComfySamplingDefaults>; error?: string }>(`/api/providers/${encodeURIComponent(channel.providerId)}/comfyui-resources`)
       .then(result => {
         loraFiles[channel.providerId] = result.loras || [];
         comfyModels[channel.providerId] = result.models || [];
         comfyClips[channel.providerId] = result.clips || [];
+        comfySamplers[channel.providerId] = result.samplers || [];
+        comfySchedulers[channel.providerId] = result.schedulers || [];
+        comfySamplingDefaults[channel.providerId] = result.samplingDefaults || {};
         loraErrors[channel.providerId] = result.error || '';
       })
-      .catch(error => { loraErrors[channel.providerId] = error.message || '模型与 LoRA 列表未能加载'; loraFiles[channel.providerId] = []; comfyModels[channel.providerId] = []; comfyClips[channel.providerId] = []; })
+      .catch(error => { loraErrors[channel.providerId] = error.message || '模型与 LoRA 列表未能加载'; loraFiles[channel.providerId] = []; comfyModels[channel.providerId] = []; comfyClips[channel.providerId] = []; comfySamplers[channel.providerId] = []; comfySchedulers[channel.providerId] = []; comfySamplingDefaults[channel.providerId] = {}; })
       .finally(() => loraLoading.delete(channel.providerId));
   }
 }, { immediate: true, deep: true });
@@ -142,6 +188,7 @@ watch(() => props.modelValue.every(channel => errorsFor(channel).length === 0), 
 .gc-check input { accent-color: var(--pc-primary); }
 .gc-advanced { font-size: 12px; margin-top: 12px; color: var(--pc-text-3); }
 .gc-advanced summary { cursor: pointer; }
+.gc-sampling-heading { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .gc-lora { display: grid; grid-template-columns: minmax(0, 1fr) 94px auto; gap: 8px; margin: 10px 0; }
 .gc-error { color: var(--pc-danger, #d64e5a); font-size: 11px; margin: 8px 0 0; }
 .gc-help { font-size: 11px; color: var(--pc-text-3); line-height: 1.6; margin: 0; }
